@@ -13,6 +13,10 @@ Runs:
 Optional:
   --env-file PATH Use `docker compose --env-file PATH` (default: repo root `.env`).
   --project-name NAME Use `docker compose --project-name NAME` (helps avoid port/project collisions).
+  --p0-p7        One-shot integrated milestone gate. Implies: --no-admin-key + --thumbnails + --p45 + --p6 + --p7.
+  --p45          Enable P45 (register/profile/password/avatar/admin users) gates in smoke.
+  --p6           Enable P6 (watch later / watch progress / continue watching) gates in smoke.
+  --p7           Enable P7 (groups cover + pagination invariants) gates in smoke.
   --thumbnails   Enable Phase 3 thumbnail gate in smoke (requires phase3 profile).
   --no-admin-key Disable legacy ADMIN_KEY / x-admin-key fallback in smoke.
   --p45-avatar   Enable P45 avatar upload gate in smoke (requires AUTH_BOOTSTRAP_* creds + /seed mount).
@@ -32,8 +36,12 @@ USAGE
 THUMBNAILS=0
 NO_ADMIN_KEY=0
 P45_AVATAR=0
+P45_ALL=0
+P6_ALL=0
 P7_GROUP_COVER=0
 P7_PAGINATION=0
+P7_ALL=0
+P0_P7=0
 NO_BUILD=0
 NO_UP=0
 ENV_FILE=""
@@ -57,6 +65,10 @@ while [[ $# -gt 0 ]]; do
       fi
       shift 2
       ;;
+    --p0-p7) P0_P7=1; shift ;;
+    --p45) P45_ALL=1; shift ;;
+    --p6) P6_ALL=1; shift ;;
+    --p7) P7_ALL=1; shift ;;
     --thumbnails) THUMBNAILS=1; shift ;;
     --no-admin-key) NO_ADMIN_KEY=1; shift ;;
     --p45-avatar) P45_AVATAR=1; shift ;;
@@ -68,6 +80,19 @@ while [[ $# -gt 0 ]]; do
     *) echo "❌ unknown arg: $1" >&2; usage; exit 2 ;;
   esac
 done
+
+# Flag implications (derive once so logs reflect reality).
+if [[ "$P0_P7" == "1" ]]; then
+  NO_ADMIN_KEY=1
+  THUMBNAILS=1
+  P45_ALL=1
+  P6_ALL=1
+  P7_ALL=1
+fi
+if [[ "$P7_ALL" == "1" ]]; then
+  P7_GROUP_COVER=1
+  P7_PAGINATION=1
+fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
@@ -124,8 +149,12 @@ fi
 echo "API_PORT=$API_PORT WEB_PORT=$WEB_PORT MINIO_PORT=$MINIO_PORT"
 echo "THUMBNAILS=$THUMBNAILS"
 echo "P45_AVATAR=$P45_AVATAR"
+echo "P45_ALL=$P45_ALL"
+echo "P6_ALL=$P6_ALL"
 echo "P7_GROUP_COVER=$P7_GROUP_COVER"
 echo "P7_PAGINATION=$P7_PAGINATION"
+echo "P7_ALL=$P7_ALL"
+echo "P0_P7=$P0_P7"
 
 ADMIN_LOGIN_EMAIL="${ADMIN_LOGIN_EMAIL:-$(env_file_value ADMIN_LOGIN_EMAIL)}"
 ADMIN_LOGIN_PASSWORD="${ADMIN_LOGIN_PASSWORD:-$(env_file_value ADMIN_LOGIN_PASSWORD)}"
@@ -153,6 +182,17 @@ if [[ "$NO_ADMIN_KEY" == "1" ]]; then
   smoke_env_args+=(-e "ALLOW_ADMIN_KEY=0")
   smoke_env_args+=(-e "EXPECT_NO_X_ADMIN_KEY=1")
   export ALLOW_ADMIN_KEY=0
+fi
+
+if [[ "$P45_ALL" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_P45_REGISTER=1" -e "EXPECT_P45_INVITE_ADMIN_CREATE=1")
+  smoke_env_args+=(-e "EXPECT_P45_PROFILE=1" -e "EXPECT_P45_PASSWORD_CHANGE=1")
+  smoke_env_args+=(-e "EXPECT_P45_AVATAR=1")
+  smoke_env_args+=(-e "EXPECT_P45_ADMIN_RBAC=1" -e "EXPECT_P45_ADMIN_PROVISIONING=1")
+fi
+
+if [[ "$P6_ALL" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_P6_WATCH_LATER=1" -e "EXPECT_P6_RESUME=1" -e "EXPECT_P6_CONTINUE_WATCHING=1")
 fi
 
 if [[ "$P45_AVATAR" == "1" ]]; then

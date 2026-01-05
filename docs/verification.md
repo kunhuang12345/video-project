@@ -14,6 +14,16 @@
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-group-cover`
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-pagination`
 
+## P0–P7 一次性交付（最终 DONE 命令）
+
+当我们宣告“一次性做完（P0–P7）”时，以这个命令的 PASS 作为最终验收：
+
+```bash
+bash ops/qa/acceptance.sh --p0-p7
+```
+
+说明：`--p0-p7` 等价于开启严格模式（`--no-admin-key`）并启用 P3/P45/P6/P7 的 opt-in 验证（包含 `--thumbnails`、P45 注册/资料/改密/头像/admin-users、P6 library、P7 group-cover+pagination）。
+
 ## 本地运行（推荐）
 
 1) 准备环境文件：

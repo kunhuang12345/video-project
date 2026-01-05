@@ -22,6 +22,30 @@
 - `bash ops/qa/acceptance.sh --no-up`
 - `bash ops/qa/acceptance.sh --no-up --no-admin-key`
 
+## P45：账号体系（注册 / 资料 / 头像 / 密码 / Admin 用户管理）
+
+> 以 `ops/qa/smoke.sh` 的 opt-in gates 作为合同来源。
+
+用户侧：
+- `POST /v1/auth/register`：邀请码注册（无效邀请码必须稳定 4xx，不能 500；成功返回 `{token,userId}` 且不能 `Set-Cookie`）。
+- `GET/PATCH /v1/profile/me`：读取/更新资料。
+- `POST /v1/profile/avatar/upload-url` + 完成流程：头像上传（校验大小/类型；使用预签名 URL）。
+- `POST /v1/profile/password`：修改密码，修改后可用新密码登录。
+
+管理侧（bearer admin）：
+- `POST /v1/admin/invite-codes`：创建邀请码（用于注册 gate 自动获取邀请码）。
+- `GET /v1/admin/users`：用户列表（含 `isAdmin`）。
+- `POST /v1/admin/users/:id/grant-admin` / `.../revoke-admin`：授予/撤销管理员（最后一个管理员撤销必须 `409`）。
+
+## P6：Playback & Library（稍后再看 / 观看进度 / 继续观看）
+
+> 以 `ops/qa/smoke.sh` 的 opt-in gates 作为合同来源。
+
+- `PUT/DELETE /v1/me/watch-later/:videoId` + `GET /v1/me/watch-later?limit=...`
+- `PUT /v1/me/watch-progress/:videoId` + `GET /v1/me/watch-progress/:videoId`
+  - 完播后进度应被清理；此后 `GET` 应返回 `404`。
+- `GET /v1/me/continue-watching?limit=...`
+
 ## P7：Groups（用户分组 + 公共分组）
 
 ### 用户侧（我的分组）
@@ -58,4 +82,3 @@
 
 - 统一 Home + Search：视频/分组可切换，支持无限滚动，URL 状态可复现（mode/query/cursor）。
 - Groups 页与 Admin 页必须对齐 API 合同与分页/错误行为（BAD_CURSOR/401/403/404/400）。
-

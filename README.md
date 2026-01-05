@@ -57,6 +57,12 @@ bash ops/qa/acceptance.sh --no-up
 bash ops/qa/acceptance.sh --no-up --no-admin-key
 ```
 
+One-shot integrated milestone (P0–P7):
+
+```bash
+bash ops/qa/acceptance.sh --p0-p7
+```
+
 More details: `docs/verification.md` and `docs/contract.md`.
 
 ## Notes
