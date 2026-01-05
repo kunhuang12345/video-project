@@ -77,7 +77,12 @@ Profile：
 
 Library：
 - 在 Profile 里点击 **Library**
-- 展示 Watch Later / Continue Watching（后端能力已完备；部分观看页的“进度自动同步/恢复”属于体验增强，见 `docs/status.md`）
+- 展示 Watch Later / Continue Watching
+
+观看页增强（需要登录）：
+- 打开播放页会自动尝试播放（如浏览器限制，会提示“Click to play”或“Playing muted”）
+- 自动恢复上次进度，并每 ~10 秒自动同步进度
+- 可在播放页一键加入/移除 Watch Later（用于 Library 管理）
 
 ## 7) 一键验收（开发者）
 
