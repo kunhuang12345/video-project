@@ -31,6 +31,13 @@ Direct URLs (UI):
 - Register (invite-only): http://localhost:3000/register
 - Account/Profile: http://localhost:3000/profile
 
+Navigation (header):
+- Browse (Home/Search)
+- My groups
+- Library
+- Admin (visible only when logged in as admin)
+- Log in / Account (top-right)
+
 Invite-only register (optional):
 - Log in as the demo admin, open http://localhost:3000/admin to create an invite code, then open http://localhost:3000/register.
 

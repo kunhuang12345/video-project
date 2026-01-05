@@ -2,13 +2,18 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 
 import AuthNav from "./AuthNav";
+import LogoutButton from "./LogoutButton";
 import ThemeToggle from "./ThemeToggle";
+import { apiPath } from "@/lib/apiBasePath";
+import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 
 const NAV_ITEMS = [
   { href: "/", label: "Browse" },
   { href: "/groups", label: "My groups" },
+  { href: "/library", label: "Library" },
 ];
 
 function isActivePath(pathname: string, href: string) {
@@ -19,9 +24,69 @@ function isActivePath(pathname: string, href: string) {
 export default function TopNav() {
   const pathname = usePathname() || "/";
 
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  useEffect(() => {
+    const token = getStoredAuthToken();
+    if (!token) {
+      setIsAdmin(false);
+      return;
+    }
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(apiPath("/v1/auth/me"), {
+          signal: ac.signal,
+          headers: {
+            accept: "application/json",
+            Authorization: bearerToken(token),
+          },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setIsAdmin(false);
+          return;
+        }
+
+        if (!res.ok) {
+          setIsAdmin(false);
+          return;
+        }
+
+        const data = (await res.json()) as unknown;
+        const user =
+          data && typeof data === "object" && "user" in data
+            ? (data as { user?: unknown }).user
+            : null;
+        const raw =
+          user && typeof user === "object" ? (user as Record<string, unknown>) : null;
+        const admin =
+          raw &&
+          (raw.isAdmin === true ||
+            raw.is_admin === true ||
+            raw.isAdmin === 1 ||
+            raw.is_admin === 1);
+        setIsAdmin(Boolean(admin));
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setIsAdmin(false);
+        }
+      }
+    })();
+
+    return () => ac.abort();
+  }, [pathname]);
+
+  const extraItems = useMemo(() => {
+    if (!isAdmin) return [];
+    return [{ href: "/admin", label: "Admin" }];
+  }, [isAdmin]);
+
   return (
     <nav className="flex flex-wrap items-center gap-2 text-sm">
-      {NAV_ITEMS.map((item) => {
+      {[...NAV_ITEMS, ...extraItems].map((item) => {
         const active = isActivePath(pathname, item.href);
         return (
           <Link
@@ -42,6 +107,7 @@ export default function TopNav() {
       })}
 
       <AuthNav />
+      <LogoutButton />
       <ThemeToggle />
       <Link
         href="/upload"

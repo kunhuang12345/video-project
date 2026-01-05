@@ -79,6 +79,10 @@ bash ops/qa/acceptance.sh --no-up --no-admin-key
 - 注册页（邀请码注册）： http://localhost:3000/register
 - 账号/资料页： http://localhost:3000/profile
 
+## 导航（用户入口）
+
+Web 顶部导航栏包含主要入口：Browse / My groups / Library /（Admin 仅管理员可见）/ Log in 或 Account。
+
 （可选）邀请码注册：
 - 先用 demo admin 登录，打开 http://localhost:3000/admin 生成邀请码，然后打开 http://localhost:3000/register 注册新账号。
 

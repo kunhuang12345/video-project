@@ -25,6 +25,15 @@ docker compose up -d --build
 4. 登录成功后，右上角会显示 **Account**（进入 Profile）
 5. 登出：进入 **Account**（/profile）→ **Log out**
 
+## 导航（关键入口）
+
+页面顶部导航栏提供主要入口：
+- Browse（首页 / 搜索 / 分组切换）
+- My groups（需要登录）
+- Library（需要登录）
+- Admin（仅管理员登录后显示）
+- Log in / Account（登录入口与个人资料）
+
 ## 3) 上传视频（需要登录）
 
 1. 登录后打开 http://localhost:3000/upload
