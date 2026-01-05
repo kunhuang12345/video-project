@@ -5,6 +5,7 @@ import { ZodError, z } from "zod";
 import { generateSessionToken, hashSessionToken, normalizeEmail, verifyPassword } from "./auth.js";
 import type { Config } from "./config.js";
 import { postgresOk } from "./db.js";
+import { registerPhase7Routes } from "./p7.js";
 import type { S3Clients } from "./s3.js";
 import { minioOk, objectExists, presignGet, presignPut } from "./s3.js";
 
@@ -214,6 +215,22 @@ export function buildServer(deps: AppDeps) {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
     if (!user) return;
     return reply.code(200).send({ user: { userId: user.userId, email: user.email, isAdmin: user.isAdmin } });
+  });
+
+  registerPhase7Routes(app, deps, {
+    requireUser: async (req, reply) => {
+      const user = await requireUser(req.headers as Record<string, unknown>, reply);
+      if (!user) return null;
+      return { userId: user.userId, email: user.email, isAdmin: user.isAdmin };
+    },
+    requireAdmin: async (req, reply) => {
+      const ok = await requireAdmin(req.headers as Record<string, unknown>, reply);
+      if (!ok) return null;
+
+      const user = await authenticate(req.headers as Record<string, unknown>);
+      if (!user) return { userId: "", email: "", isAdmin: true };
+      return { userId: user.userId, email: user.email, isAdmin: user.isAdmin };
+    }
   });
 
   const listVideosQuerySchema = z

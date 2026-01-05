@@ -83,6 +83,25 @@ export async function migrate(pool: pg.Pool): Promise<void> {
     );
   `);
 
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS groups (
+      id uuid PRIMARY KEY,
+      owner_user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS group_videos (
+      group_id uuid NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (group_id, video_id)
+    );
+  `);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS video_uploads_video_id_idx ON video_uploads(video_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_at_idx ON videos(created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_status_idx ON videos(status);`);
@@ -90,6 +109,9 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS sessions_user_id_idx ON sessions(user_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS sessions_token_hash_idx ON sessions(token_hash);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_by_user_id_idx ON videos(created_by_user_id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS groups_owner_created_idx ON groups(owner_user_id, created_at DESC, id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS group_videos_group_created_idx ON group_videos(group_id, created_at DESC, video_id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS group_videos_video_id_idx ON group_videos(video_id);`);
 }
 
 export async function postgresOk(pool: pg.Pool): Promise<boolean> {
