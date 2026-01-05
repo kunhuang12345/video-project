@@ -13,10 +13,14 @@ Runs:
 Optional:
   --env-file PATH Use `docker compose --env-file PATH` (default: repo root `.env`).
   --project-name NAME Use `docker compose --project-name NAME` (helps avoid port/project collisions).
-  --p0-p7        One-shot P0–P7 gate (per docs/verification.md). Implies: --no-admin-key + --p7-group-cover + --p7-pagination.
-  --p45          Enable P45 (register/profile/password/avatar/admin users) gates in smoke.
-  --p6           Enable P6 (watch later / watch progress / continue watching) gates in smoke.
-  --p7           Enable P7 (groups cover + pagination invariants) gates in smoke.
+  --p0-p7        One-shot integrated P0–P7 gate. Implies: --no-admin-key + --thumbnails + --p45-all + --p45-avatar + --p6-all + --p7-all.
+  --p1           Alias of --p0-p7.
+  --p45-all      Enable P45 gates (register/profile/password/admin users). (Note: avatar is separate; use --p45-avatar.)
+  --p6-all       Enable P6 gates (watch later / watch progress / continue watching).
+  --p7-all       Enable P7 gates (groups cover + pagination invariants).
+  --p45          Alias of --p45-all.
+  --p6           Alias of --p6-all.
+  --p7           Alias of --p7-all.
   --thumbnails   Enable Phase 3 thumbnail gate in smoke (requires phase3 profile).
   --no-admin-key Disable legacy ADMIN_KEY / x-admin-key fallback in smoke.
   --p45-avatar   Enable P45 avatar upload gate in smoke (requires AUTH_BOOTSTRAP_* creds + /seed mount).
@@ -66,9 +70,10 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --p0-p7) P0_P7=1; shift ;;
-    --p45) P45_ALL=1; shift ;;
-    --p6) P6_ALL=1; shift ;;
-    --p7) P7_ALL=1; shift ;;
+    --p1) P0_P7=1; shift ;;
+    --p45|--p45-all) P45_ALL=1; shift ;;
+    --p6|--p6-all) P6_ALL=1; shift ;;
+    --p7|--p7-all) P7_ALL=1; shift ;;
     --thumbnails) THUMBNAILS=1; shift ;;
     --no-admin-key) NO_ADMIN_KEY=1; shift ;;
     --p45-avatar) P45_AVATAR=1; shift ;;
@@ -84,8 +89,11 @@ done
 # Flag implications (derive once so logs reflect reality).
 if [[ "$P0_P7" == "1" ]]; then
   NO_ADMIN_KEY=1
-  P7_GROUP_COVER=1
-  P7_PAGINATION=1
+  THUMBNAILS=1
+  P45_ALL=1
+  P45_AVATAR=1
+  P6_ALL=1
+  P7_ALL=1
 fi
 if [[ "$P7_ALL" == "1" ]]; then
   P7_GROUP_COVER=1
@@ -185,7 +193,6 @@ fi
 if [[ "$P45_ALL" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_P45_REGISTER=1" -e "EXPECT_P45_INVITE_ADMIN_CREATE=1")
   smoke_env_args+=(-e "EXPECT_P45_PROFILE=1" -e "EXPECT_P45_PASSWORD_CHANGE=1")
-  smoke_env_args+=(-e "EXPECT_P45_AVATAR=1")
   smoke_env_args+=(-e "EXPECT_P45_ADMIN_RBAC=1" -e "EXPECT_P45_ADMIN_PROVISIONING=1")
 fi
 
