@@ -4,7 +4,8 @@ export const MAX_LIMIT = 200;
 
 export function parseLimit(raw: unknown, fallback: number): number {
   if (raw === undefined) return fallback;
-  return z.coerce.number().int().positive().max(MAX_LIMIT).parse(raw);
+  const parsed = z.coerce.number().int().positive().parse(raw);
+  return Math.min(parsed, MAX_LIMIT);
 }
 
 export type CursorPayload = {
@@ -37,4 +38,3 @@ export function decodeCursor(raw: string): CursorPayload {
   const json = Buffer.from(raw, "base64url").toString("utf8");
   return cursorSchema.parse(JSON.parse(json) as unknown);
 }
-

@@ -4,6 +4,7 @@ import type pg from "pg";
 import { ZodError, z } from "zod";
 import { generateSessionToken, hashSessionToken, normalizeEmail, verifyPassword } from "./auth.js";
 import type { Config } from "./config.js";
+import { decodeCursor, encodeCursor, MAX_LIMIT } from "./cursor.js";
 import { postgresOk } from "./db.js";
 import { registerPhase7Routes } from "./p7.js";
 import type { S3Clients } from "./s3.js";
@@ -144,6 +145,10 @@ export function buildServer(deps: AppDeps) {
     reply.send(err);
   });
 
+  function badCursor(reply: { code: (c: number) => any; send: (p: any) => any }): void {
+    reply.code(400).send({ error: "BAD_CURSOR" });
+  }
+
   async function buildHealth() {
     const [pgOk, s3Ok] = await Promise.all([
       postgresOk(deps.pool),
@@ -235,21 +240,44 @@ export function buildServer(deps: AppDeps) {
 
   const listVideosQuerySchema = z
     .object({
-      limit: z.coerce.number().int().positive().max(200).optional(),
+      limit: z.coerce.number().int().positive().optional(),
+      cursor: z.string().min(1).optional(),
       q: z.string().trim().min(1).max(200).optional()
     })
     .passthrough();
 
-  app.get("/v1/videos", async (req) => {
+  app.get("/v1/videos", async (req, reply) => {
     const query = listVideosQuerySchema.parse(req.query ?? {});
-    const limit = query.limit ?? 50;
     const q = query.q?.trim();
+    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+
+    let cursorCreatedAt: string | null = null;
+    let cursorId: string | null = null;
+    if (query.cursor) {
+      const decoded = (() => {
+        try {
+          return decodeCursor(query.cursor);
+        } catch {
+          return null;
+        }
+      })();
+      if (!decoded || decoded.t !== "videos_public" || decoded.q !== (q ?? undefined)) {
+        badCursor(reply);
+        return;
+      }
+      cursorCreatedAt = decoded.createdAt;
+      cursorId = decoded.id;
+    }
 
     const params: Array<string | number> = [];
     let where = `WHERE v.status = 'published'`;
     if (q) {
       params.push(`%${q}%`);
       where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+    }
+    if (cursorCreatedAt && cursorId) {
+      params.push(cursorCreatedAt, cursorId);
+      where += ` AND (v.created_at, v.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
     }
     params.push(limit);
 
@@ -258,13 +286,19 @@ export function buildServer(deps: AppDeps) {
         SELECT v.id, v.title, v.description, v.status, v.created_at
         FROM videos v
         ${where}
-        ORDER BY v.created_at DESC
-        LIMIT $${params.length}
+        ORDER BY v.created_at DESC, v.id DESC
+        LIMIT $${params.length} + 1
       `,
       params
     );
 
-    const items = rows.map((r) => ({
+    const page = rows.slice(0, limit);
+    const next = rows.length > limit ? rows[limit] : null;
+    const nextCursor = next
+      ? encodeCursor({ v: 1, t: "videos_public", createdAt: next.created_at.toISOString(), id: next.id, q: q ?? undefined })
+      : null;
+
+    const items = page.map((r) => ({
       videoId: r.id,
       title: r.title,
       description: r.description,
@@ -273,13 +307,15 @@ export function buildServer(deps: AppDeps) {
     }));
 
     // Prefer `items` (used by the web app) but keep `videos` as a backwards-compatible alias.
-    return { items, videos: items };
+    return { items, videos: items, nextCursor };
   });
 
   const adminVideosQuerySchema = z
     .object({
-      limit: z.coerce.number().int().positive().max(200).optional(),
-      status: z.enum(["all", "uploading", "ready", "published"]).optional()
+      limit: z.coerce.number().int().positive().optional(),
+      cursor: z.string().min(1).optional(),
+      status: z.enum(["all", "uploading", "ready", "published"]).optional(),
+      q: z.string().trim().min(1).max(200).optional()
     })
     .passthrough();
 
@@ -287,14 +323,45 @@ export function buildServer(deps: AppDeps) {
     if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
     const query = adminVideosQuerySchema.parse(req.query ?? {});
-    const limit = query.limit ?? 50;
+    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
     const status = query.status ?? "all";
+    const q = query.q?.trim();
+
+    let cursorCreatedAt: string | null = null;
+    let cursorId: string | null = null;
+    if (query.cursor) {
+      const decoded = (() => {
+        try {
+          return decodeCursor(query.cursor);
+        } catch {
+          return null;
+        }
+      })();
+      if (!decoded || decoded.t !== "videos_admin" || decoded.status !== status || decoded.q !== (q ?? undefined)) {
+        badCursor(reply);
+        return;
+      }
+      cursorCreatedAt = decoded.createdAt;
+      cursorId = decoded.id;
+    }
 
     const params: Array<string | number> = [];
     let where = "";
     if (status !== "all") {
       params.push(status);
       where = `WHERE v.status = $${params.length}`;
+    }
+    if (q) {
+      params.push(`%${q}%`);
+      where += where
+        ? ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`
+        : `WHERE (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+    }
+    if (cursorCreatedAt && cursorId) {
+      params.push(cursorCreatedAt, cursorId);
+      where += where
+        ? ` AND (v.created_at, v.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`
+        : `WHERE (v.created_at, v.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
     }
     params.push(limit);
 
@@ -303,13 +370,19 @@ export function buildServer(deps: AppDeps) {
         SELECT v.id, v.title, v.description, v.status, v.created_at
         FROM videos v
         ${where}
-        ORDER BY v.created_at DESC
-        LIMIT $${params.length}
+        ORDER BY v.created_at DESC, v.id DESC
+        LIMIT $${params.length} + 1
       `,
       params
     );
 
-    const items = rows.map((r) => ({
+    const page = rows.slice(0, limit);
+    const next = rows.length > limit ? rows[limit] : null;
+    const nextCursor = next
+      ? encodeCursor({ v: 1, t: "videos_admin", createdAt: next.created_at.toISOString(), id: next.id, status, q: q ?? undefined })
+      : null;
+
+    const items = page.map((r) => ({
       videoId: r.id,
       title: r.title,
       description: r.description,
@@ -318,7 +391,7 @@ export function buildServer(deps: AppDeps) {
       thumbnailUrl: null as string | null
     }));
 
-    return { items, videos: items };
+    return { items, videos: items, nextCursor };
   });
 
   app.get("/v1/videos/:videoId", async (req, reply) => {
