@@ -1,6 +1,6 @@
-# Vedio — Phase 0
+# Vedio — Verification (P1–P7)
 
-Local-only “YouTube-like” MVP stack for Phase 0: **web reachable → API health → demo playback → upload/playback loop**.
+Local-only “YouTube-like” stack with a single acceptance entrypoint; merges to `master` are gated by acceptance PASS.
 
 ## Quick start
 
@@ -41,6 +41,23 @@ Reset (wipes Postgres + MinIO data):
 ```bash
 docker compose down -v
 ```
+
+## Acceptance / Verification
+
+Authoritative acceptance runner:
+
+```bash
+bash ops/qa/acceptance.sh
+```
+
+Recommended for merge candidates (stack already running):
+
+```bash
+bash ops/qa/acceptance.sh --no-up
+bash ops/qa/acceptance.sh --no-up --no-admin-key
+```
+
+More details: `docs/verification.md`.
 
 ## Notes
 
