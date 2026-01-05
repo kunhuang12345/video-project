@@ -12,5 +12,11 @@ function first(value: string | string[] | undefined): string {
 export default async function SearchPage({ searchParams }: SearchPageProps) {
   const resolved = await searchParams;
   const q = first(resolved?.q).trim();
-  redirect(`/${q ? `?q=${encodeURIComponent(q)}` : ""}`);
+  const view = first(resolved?.view).trim().toLowerCase();
+
+  const sp = new URLSearchParams();
+  if (q) sp.set("q", q);
+  if (view && view !== "videos") sp.set("view", view);
+  const qs = sp.toString();
+  redirect(`/${qs ? `?${qs}` : ""}`);
 }

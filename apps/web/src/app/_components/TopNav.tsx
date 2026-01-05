@@ -8,7 +8,7 @@ import ThemeToggle from "./ThemeToggle";
 
 const NAV_ITEMS = [
   { href: "/", label: "Browse" },
-  { href: "/groups", label: "Groups" },
+  { href: "/groups", label: "My groups" },
 ];
 
 function isActivePath(pathname: string, href: string) {
