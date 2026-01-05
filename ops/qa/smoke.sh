@@ -1,0 +1,838 @@
+#!/usr/bin/env sh
+set -eu
+
+API_BASE_URL="${API_BASE_URL:-http://api:8080}"
+WEB_BASE_URL="${WEB_BASE_URL:-http://web:3000}"
+MINIO_BASE_URL="${MINIO_BASE_URL:-http://minio:9000}"
+MINIO_BASE_URL="${MINIO_BASE_URL%/}"
+
+SEED_DEMO="${SEED_DEMO:-true}"
+SEED_DEMO_VIDEO_ID="${SEED_DEMO_VIDEO_ID:-00000000-0000-4000-8000-000000000001}"
+
+AUTH_BOOTSTRAP_EMAIL="${AUTH_BOOTSTRAP_EMAIL:-}"
+AUTH_BOOTSTRAP_PASSWORD="${AUTH_BOOTSTRAP_PASSWORD:-}"
+
+# Admin auth: bearer preferred; legacy x-admin-key fallback is controlled by ALLOW_ADMIN_KEY.
+ADMIN_LOGIN_EMAIL="${ADMIN_LOGIN_EMAIL:-}"
+ADMIN_LOGIN_PASSWORD="${ADMIN_LOGIN_PASSWORD:-}"
+ADMIN_BEARER_TOKEN="${ADMIN_BEARER_TOKEN:-}"
+ALLOW_ADMIN_KEY="${ALLOW_ADMIN_KEY:-1}"
+
+# P45 (merged Phase4+Phase5) opt-in checks (disabled by default to avoid false positives until endpoints land).
+EXPECT_NO_X_ADMIN_KEY="${EXPECT_NO_X_ADMIN_KEY:-0}"
+
+EXPECT_P45_REGISTER="${EXPECT_P45_REGISTER:-0}"
+EXPECT_P45_INVITE_ADMIN_CREATE="${EXPECT_P45_INVITE_ADMIN_CREATE:-0}"
+INVITE_CODE="${INVITE_CODE:-}"
+
+EXPECT_P45_PROFILE="${EXPECT_P45_PROFILE:-0}"
+EXPECT_P45_PASSWORD_CHANGE="${EXPECT_P45_PASSWORD_CHANGE:-0}"
+NEW_PASSWORD="${NEW_PASSWORD:-p45_new_password_123}"
+
+EXPECT_P45_AVATAR="${EXPECT_P45_AVATAR:-0}"
+AVATAR_MAX_BYTES="${AVATAR_MAX_BYTES:-5000000}"
+AVATAR_ACCEPT_TYPES="${AVATAR_ACCEPT_TYPES:-image/webp,image/jpeg}"
+# Legacy alias (docs/older scripts): AVATAR_CONTENT_TYPES behaves like AVATAR_ACCEPT_TYPES.
+AVATAR_CONTENT_TYPES="${AVATAR_CONTENT_TYPES:-${AVATAR_ACCEPT_TYPES}}"
+AVATAR_OK_FILE="${AVATAR_OK_FILE:-/seed/demo.jpg}"
+
+EXPECT_P45_ADMIN_RBAC="${EXPECT_P45_ADMIN_RBAC:-0}"
+EXPECT_P45_ADMIN_PROVISIONING="${EXPECT_P45_ADMIN_PROVISIONING:-0}"
+
+# Optional Phase 3 gate (enable only when worker is running; e.g. compose --profile phase3):
+EXPECT_THUMBNAILS="${EXPECT_THUMBNAILS:-0}"
+THUMBNAIL_MAX_WAIT_SECONDS="${THUMBNAIL_MAX_WAIT_SECONDS:-60}"
+THUMBNAIL_ACCEPT_TYPES="${THUMBNAIL_ACCEPT_TYPES:-image/webp,image/jpeg}"
+
+# Phase 6 (Playback & Library UX) opt-in gates (disabled by default until promoted).
+EXPECT_P6_WATCH_LATER="${EXPECT_P6_WATCH_LATER:-0}"
+EXPECT_P6_CONTINUE_WATCHING="${EXPECT_P6_CONTINUE_WATCHING:-0}"
+EXPECT_P6_RESUME="${EXPECT_P6_RESUME:-0}"
+
+# Phase 7 (Groups + Unified Home/Search) opt-in gates (disabled by default until promoted).
+EXPECT_P7_GROUP_COVER="${EXPECT_P7_GROUP_COVER:-0}"
+
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT INT TERM
+
+http_code() {
+  curl -sS -o /dev/null -w '%{http_code}' "$@"
+}
+
+extract_json_string() {
+  # naive JSON string extraction: extract value of a top-level key (no escapes)
+  # usage: extract_json_string token "$json"
+  key="$1"
+  json="$2"
+  printf '%s' "$json" | sed -n "s/.*\"${key}\":\"\\([^\"]*\\)\".*/\\1/p" | head -n 1
+}
+
+extract_video_field_string() {
+  # Extract a string field value from the object that matches the given videoId.
+  # Very naive (no escapes), but good enough for smoke.
+  # usage: extract_video_field_string "$video_id" thumbnailUrl "$json"
+  vid="$1"
+  key="$2"
+  json="$3"
+  printf '%s' "$json" | tr -d '\n' | sed -n "s/.*\"videoId\":\"${vid}\"[^}]*\"${key}\":\"\\([^\"]*\\)\".*/\\1/p" | head -n 1
+}
+
+json_has_true() {
+  # usage: json_has_true isAdmin "$json"
+  key="$1"
+  json="$2"
+  printf '%s' "$json" | tr -d '\n' | grep -q "\"${key}\":true"
+}
+
+admin_auth_header=""
+admin_login() {
+  email="$1"
+  password="$2"
+  login_code="$(curl -sS -D "${tmpdir}/admin.login.headers" -o "${tmpdir}/admin.login.json" -w '%{http_code}' \
+    -X POST "${API_BASE_URL}/v1/auth/login" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"email\":\"${email}\",\"password\":\"${password}\"}")"
+  [ "${login_code}" = "200" ] || return 1
+  if grep -qi '^set-cookie:' "${tmpdir}/admin.login.headers"; then
+    echo "❌ admin login returned Set-Cookie header (cookie sessions are out-of-scope)" >&2
+    return 1
+  fi
+  token="$(extract_json_string token "$(cat "${tmpdir}/admin.login.json")")"
+  [ -n "${token}" ] || return 1
+  admin_auth_header="authorization: Bearer ${token}"
+  return 0
+}
+
+admin_try_setup_bearer() {
+  admin_auth_header=""
+  if [ -n "${ADMIN_BEARER_TOKEN}" ]; then
+    admin_auth_header="authorization: Bearer ${ADMIN_BEARER_TOKEN}"
+  elif [ -n "${ADMIN_LOGIN_EMAIL}" ] && [ -n "${ADMIN_LOGIN_PASSWORD}" ]; then
+    admin_login "${ADMIN_LOGIN_EMAIL}" "${ADMIN_LOGIN_PASSWORD}" || admin_auth_header=""
+  fi
+
+  # Optional fallback: if your bootstrap user is also an admin in your env.
+  if [ -z "${admin_auth_header}" ] && [ -n "${AUTH_BOOTSTRAP_EMAIL}" ] && [ -n "${AUTH_BOOTSTRAP_PASSWORD}" ]; then
+    admin_login "${AUTH_BOOTSTRAP_EMAIL}" "${AUTH_BOOTSTRAP_PASSWORD}" || admin_auth_header=""
+  fi
+
+  # Verify bearer token actually works for admin endpoints; otherwise clear it and let legacy fallback handle.
+  if [ -n "${admin_auth_header}" ]; then
+    if ! curl -fsS -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/videos?limit=1&status=all" >/dev/null 2>&1; then
+      admin_auth_header=""
+    fi
+  fi
+}
+
+require_admin_bearer() {
+  if [ -z "${admin_auth_header}" ]; then
+    echo "❌ P45 checks require bearer admin auth; set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN (or ensure AUTH_BOOTSTRAP_* is admin)" >&2
+    exit 1
+  fi
+}
+
+admin_bearer_curl() {
+  # usage: admin_bearer_curl [curl args...]
+  require_admin_bearer
+  curl -fsS -H "${admin_auth_header}" "$@"
+}
+
+admin_bearer_http_code() {
+  # usage: admin_bearer_http_code [curl args...]
+  require_admin_bearer
+  http_code -H "${admin_auth_header}" "$@"
+}
+
+admin_curl() {
+  # usage: admin_curl [curl args...]
+  if [ -n "${admin_auth_header}" ]; then
+    curl -fsS -H "${admin_auth_header}" "$@"
+  elif [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ]; then
+    curl -fsS -H "x-admin-key: ${ADMIN_KEY}" "$@"
+  else
+    curl -fsS "$@"
+  fi
+}
+
+admin_http_code() {
+  # usage: admin_http_code [curl args...]
+  if [ -n "${admin_auth_header}" ]; then
+    http_code -H "${admin_auth_header}" "$@"
+  elif [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ]; then
+    http_code -H "x-admin-key: ${ADMIN_KEY}" "$@"
+  else
+    http_code "$@"
+  fi
+}
+
+is_4xx() {
+  code="$1"
+  case "$code" in
+    4??) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+thumbnail_wait() {
+  # usage: thumbnail_wait "$video_id"
+  vid="$1"
+
+  if [ "${EXPECT_THUMBNAILS}" != "1" ]; then
+    echo "ℹ thumbnails gate disabled (EXPECT_THUMBNAILS=${EXPECT_THUMBNAILS})"
+    return 0
+  fi
+
+  echo "▶ thumbnails gate (opt-in): wait up to ${THUMBNAIL_MAX_WAIT_SECONDS}s for thumbnailUrl"
+
+  now="$(date +%s)"
+  deadline=$((now + THUMBNAIL_MAX_WAIT_SECONDS))
+  thumb_url=""
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    body="$(admin_curl "${API_BASE_URL}/v1/admin/videos?limit=100&status=all" || true)"
+    thumb_url="$(extract_video_field_string "${vid}" thumbnailUrl "${body}")"
+    [ -n "${thumb_url}" ] && break
+    sleep 2
+  done
+
+  if [ -z "${thumb_url}" ]; then
+    echo "❌ EXPECT_THUMBNAILS=1 but thumbnailUrl still missing after wait" >&2
+    exit 1
+  fi
+
+  # Fetch thumbnail via Host-header trick (presigned URL signed for public host like localhost:${MINIO_PORT}).
+  without_scheme="${thumb_url#http://}"
+  without_scheme="${without_scheme#https://}"
+  signed_host="${without_scheme%%/*}"
+  rest="${without_scheme#*/}"
+  if [ -z "${signed_host}" ] || [ "${rest}" = "${without_scheme}" ]; then
+    echo "❌ could not parse thumbnail url host/path:" >&2
+    echo "${thumb_url}" >&2
+    exit 1
+  fi
+  path_query="/${rest}"
+
+  headers_file="${tmpdir}/thumb.headers"
+  rm -f "${headers_file}"
+  curl -fsSL -D "${headers_file}" -H "Host: ${signed_host}" "${MINIO_BASE_URL}${path_query}" -o /dev/null
+
+  ct="$(grep -i '^content-type:' "${headers_file}" | head -n 1 | tr -d '\r' | cut -d' ' -f2-)"
+  if [ -z "${ct}" ]; then
+    echo "❌ missing Content-Type on thumbnail response" >&2
+    cat "${headers_file}" >&2 || true
+    exit 1
+  fi
+
+  ok="false"
+  oldifs="${IFS}"
+  IFS=','
+  for t in ${THUMBNAIL_ACCEPT_TYPES}; do
+    if [ "${ct}" = "${t}" ] || printf '%s' "${ct}" | grep -qi "^${t}\\b"; then
+      ok="true"
+      break
+    fi
+  done
+  IFS="${oldifs}"
+
+  if [ "${ok}" != "true" ]; then
+    echo "❌ unexpected thumbnail Content-Type: ${ct} (accept: ${THUMBNAIL_ACCEPT_TYPES})" >&2
+    exit 1
+  fi
+
+  echo "✅ thumbnails gate ok (${ct})"
+}
+
+echo "== Vedio smoke =="
+echo "API_BASE_URL=${API_BASE_URL}"
+echo "WEB_BASE_URL=${WEB_BASE_URL}"
+echo "MINIO_BASE_URL=${MINIO_BASE_URL}"
+echo "EXPECT_THUMBNAILS=${EXPECT_THUMBNAILS}"
+
+echo "▶ api health"
+curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
+
+echo "▶ web proxy health"
+curl -fsS "${WEB_BASE_URL}/api/healthz" >/dev/null 2>&1 || curl -fsS "${WEB_BASE_URL}/api/health" >/dev/null
+
+echo "▶ minio ready"
+curl -fsS "${MINIO_BASE_URL}/minio/health/ready" >/dev/null
+
+echo "▶ guardrails: invalid input is 400 (not 500)"
+[ "$(http_code "${API_BASE_URL}/v1/videos?limit=200")" = "200" ] || exit 1
+[ "$(http_code "${API_BASE_URL}/v1/videos/not-a-uuid")" = "400" ] || exit 1
+[ "$(http_code "${API_BASE_URL}/v1/videos/not-a-uuid/playback-url")" = "400" ] || exit 1
+
+echo "▶ public list"
+curl -fsS "${API_BASE_URL}/v1/videos?limit=1" >/dev/null
+
+if [ "${ALLOW_ADMIN_KEY}" = "1" ]; then
+  echo "▶ admin auth (bearer preferred; legacy x-admin-key allowed)"
+else
+  echo "▶ admin auth (bearer-only; x-admin-key disabled)"
+fi
+admin_try_setup_bearer
+if [ -n "${admin_auth_header}" ]; then
+  echo "✅ admin auth: bearer token"
+elif [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ]; then
+  echo "⚠ admin auth: deprecated x-admin-key fallback (ADMIN_KEY); merged P4+P5 target is bearer/admin-login only" >&2
+else
+  if [ "${ALLOW_ADMIN_KEY}" = "1" ]; then
+    echo "❌ admin auth missing; set ADMIN_LOGIN_EMAIL/PASSWORD (preferred) or ADMIN_BEARER_TOKEN; legacy: ADMIN_KEY" >&2
+  else
+    echo "❌ admin auth missing; set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN (x-admin-key/ADMIN_KEY disabled via ALLOW_ADMIN_KEY=0)" >&2
+  fi
+  exit 1
+fi
+
+if [ "${EXPECT_NO_X_ADMIN_KEY}" = "1" ]; then
+  echo "▶ x-admin-key negative probe (must not authorize)"
+  probe_code="$(http_code -H "x-admin-key: ${ADMIN_KEY:-__bogus__}" "${API_BASE_URL}/v1/admin/videos?limit=1&status=all")"
+  case "${probe_code}" in
+    401|403) : ;;
+    *) echo "❌ x-admin-key must be rejected (expected 401/403, got ${probe_code})" >&2; exit 1 ;;
+  esac
+fi
+
+echo "▶ admin list"
+admin_curl "${API_BASE_URL}/v1/admin/videos?limit=1&status=all" >/dev/null
+[ "$(admin_http_code "${API_BASE_URL}/v1/admin/videos?status=bogus")" = "400" ] || exit 1
+
+auth_available="false"
+auth_probe_code="$(http_code -X POST "${API_BASE_URL}/v1/auth/login" -H 'content-type: application/json' -d '{}')"
+if [ "${auth_probe_code}" != "404" ]; then
+  auth_available="true"
+  echo "▶ auth detected (POST /v1/auth/login -> ${auth_probe_code})"
+fi
+
+auth_header=""
+if [ "${auth_available}" = "true" ]; then
+  echo "▶ auth gating: unauth upload writes must be denied (401/403)"
+  unauth_code="$(http_code -X POST "${API_BASE_URL}/v1/videos" -H 'content-type: application/json' -d '{"title":"x","description":"y"}')"
+  if [ "${unauth_code}" != "401" ] && [ "${unauth_code}" != "403" ]; then
+    echo "❌ expected 401/403 for unauth POST /v1/videos, got ${unauth_code}" >&2
+    exit 1
+  fi
+
+  if [ -z "${AUTH_BOOTSTRAP_EMAIL}" ] || [ -z "${AUTH_BOOTSTRAP_PASSWORD}" ]; then
+    echo "❌ auth is enabled but AUTH_BOOTSTRAP_EMAIL/PASSWORD not set (needed for smoke login)" >&2
+    exit 1
+  fi
+
+  echo "▶ login issues bearer token; MUST NOT set cookies (Phase 2 freeze)"
+  login_code="$(curl -sS -D "${tmpdir}/login.headers" -o "${tmpdir}/login.json" -w '%{http_code}' \
+    -X POST "${API_BASE_URL}/v1/auth/login" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"email\":\"${AUTH_BOOTSTRAP_EMAIL}\",\"password\":\"${AUTH_BOOTSTRAP_PASSWORD}\"}")"
+  [ "${login_code}" = "200" ] || exit 1
+  if grep -qi '^set-cookie:' "${tmpdir}/login.headers"; then
+    echo "❌ login returned Set-Cookie header (cookie sessions are out-of-scope for Phase 2)" >&2
+    exit 1
+  fi
+  login_json="$(cat "${tmpdir}/login.json")"
+  token="$(extract_json_string token "${login_json}")"
+  if [ -z "${token}" ]; then
+    echo "❌ could not extract token from login response" >&2
+    echo "${login_json}" >&2
+    exit 1
+  fi
+  auth_header="authorization: Bearer ${token}"
+fi
+
+########################################
+# P45 (merged Phase4+Phase5) opt-in gates
+########################################
+
+p45_reg_email=""
+p45_reg_password=""
+p45_reg_user_id=""
+p45_reg_token=""
+p45_reg_auth_header=""
+
+p45_user_auth_header() {
+  if [ -n "${p45_reg_auth_header}" ]; then
+    printf '%s' "${p45_reg_auth_header}"
+  elif [ -n "${auth_header}" ]; then
+    printf '%s' "${auth_header}"
+  else
+    printf '%s' ""
+  fi
+}
+
+p45_create_invite_code() {
+  invite_json="$(admin_bearer_curl -X POST "${API_BASE_URL}/v1/admin/invite-codes" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"maxUses":5}')" || return 1
+  extract_json_string inviteCode "${invite_json}"
+}
+
+p45_register_user() {
+  if [ "${EXPECT_P45_REGISTER}" != "1" ]; then
+    return 0
+  fi
+
+  if [ "${auth_available}" != "true" ]; then
+    echo "❌ EXPECT_P45_REGISTER=1 requires auth endpoints (POST /v1/auth/login/register)" >&2
+    exit 1
+  fi
+
+  if [ -z "${INVITE_CODE}" ] && [ "${EXPECT_P45_INVITE_ADMIN_CREATE}" = "1" ]; then
+    echo "▶ P45 invite admin-create (opt-in)"
+    INVITE_CODE="$(p45_create_invite_code)"
+  fi
+
+  if [ -z "${INVITE_CODE}" ]; then
+    echo "❌ EXPECT_P45_REGISTER=1 requires INVITE_CODE (or EXPECT_P45_INVITE_ADMIN_CREATE=1)" >&2
+    exit 1
+  fi
+
+  p45_reg_email="p45user+$(date +%s)@vedio.local"
+  p45_reg_password="p45_password_123"
+
+  echo "▶ P45 register (invalid invite -> stable 4xx; not 500)"
+  invalid_code="$(http_code -X POST "${API_BASE_URL}/v1/auth/register" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"inviteCode\":\"invalid\",\"email\":\"${p45_reg_email}\",\"password\":\"${p45_reg_password}\"}")"
+  if ! is_4xx "${invalid_code}"; then
+    echo "❌ expected 4xx for invalid invite, got ${invalid_code}" >&2
+    exit 1
+  fi
+
+  echo "▶ P45 register (valid invite -> 200 + no Set-Cookie)"
+  reg_code="$(curl -sS -D "${tmpdir}/p45.register.headers" -o "${tmpdir}/p45.register.json" -w '%{http_code}' \
+    -X POST "${API_BASE_URL}/v1/auth/register" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"inviteCode\":\"${INVITE_CODE}\",\"email\":\"${p45_reg_email}\",\"password\":\"${p45_reg_password}\"}")"
+  [ "${reg_code}" = "200" ] || exit 1
+  if grep -qi '^set-cookie:' "${tmpdir}/p45.register.headers"; then
+    echo "❌ register returned Set-Cookie header (cookie sessions are out-of-scope)" >&2
+    exit 1
+  fi
+  reg_json="$(cat "${tmpdir}/p45.register.json")"
+  p45_reg_token="$(extract_json_string token "${reg_json}")"
+  p45_reg_user_id="$(extract_json_string userId "${reg_json}")"
+  if [ -z "${p45_reg_token}" ]; then
+    echo "❌ could not extract token from register response" >&2
+    echo "${reg_json}" >&2
+    exit 1
+  fi
+  p45_reg_auth_header="authorization: Bearer ${p45_reg_token}"
+}
+
+p45_register_user
+
+if [ "${EXPECT_P45_PROFILE}" = "1" ]; then
+  if [ "${auth_available}" != "true" ]; then
+    echo "❌ EXPECT_P45_PROFILE=1 requires auth/profile endpoints" >&2
+    exit 1
+  fi
+  p45_user_header="$(p45_user_auth_header)"
+  if [ -z "${p45_user_header}" ]; then
+    echo "❌ EXPECT_P45_PROFILE=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  echo "▶ P45 profile me (GET/PATCH)"
+  curl -fsS -H "${p45_user_header}" "${API_BASE_URL}/v1/profile/me" >/dev/null
+  curl -fsS -X PATCH -H "${p45_user_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"displayName":"QA P45"}' "${API_BASE_URL}/v1/profile/me" >/dev/null
+fi
+
+if [ "${EXPECT_P45_PASSWORD_CHANGE}" = "1" ]; then
+  if [ "${auth_available}" != "true" ]; then
+    echo "❌ EXPECT_P45_PASSWORD_CHANGE=1 requires auth endpoints" >&2
+    exit 1
+  fi
+  if [ -z "${p45_reg_email}" ] || [ -z "${p45_reg_password}" ] || [ -z "${p45_reg_token}" ]; then
+    echo "❌ EXPECT_P45_PASSWORD_CHANGE=1 requires EXPECT_P45_REGISTER=1 (uses a newly registered test user)" >&2
+    exit 1
+  fi
+
+  echo "▶ P45 password change keeps current session, revokes other sessions (opt-in)"
+  token_a="${p45_reg_token}"
+  auth_a="authorization: Bearer ${token_a}"
+
+  login_b_code="$(curl -sS -D "${tmpdir}/p45.loginb.headers" -o "${tmpdir}/p45.loginb.json" -w '%{http_code}' \
+    -X POST "${API_BASE_URL}/v1/auth/login" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"email\":\"${p45_reg_email}\",\"password\":\"${p45_reg_password}\"}")"
+  [ "${login_b_code}" = "200" ] || exit 1
+  if grep -qi '^set-cookie:' "${tmpdir}/p45.loginb.headers"; then
+    echo "❌ login (tokenB) returned Set-Cookie header (cookie sessions are out-of-scope)" >&2
+    exit 1
+  fi
+  token_b="$(extract_json_string token "$(cat "${tmpdir}/p45.loginb.json")")"
+  [ -n "${token_b}" ] || exit 1
+
+  change_code="$(http_code -X POST "${API_BASE_URL}/v1/auth/change-password" \
+    -H "${auth_a}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"currentPassword\":\"${p45_reg_password}\",\"newPassword\":\"${NEW_PASSWORD}\"}")"
+  [ "${change_code}" = "200" ] || exit 1
+
+  [ "$(http_code -H "${auth_a}" "${API_BASE_URL}/v1/auth/me")" = "200" ] || exit 1
+  b_code="$(http_code -H "authorization: Bearer ${token_b}" "${API_BASE_URL}/v1/auth/me")"
+  if [ "${b_code}" != "401" ] && [ "${b_code}" != "403" ]; then
+    echo "❌ expected tokenB to be revoked (401/403), got ${b_code}" >&2
+    exit 1
+  fi
+
+  # Best-effort restore password so repeated runs are less surprising.
+  http_code -X POST "${API_BASE_URL}/v1/auth/change-password" \
+    -H "${auth_a}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"currentPassword\":\"${NEW_PASSWORD}\",\"newPassword\":\"${p45_reg_password}\"}" >/dev/null || true
+fi
+
+if [ "${EXPECT_P45_AVATAR}" = "1" ]; then
+  if [ "${auth_available}" != "true" ]; then
+    echo "❌ EXPECT_P45_AVATAR=1 requires auth endpoints" >&2
+    exit 1
+  fi
+  p45_user_header="$(p45_user_auth_header)"
+  if [ -z "${p45_user_header}" ]; then
+    echo "❌ EXPECT_P45_AVATAR=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  if [ ! -f "${AVATAR_OK_FILE}" ]; then
+    echo "❌ EXPECT_P45_AVATAR=1 requires AVATAR_OK_FILE to exist (default: ${AVATAR_OK_FILE}); mount ./ops/seed to /seed in compose" >&2
+    exit 1
+  fi
+
+  echo "▶ P45 avatar upload (presign -> PUT -> complete)"
+  av_up_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/profile/avatar-upload-url" \
+    -H "${p45_user_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"contentType":"image/jpeg"}')"
+  av_upload_id="$(extract_json_string uploadId "${av_up_json}")"
+  av_put_url="$(extract_json_string url "${av_up_json}")"
+  if [ -z "${av_upload_id}" ] || [ -z "${av_put_url}" ]; then
+    echo "❌ could not extract uploadId/url from avatar-upload-url response:" >&2
+    echo "${av_up_json}" >&2
+    exit 1
+  fi
+
+  av_put_without_scheme="${av_put_url#http://}"
+  av_put_without_scheme="${av_put_without_scheme#https://}"
+  av_put_signed_host="${av_put_without_scheme%%/*}"
+  av_put_rest="${av_put_without_scheme#*/}"
+  if [ -z "${av_put_signed_host}" ] || [ "${av_put_rest}" = "${av_put_without_scheme}" ]; then
+    echo "❌ could not parse avatar put url host/path:" >&2
+    echo "${av_put_url}" >&2
+    exit 1
+  fi
+  av_put_path_query="/${av_put_rest}"
+
+  curl -fsS -X PUT -H "Host: ${av_put_signed_host}" -H 'Content-Type: image/jpeg' --data-binary "@${AVATAR_OK_FILE}" "${MINIO_BASE_URL}${av_put_path_query}" >/dev/null
+  complete_code="$(http_code -X POST "${API_BASE_URL}/v1/profile/avatar-upload-complete" \
+    -H "${p45_user_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"uploadId\":\"${av_upload_id}\"}")"
+  [ "${complete_code}" = "200" ] || exit 1
+
+  echo "▶ P45 avatar negative probe: png must be rejected stable 4xx (recommended 415)"
+  png_code="$(http_code -X POST "${API_BASE_URL}/v1/profile/avatar-upload-url" \
+    -H "${p45_user_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"contentType":"image/png"}')"
+  if ! is_4xx "${png_code}"; then
+    echo "❌ expected 4xx for image/png avatar-upload-url, got ${png_code}" >&2
+    exit 1
+  fi
+fi
+
+if [ "${EXPECT_P45_ADMIN_RBAC}" = "1" ]; then
+  if [ "${auth_available}" != "true" ]; then
+    echo "❌ EXPECT_P45_ADMIN_RBAC=1 requires auth endpoints" >&2
+    exit 1
+  fi
+  require_admin_bearer
+
+  echo "▶ P45 admin RBAC: anon 401, non-admin 403, admin 200"
+  anon_code="$(http_code "${API_BASE_URL}/v1/admin/users?limit=1&q=a")"
+  if [ "${anon_code}" != "401" ] && [ "${anon_code}" != "403" ]; then
+    echo "❌ expected anon admin endpoint to be 401/403, got ${anon_code}" >&2
+    exit 1
+  fi
+
+  if [ -z "${p45_reg_auth_header}" ]; then
+    echo "❌ EXPECT_P45_ADMIN_RBAC=1 requires a known non-admin user token (enable EXPECT_P45_REGISTER=1)" >&2
+    exit 1
+  fi
+  non_admin_code="$(http_code -H "${p45_reg_auth_header}" "${API_BASE_URL}/v1/admin/users?limit=1&q=a")"
+  if [ "${non_admin_code}" != "403" ]; then
+    echo "❌ expected non-admin to get 403 on admin endpoints, got ${non_admin_code}" >&2
+    exit 1
+  fi
+
+  [ "$(admin_bearer_http_code "${API_BASE_URL}/v1/admin/users?limit=1&q=a")" = "200" ] || exit 1
+
+  if [ "${EXPECT_NO_X_ADMIN_KEY}" = "1" ]; then
+    echo "▶ P45 negative probe: x-admin-key must NOT authorize (401/403; not 500)"
+    x_code="$(http_code -H "x-admin-key: any" "${API_BASE_URL}/v1/admin/users?limit=1&q=a")"
+    if [ "${x_code}" != "401" ] && [ "${x_code}" != "403" ]; then
+      echo "❌ expected x-admin-key probe to be 401/403, got ${x_code}" >&2
+      exit 1
+    fi
+  fi
+fi
+
+if [ "${EXPECT_P45_ADMIN_PROVISIONING}" = "1" ]; then
+  if [ "${auth_available}" != "true" ]; then
+    echo "❌ EXPECT_P45_ADMIN_PROVISIONING=1 requires auth endpoints" >&2
+    exit 1
+  fi
+  require_admin_bearer
+  if [ -z "${p45_reg_email}" ] || [ -z "${p45_reg_user_id}" ] || [ -z "${p45_reg_password}" ]; then
+    echo "❌ EXPECT_P45_ADMIN_PROVISIONING=1 requires EXPECT_P45_REGISTER=1 (creates a target user to grant/revoke admin)" >&2
+    exit 1
+  fi
+
+  echo "▶ P45 admin provisioning: grant/revoke + last-admin guard (best-effort)"
+  target_user_id="${p45_reg_user_id}"
+
+  [ "$(admin_bearer_http_code -X POST "${API_BASE_URL}/v1/admin/users/${target_user_id}/grant-admin")" = "200" ] || exit 1
+
+  token_promoted_code="$(curl -sS -D "${tmpdir}/p45.promote.headers" -o "${tmpdir}/p45.promote.json" -w '%{http_code}' \
+    -X POST "${API_BASE_URL}/v1/auth/login" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"email\":\"${p45_reg_email}\",\"password\":\"${p45_reg_password}\"}")"
+  [ "${token_promoted_code}" = "200" ] || exit 1
+  if grep -qi '^set-cookie:' "${tmpdir}/p45.promote.headers"; then
+    echo "❌ login (post-grant) returned Set-Cookie header (cookie sessions are out-of-scope)" >&2
+    exit 1
+  fi
+  promoted_token="$(extract_json_string token "$(cat "${tmpdir}/p45.promote.json")")"
+  [ -n "${promoted_token}" ] || exit 1
+  me_json="$(curl -fsS -H "authorization: Bearer ${promoted_token}" "${API_BASE_URL}/v1/auth/me")"
+  json_has_true isAdmin "${me_json}" || { echo "❌ expected granted user to have isAdmin=true" >&2; exit 1; }
+
+  [ "$(admin_bearer_http_code -X POST "${API_BASE_URL}/v1/admin/users/${target_user_id}/revoke-admin")" = "200" ] || exit 1
+  me_json2="$(curl -fsS -H "authorization: Bearer ${promoted_token}" "${API_BASE_URL}/v1/auth/me")"
+  if json_has_true isAdmin "${me_json2}"; then
+    echo "❌ expected revoked user to have isAdmin=false" >&2
+    exit 1
+  fi
+
+  all_users_code="$(admin_bearer_http_code "${API_BASE_URL}/v1/admin/users?limit=200")"
+  if [ "${all_users_code}" = "200" ]; then
+    all_users="$(admin_bearer_curl "${API_BASE_URL}/v1/admin/users?limit=200")"
+    admin_count="$(printf '%s' "${all_users}" | tr -d '\n' | grep -o '\"isAdmin\":true' | wc -l | tr -d ' ')"
+    if [ "${admin_count}" = "1" ]; then
+      admin_me="$(curl -fsS -H "${admin_auth_header}" "${API_BASE_URL}/v1/auth/me")"
+      admin_user_id="$(extract_json_string userId "${admin_me}")"
+      [ -n "${admin_user_id}" ] || exit 1
+      guard_code="$(admin_bearer_http_code -X POST "${API_BASE_URL}/v1/admin/users/${admin_user_id}/revoke-admin")"
+      [ "${guard_code}" = "409" ] || { echo "❌ expected last-admin revoke to be 409, got ${guard_code}" >&2; exit 1; }
+    fi
+  fi
+fi
+
+########################################
+# Phase 6 (Playback & Library UX) opt-in gates
+########################################
+
+p6_user_header="$(p45_user_auth_header)"
+p6_seed_video_id="${SEED_DEMO_VIDEO_ID}"
+
+if [ "${EXPECT_P6_WATCH_LATER}" = "1" ] || [ "${EXPECT_P6_CONTINUE_WATCHING}" = "1" ] || [ "${EXPECT_P6_RESUME}" = "1" ]; then
+  if [ "${auth_available}" != "true" ]; then
+    echo "❌ Phase 6 gates require auth endpoints" >&2
+    exit 1
+  fi
+  if [ -z "${p6_user_header}" ]; then
+    echo "❌ Phase 6 gates require a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  if [ "${SEED_DEMO}" != "true" ]; then
+    echo "❌ Phase 6 gates expect SEED_DEMO=true (need a stable videoId to test)" >&2
+    exit 1
+  fi
+fi
+
+if [ "${EXPECT_P6_WATCH_LATER}" = "1" ]; then
+  echo "▶ P6 watch later (PUT -> list -> DELETE)"
+  [ "$(http_code -X PUT -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later/${p6_seed_video_id}")" = "200" ] || exit 1
+
+  wl_json="$(curl -fsS -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later?limit=100")"
+  printf '%s' "${wl_json}" | grep -q "\"videoId\":\"${p6_seed_video_id}\"" || { echo "❌ expected seed video to appear in watch-later list" >&2; exit 1; }
+
+  [ "$(http_code -X DELETE -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later/${p6_seed_video_id}")" = "200" ] || exit 1
+  wl_json2="$(curl -fsS -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later?limit=100")"
+  if printf '%s' "${wl_json2}" | grep -q "\"videoId\":\"${p6_seed_video_id}\""; then
+    echo "❌ expected seed video to be removed from watch-later list" >&2
+    exit 1
+  fi
+fi
+
+if [ "${EXPECT_P6_RESUME}" = "1" ]; then
+  echo "▶ P6 resume (PUT progress -> GET progress)"
+  [ "$(http_code -X PUT -H "${p6_user_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"positionSeconds":12,"durationSeconds":120}' \
+    "${API_BASE_URL}/v1/me/watch-progress/${p6_seed_video_id}")" = "200" ] || exit 1
+
+  prog_json="$(curl -fsS -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-progress/${p6_seed_video_id}")"
+  printf '%s' "${prog_json}" | grep -q "\"positionSeconds\":12" || { echo "❌ expected watch-progress positionSeconds=12" >&2; echo "${prog_json}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_P6_CONTINUE_WATCHING}" = "1" ]; then
+  echo "▶ P6 continue watching (PUT progress -> list -> complete clears)"
+  [ "$(http_code -X PUT -H "${p6_user_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"positionSeconds":10,"durationSeconds":100}' \
+    "${API_BASE_URL}/v1/me/watch-progress/${p6_seed_video_id}")" = "200" ] || exit 1
+
+  cw_json="$(curl -fsS -H "${p6_user_header}" "${API_BASE_URL}/v1/me/continue-watching?limit=100")"
+  printf '%s' "${cw_json}" | grep -q "\"videoId\":\"${p6_seed_video_id}\"" || { echo "❌ expected seed video to appear in continue-watching list" >&2; exit 1; }
+
+  # Completion clears progress so it does not remain stuck in "continue".
+  [ "$(http_code -X PUT -H "${p6_user_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"positionSeconds":100,"durationSeconds":100}' \
+    "${API_BASE_URL}/v1/me/watch-progress/${p6_seed_video_id}")" = "200" ] || exit 1
+
+  cw_json2="$(curl -fsS -H "${p6_user_header}" "${API_BASE_URL}/v1/me/continue-watching?limit=100")"
+  if printf '%s' "${cw_json2}" | grep -q "\"videoId\":\"${p6_seed_video_id}\""; then
+    echo "❌ expected completed video to be removed from continue-watching list" >&2
+    exit 1
+  fi
+
+  prog_code="$(http_code -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-progress/${p6_seed_video_id}")"
+  [ "${prog_code}" = "404" ] || { echo "❌ expected GET watch-progress to be 404 after completion, got ${prog_code}" >&2; exit 1; }
+fi
+
+if [ "${SEED_DEMO}" != "true" ]; then
+  echo "⚠ SEED_DEMO=${SEED_DEMO}; upload loop requires a source MP4; skipping" >&2
+  echo "✅ smoke ok"
+  exit 0
+fi
+
+echo "▶ seed playback-url presign reachable (use GET; HEAD may 403)"
+seed_playback_json="$(curl -fsS "${API_BASE_URL}/v1/videos/${SEED_DEMO_VIDEO_ID}/playback-url")"
+seed_playback_url="$(extract_json_string url "${seed_playback_json}")"
+if [ -z "${seed_playback_url}" ]; then
+  echo "❌ could not extract seed playback url from JSON:" >&2
+  echo "${seed_playback_json}" >&2
+  exit 1
+fi
+
+without_scheme="${seed_playback_url#http://}"
+without_scheme="${without_scheme#https://}"
+signed_host="${without_scheme%%/*}"
+rest="${without_scheme#*/}"
+if [ -z "${signed_host}" ] || [ "${rest}" = "${without_scheme}" ]; then
+  echo "❌ could not parse seed playback url host/path:" >&2
+  echo "${seed_playback_url}" >&2
+  exit 1
+fi
+seed_path_query="/${rest}"
+
+seed_tmp_mp4="${tmpdir}/seed.mp4"
+curl -fsSL -H "Host: ${signed_host}" "${MINIO_BASE_URL}${seed_path_query}" -o "${seed_tmp_mp4}"
+
+echo "▶ upload loop: create -> upload-url -> PUT -> upload-complete -> playback-url"
+create_body='{"title":"QA smoke upload","description":"uploaded by ops/qa/smoke.sh"}'
+if [ -n "${auth_header}" ]; then
+  create_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos" -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' -d "${create_body}")"
+else
+  create_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos" -H 'content-type: application/json' -H 'accept: application/json' -d "${create_body}")"
+fi
+video_id="$(extract_json_string videoId "${create_json}")"
+if [ -z "${video_id}" ]; then
+  echo "❌ could not extract videoId from create response" >&2
+  echo "${create_json}" >&2
+  exit 1
+fi
+
+if [ -n "${auth_header}" ]; then
+  upload_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${video_id}/upload-url" -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' -d '{}')"
+else
+  upload_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${video_id}/upload-url" -H 'content-type: application/json' -H 'accept: application/json' -d '{}')"
+fi
+upload_id="$(extract_json_string uploadId "${upload_json}")"
+put_url="$(extract_json_string url "${upload_json}")"
+if [ -z "${upload_id}" ] || [ -z "${put_url}" ]; then
+  echo "❌ could not extract uploadId/put url:" >&2
+  echo "${upload_json}" >&2
+  exit 1
+fi
+
+put_without_scheme="${put_url#http://}"
+put_without_scheme="${put_without_scheme#https://}"
+put_signed_host="${put_without_scheme%%/*}"
+put_rest="${put_without_scheme#*/}"
+if [ -z "${put_signed_host}" ] || [ "${put_rest}" = "${put_without_scheme}" ]; then
+  echo "❌ could not parse put url host/path:" >&2
+  echo "${put_url}" >&2
+  exit 1
+fi
+put_path_query="/${put_rest}"
+
+# Like playback URLs, presigned upload URLs are signed for the public host (usually localhost:${MINIO_PORT}).
+# From inside Docker, we must still talk to MinIO (minio:9000) but preserve the signed Host header.
+curl -fsS -X PUT -H "Host: ${put_signed_host}" -H 'Content-Type: video/mp4' --upload-file "${seed_tmp_mp4}" "${MINIO_BASE_URL}${put_path_query}" >/dev/null
+
+complete_body="{\"uploadId\":\"${upload_id}\"}"
+if [ -n "${auth_header}" ]; then
+  complete_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${video_id}/upload-complete" -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' -d "${complete_body}")"
+else
+  complete_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${video_id}/upload-complete" -H 'content-type: application/json' -H 'accept: application/json' -d "${complete_body}")"
+fi
+status="$(extract_json_string status "${complete_json}")"
+[ "${status}" = "ready" ] || exit 1
+
+echo "▶ unlisted by default (not in public list until published)"
+if curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}"; then
+  echo "❌ uploaded video unexpectedly appears in public list before publish" >&2
+  exit 1
+fi
+
+echo "▶ publish -> visible on Home/Search"
+admin_curl -X POST "${API_BASE_URL}/v1/videos/${video_id}/publish" >/dev/null
+curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}" || exit 1
+curl -fsS "${API_BASE_URL}/v1/videos?limit=50&q=QA%20smoke%20upload" | grep -q "${video_id}" || exit 1
+
+thumbnail_wait "${video_id}"
+
+if [ "${EXPECT_P7_GROUP_COVER}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_P7_GROUP_COVER=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ P7 groups cover (opt-in): list items include coverThumbnailUrl (first published in group)"
+  group_name="qa-smoke-group-$(date +%s)"
+
+  group_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"${group_name}\"}")"
+  group_id="$(extract_json_string groupId "${group_json}")"
+  if [ -z "${group_id}" ]; then
+    echo "❌ could not extract groupId from create group response" >&2
+    echo "${group_json}" >&2
+    exit 1
+  fi
+
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${group_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+
+  groups_json="$(curl -fsS "${API_BASE_URL}/v1/groups?limit=1&q=${group_name}")"
+  one_line_groups="$(printf '%s' "${groups_json}" | tr -d '\n')"
+
+  group_obj="$(printf '%s' "${one_line_groups}" | sed -n "s/.*\\({[^}]*\\\"groupId\\\":\\\"${group_id}\\\"[^}]*}\\).*/\\1/p" | head -n 1)"
+  if [ -z "${group_obj}" ]; then
+    echo "❌ expected group to appear in public /v1/groups list" >&2
+    echo "${groups_json}" >&2
+    exit 1
+  fi
+
+  printf '%s' "${group_obj}" | grep -q "\"name\":\"${group_name}\"" || { echo "❌ expected /v1/groups item to include group name" >&2; exit 1; }
+  printf '%s' "${group_obj}" | grep -q "\"videoCount\":1" || { echo "❌ expected /v1/groups item videoCount=1 for a new group with one published video" >&2; exit 1; }
+  printf '%s' "${group_obj}" | grep -Eq "\"coverThumbnailUrl\":null|\"coverThumbnailUrl\":\"" || { echo "❌ expected /v1/groups item to include coverThumbnailUrl (string or null)" >&2; exit 1; }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${group_id}" -H "${auth_header}" >/dev/null
+fi
+
+echo "▶ unpublish -> hidden but playable"
+admin_curl -X POST "${API_BASE_URL}/v1/admin/videos/${video_id}/unpublish" >/dev/null
+if curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}"; then
+  echo "❌ video still appears in public list after unpublish" >&2
+  exit 1
+fi
+curl -fsS "${API_BASE_URL}/v1/videos/${video_id}/playback-url" >/dev/null
+
+echo "▶ delete -> API 404 on video + playback-url"
+admin_curl -X DELETE "${API_BASE_URL}/v1/admin/videos/${video_id}" -o /dev/null -w '%{http_code}\n' | grep -q '^204$' || exit 1
+[ "$(http_code "${API_BASE_URL}/v1/videos/${video_id}")" = "404" ] || exit 1
+[ "$(http_code "${API_BASE_URL}/v1/videos/${video_id}/playback-url")" = "404" ] || exit 1
+
+echo "✅ smoke ok"

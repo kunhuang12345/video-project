@@ -1,0 +1,176 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -h localhost -p 5432"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${MINIO_API_CORS_ALLOW_ORIGIN:-http://localhost:3000}
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/ready >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_API_USER: ${MINIO_API_USER}
+      MINIO_API_PASSWORD: ${MINIO_API_PASSWORD}
+      MINIO_BUCKET_VIDEOS: ${MINIO_BUCKET_VIDEOS}
+      MINIO_BUCKET_THUMBS: ${MINIO_BUCKET_THUMBS}
+      SEED_DEMO: ${SEED_DEMO:-true}
+      SEED_DEMO_VIDEO_OBJECT_KEY: ${SEED_DEMO_VIDEO_OBJECT_KEY}
+      SEED_DEMO_THUMB_OBJECT_KEY: ${SEED_DEMO_THUMB_OBJECT_KEY}
+    volumes:
+      - ./ops/minio/init.sh:/ops/minio/init.sh:ro
+      - ./ops/seed:/seed:ro
+    entrypoint: ["/bin/sh", "/ops/minio/init.sh"]
+    restart: "no"
+
+  api:
+    build:
+      context: ./apps/api
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      ADMIN_KEY: ${ADMIN_KEY}
+      S3_INTERNAL_ENDPOINT: ${S3_INTERNAL_ENDPOINT}
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT}
+      S3_REGION: ${S3_REGION}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE}
+      S3_USE_SSL: ${S3_USE_SSL}
+      S3_ACCESS_KEY_ID: ${MINIO_API_USER}
+      S3_SECRET_ACCESS_KEY: ${MINIO_API_PASSWORD}
+      S3_BUCKET_VIDEOS: ${MINIO_BUCKET_VIDEOS}
+      S3_BUCKET_THUMBS: ${MINIO_BUCKET_THUMBS}
+      SEED_DEMO: ${SEED_DEMO:-true}
+      SEED_DEMO_VIDEO_ID: ${SEED_DEMO_VIDEO_ID}
+      SEED_DEMO_TITLE: ${SEED_DEMO_TITLE}
+      SEED_DEMO_VIDEO_OBJECT_KEY: ${SEED_DEMO_VIDEO_OBJECT_KEY}
+      SEED_DEMO_THUMB_OBJECT_KEY: ${SEED_DEMO_THUMB_OBJECT_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"const http=require('http');const tryGet=(path)=>new Promise(r=>{const req=http.get({host:'localhost',port:8080,path},res=>{res.resume();r(res.statusCode>=200&&res.statusCode<300);});req.on('error',()=>r(false));});(async()=>{const ok=(await tryGet('/healthz'))||(await tryGet('/health'));process.exit(ok?0:1);})().catch(()=>process.exit(1));\"",
+        ]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./apps/web
+    environment:
+      PORT: 3000
+      API_PROXY_TARGET: ${API_PROXY_TARGET}
+      NEXT_PUBLIC_API_BASE_PATH: ${NEXT_PUBLIC_API_BASE_PATH}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"const http=require('http');const tryGet=(path)=>new Promise(r=>{const req=http.get({host:'localhost',port:3000,path},res=>{res.resume();r(res.statusCode>=200&&res.statusCode<300);});req.on('error',()=>r(false));});(async()=>{const ok=(await tryGet('/api/healthz'))||(await tryGet('/api/health'));process.exit(ok?0:1);})().catch(()=>process.exit(1));\"",
+        ]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  thumb-worker:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile.worker
+    profiles:
+      - phase3
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      S3_INTERNAL_ENDPOINT: ${S3_INTERNAL_ENDPOINT}
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT}
+      S3_REGION: ${S3_REGION}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE}
+      S3_USE_SSL: ${S3_USE_SSL}
+      S3_ACCESS_KEY_ID: ${MINIO_API_USER}
+      S3_SECRET_ACCESS_KEY: ${MINIO_API_PASSWORD}
+      S3_BUCKET_VIDEOS: ${MINIO_BUCKET_VIDEOS}
+      S3_BUCKET_THUMBS: ${MINIO_BUCKET_THUMBS}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  smoke:
+    image: curlimages/curl:8.10.1
+    profiles:
+      - qa
+    environment:
+      API_BASE_URL: http://api:8080
+      WEB_BASE_URL: http://web:3000
+      MINIO_BASE_URL: http://minio:9000
+      SEED_DEMO: ${SEED_DEMO:-true}
+      SEED_DEMO_VIDEO_ID: ${SEED_DEMO_VIDEO_ID:-}
+      ADMIN_KEY: ${ADMIN_KEY:-}
+      AUTH_BOOTSTRAP_EMAIL: ${AUTH_BOOTSTRAP_EMAIL:-}
+      AUTH_BOOTSTRAP_PASSWORD: ${AUTH_BOOTSTRAP_PASSWORD:-}
+      ADMIN_LOGIN_EMAIL: ${ADMIN_LOGIN_EMAIL:-}
+      ADMIN_LOGIN_PASSWORD: ${ADMIN_LOGIN_PASSWORD:-}
+      ADMIN_BEARER_TOKEN: ${ADMIN_BEARER_TOKEN:-}
+    volumes:
+      - ./ops/qa/smoke.sh:/ops/qa/smoke.sh:ro
+      - ./ops/seed:/seed:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/ops/qa/smoke.sh"]
+    restart: "no"
+
+volumes:
+  pg_data:
+  minio_data:

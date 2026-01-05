@@ -1,0 +1,24 @@
+# Node / Next.js
+node_modules/
+.next/
+dist/
+
+# Env
+.env
+.env.*
+!.env.example
+
+# OS/editor
+.DS_Store
+
+# Git worktrees live here (untracked)
+worktree/
+
+# Codex/skills runtime noise
+.codex/skills/**/__pycache__/
+*.pyc
+.codex/skills/ai-team-workflow/share/.lock
+
+# Codex (ignore all local agent/skill state + backups)
+.codex/
+.codex.*
