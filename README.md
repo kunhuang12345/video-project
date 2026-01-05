@@ -28,6 +28,10 @@ Login (UI):
 Invite-only register (optional):
 - Log in as the demo admin, open http://localhost:3000/admin to create an invite code, then open http://localhost:3000/register.
 
+End-user guide:
+- `docs/user-guide.md`
+- `docs/status.md` (implemented vs missing UX checklist)
+
 ## Phase 0 smoke
 
 Health:
