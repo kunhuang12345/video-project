@@ -330,6 +330,19 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     }
   }, [authHeader, videoId, watchLater, watchLaterBusy]);
 
+  const startOver = useCallback(() => {
+    if (!authHeader) return;
+    const el = videoRef.current;
+    if (!el) return;
+    if (!Number.isFinite(el.duration) || el.duration <= 0) return;
+
+    el.currentTime = 0;
+    setResumeAt(null);
+    resumeAppliedRef.current = true;
+    setNotice("Restarted from the beginning.");
+    void sendProgress(0, el.duration);
+  }, [authHeader, sendProgress]);
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -406,6 +419,15 @@ export default function WatchClient({ videoId }: { videoId: string }) {
               Log in for Library
             </Link>
           )}
+          {authHeader && resumeAt && resumeAt > 0 ? (
+            <button
+              type="button"
+              onClick={startOver}
+              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Start over
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => refreshPlaybackUrl().catch((e) => setError(String(e)))}
