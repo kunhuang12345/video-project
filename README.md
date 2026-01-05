@@ -55,6 +55,8 @@ Recommended for merge candidates (stack already running):
 ```bash
 bash ops/qa/acceptance.sh --no-up
 bash ops/qa/acceptance.sh --no-up --no-admin-key
+bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-group-cover
+bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-pagination
 ```
 
 One-shot integrated milestone (P0–P7):

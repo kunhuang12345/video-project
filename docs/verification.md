@@ -10,7 +10,7 @@
 - **合入 master 的门禁（always-on）**：
   - `bash ops/qa/acceptance.sh --no-up`
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key`
-- **Phase 7 分阶段门禁（实现后再开启；始终配合 `--no-admin-key`）**：
+- **Phase 7 门禁（已实现，合入门禁已升级为 always-on；始终配合 `--no-admin-key`）**：
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-group-cover`
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-pagination`
 
@@ -24,9 +24,9 @@ bash ops/qa/acceptance.sh --p0-p7
 bash ops/qa/acceptance.sh --no-up --p0-p7
 ```
 
-## P0–P7 一次性交付（最终 DONE 命令）
+## P0–P7 一次性交付（最终验收命令，PASS 即 DONE）
 
-当我们宣告“一次性做完（P0–P7）”时，以这个命令的 PASS 作为最终验收：
+最终验收命令：
 
 ```bash
 bash ops/qa/acceptance.sh --p0-p7
