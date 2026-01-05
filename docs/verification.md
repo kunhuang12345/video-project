@@ -74,6 +74,11 @@ bash ops/qa/acceptance.sh --no-up --no-admin-key
 3) 登录后可以直接打开 http://localhost:3000/upload 上传 MP4（上传需要登录）
 4) 退出登录：进入 **Account**（/profile）后点击 Log out
 
+可直接访问的页面 URL：
+- 登录页： http://localhost:3000/login
+- 注册页（邀请码注册）： http://localhost:3000/register
+- 账号/资料页： http://localhost:3000/profile
+
 （可选）邀请码注册：
 - 先用 demo admin 登录，打开 http://localhost:3000/admin 生成邀请码，然后打开 http://localhost:3000/register 注册新账号。
 

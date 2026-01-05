@@ -26,6 +26,11 @@ Login (UI):
    - Or click **Use demo account** on the login page (auto-fills the defaults)
 4. After login, go to http://localhost:3000/upload to upload an MP4.
 
+Direct URLs (UI):
+- Log in: http://localhost:3000/login
+- Register (invite-only): http://localhost:3000/register
+- Account/Profile: http://localhost:3000/profile
+
 Invite-only register (optional):
 - Log in as the demo admin, open http://localhost:3000/admin to create an invite code, then open http://localhost:3000/register.
 
