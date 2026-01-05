@@ -51,12 +51,22 @@ EXPECT_P6_RESUME="${EXPECT_P6_RESUME:-0}"
 
 # Phase 7 (Groups + Unified Home/Search) opt-in gates (disabled by default until promoted).
 EXPECT_P7_GROUP_COVER="${EXPECT_P7_GROUP_COVER:-0}"
+EXPECT_P7_PAGINATION="${EXPECT_P7_PAGINATION:-0}"
+P7_BAD_CURSOR="${P7_BAD_CURSOR:-not-base64}"
+P7_MAX_LIMIT="${P7_MAX_LIMIT:-200}"
 
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
 http_code() {
   curl -sS -o /dev/null -w '%{http_code}' "$@"
+}
+
+fetch_code_and_body() {
+  # usage: fetch_code_and_body <out_file> [curl args...]
+  out="$1"
+  shift
+  curl -sS -o "${out}" -w '%{http_code}' "$@"
 }
 
 extract_json_string() {
@@ -173,6 +183,53 @@ is_4xx() {
   esac
 }
 
+p7_expect_bad_cursor() {
+  name="$1"
+  out="$2"
+  shift 2
+
+  code="$(fetch_code_and_body "${out}" "$@")"
+  if [ "${code}" != "400" ]; then
+    echo "❌ ${name}: expected 400 for invalid cursor, got ${code}" >&2
+    cat "${out}" >&2 || true
+    exit 1
+  fi
+
+  body="$(cat "${out}")"
+  err="$(extract_json_string error "${body}")"
+  if [ "${err}" != "BAD_CURSOR" ] && ! printf '%s' "${body}" | grep -q 'BAD_CURSOR'; then
+    echo "❌ ${name}: expected error=BAD_CURSOR (or body contains BAD_CURSOR)" >&2
+    cat "${out}" >&2 || true
+    exit 1
+  fi
+}
+
+p7_expect_limit_invalid_400() {
+  name="$1"
+  out="$2"
+  shift 2
+
+  code="$(fetch_code_and_body "${out}" "$@")"
+  if [ "${code}" != "400" ]; then
+    echo "❌ ${name}: expected 400 for invalid limit, got ${code}" >&2
+    cat "${out}" >&2 || true
+    exit 1
+  fi
+}
+
+p7_expect_limit_clamp_200() {
+  name="$1"
+  out="$2"
+  shift 2
+
+  code="$(fetch_code_and_body "${out}" "$@")"
+  if [ "${code}" != "200" ]; then
+    echo "❌ ${name}: expected 200 for limit>${P7_MAX_LIMIT} (clamp), got ${code}" >&2
+    cat "${out}" >&2 || true
+    exit 1
+  fi
+}
+
 thumbnail_wait() {
   # usage: thumbnail_wait "$video_id"
   vid="$1"
@@ -246,6 +303,8 @@ echo "API_BASE_URL=${API_BASE_URL}"
 echo "WEB_BASE_URL=${WEB_BASE_URL}"
 echo "MINIO_BASE_URL=${MINIO_BASE_URL}"
 echo "EXPECT_THUMBNAILS=${EXPECT_THUMBNAILS}"
+echo "EXPECT_P7_GROUP_COVER=${EXPECT_P7_GROUP_COVER}"
+echo "EXPECT_P7_PAGINATION=${EXPECT_P7_PAGINATION}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -275,6 +334,14 @@ if [ -n "${admin_auth_header}" ]; then
 elif [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ]; then
   echo "⚠ admin auth: deprecated x-admin-key fallback (ADMIN_KEY); merged P4+P5 target is bearer/admin-login only" >&2
 else
+  if [ "${ALLOW_ADMIN_KEY}" != "1" ]; then
+    # Give a clearer failure reason when strict mode is enabled but auth endpoints are missing.
+    strict_probe_code="$(http_code -X POST "${API_BASE_URL}/v1/auth/login" -H 'content-type: application/json' -d '{}')"
+    if [ "${strict_probe_code}" = "404" ]; then
+      echo "❌ strict admin mode requires bearer auth, but POST /v1/auth/login is 404 (not implemented/wired); expected gate to remain RED until auth + admin RBAC land" >&2
+      exit 1
+    fi
+  fi
   if [ "${ALLOW_ADMIN_KEY}" = "1" ]; then
     echo "❌ admin auth missing; set ADMIN_LOGIN_EMAIL/PASSWORD (preferred) or ADMIN_BEARER_TOKEN; legacy: ADMIN_KEY" >&2
   else
@@ -820,6 +887,90 @@ if [ "${EXPECT_P7_GROUP_COVER}" = "1" ]; then
   printf '%s' "${group_obj}" | grep -Eq "\"coverThumbnailUrl\":null|\"coverThumbnailUrl\":\"" || { echo "❌ expected /v1/groups item to include coverThumbnailUrl (string or null)" >&2; exit 1; }
 
   curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${group_id}" -H "${auth_header}" >/dev/null
+fi
+
+if [ "${EXPECT_P7_PAGINATION}" = "1" ]; then
+  echo "▶ P7 pagination invariants (opt-in): BAD_CURSOR + limit clamp/400"
+
+  # Public list endpoints (must parse cursor + clamp limit).
+  p7_expect_bad_cursor "P7 public videos BAD_CURSOR" "${tmpdir}/p7.videos.bad_cursor.json" \
+    "${API_BASE_URL}/v1/videos?limit=2&cursor=${P7_BAD_CURSOR}"
+  p7_expect_limit_invalid_400 "P7 public videos limit=0" "${tmpdir}/p7.videos.limit0.json" \
+    "${API_BASE_URL}/v1/videos?limit=0"
+  p7_expect_limit_invalid_400 "P7 public videos limit=NaN" "${tmpdir}/p7.videos.limitnan.json" \
+    "${API_BASE_URL}/v1/videos?limit=NaN"
+  p7_expect_limit_clamp_200 "P7 public videos clamp" "${tmpdir}/p7.videos.limitbig.json" \
+    "${API_BASE_URL}/v1/videos?limit=999999"
+
+  p7_expect_bad_cursor "P7 public groups BAD_CURSOR" "${tmpdir}/p7.groups.bad_cursor.json" \
+    "${API_BASE_URL}/v1/groups?limit=2&cursor=${P7_BAD_CURSOR}"
+  p7_expect_limit_invalid_400 "P7 public groups limit=0" "${tmpdir}/p7.groups.limit0.json" \
+    "${API_BASE_URL}/v1/groups?limit=0"
+  p7_expect_limit_invalid_400 "P7 public groups limit=NaN" "${tmpdir}/p7.groups.limitnan.json" \
+    "${API_BASE_URL}/v1/groups?limit=NaN"
+  p7_expect_limit_clamp_200 "P7 public groups clamp" "${tmpdir}/p7.groups.limitbig.json" \
+    "${API_BASE_URL}/v1/groups?limit=999999"
+
+  # User-owned endpoints require a user bearer token.
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_P7_PAGINATION=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  p7_expect_bad_cursor "P7 me/groups BAD_CURSOR" "${tmpdir}/p7.me.groups.bad_cursor.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/me/groups?limit=2&cursor=${P7_BAD_CURSOR}"
+  p7_expect_limit_invalid_400 "P7 me/groups limit=0" "${tmpdir}/p7.me.groups.limit0.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/me/groups?limit=0"
+  p7_expect_limit_invalid_400 "P7 me/groups limit=NaN" "${tmpdir}/p7.me.groups.limitnan.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/me/groups?limit=NaN"
+  p7_expect_limit_clamp_200 "P7 me/groups clamp" "${tmpdir}/p7.me.groups.limitbig.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/me/groups?limit=999999"
+
+  # Admin endpoints require admin auth (bearer preferred; legacy fallback may exist until --no-admin-key promotion).
+  if [ -z "${admin_auth_header}" ] && ! ( [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ] ); then
+    echo "❌ EXPECT_P7_PAGINATION=1 requires admin auth (set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN; legacy: ADMIN_KEY if allowed)" >&2
+    exit 1
+  fi
+  # Use admin_curl fallback logic by passing through curl args to get the right header.
+  # For these probes, we call curl directly to capture bodies and codes, preferring bearer if available.
+  if [ -n "${admin_auth_header}" ]; then
+    p7_expect_bad_cursor "P7 admin/videos BAD_CURSOR" "${tmpdir}/p7.admin.videos.bad_cursor.json" \
+      -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/videos?status=all&limit=2&cursor=${P7_BAD_CURSOR}"
+    p7_expect_limit_invalid_400 "P7 admin/videos limit=0" "${tmpdir}/p7.admin.videos.limit0.json" \
+      -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/videos?status=all&limit=0"
+    p7_expect_limit_invalid_400 "P7 admin/videos limit=NaN" "${tmpdir}/p7.admin.videos.limitnan.json" \
+      -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/videos?status=all&limit=NaN"
+    p7_expect_limit_clamp_200 "P7 admin/videos clamp" "${tmpdir}/p7.admin.videos.limitbig.json" \
+      -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/videos?status=all&limit=999999"
+
+    p7_expect_bad_cursor "P7 admin/groups BAD_CURSOR" "${tmpdir}/p7.admin.groups.bad_cursor.json" \
+      -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/groups?limit=2&cursor=${P7_BAD_CURSOR}"
+    p7_expect_limit_invalid_400 "P7 admin/groups limit=0" "${tmpdir}/p7.admin.groups.limit0.json" \
+      -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/groups?limit=0"
+    p7_expect_limit_invalid_400 "P7 admin/groups limit=NaN" "${tmpdir}/p7.admin.groups.limitnan.json" \
+      -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/groups?limit=NaN"
+    p7_expect_limit_clamp_200 "P7 admin/groups clamp" "${tmpdir}/p7.admin.groups.limitbig.json" \
+      -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/groups?limit=999999"
+  else
+    p7_expect_bad_cursor "P7 admin/videos BAD_CURSOR (x-admin-key fallback)" "${tmpdir}/p7.admin.videos.bad_cursor.json" \
+      -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/videos?status=all&limit=2&cursor=${P7_BAD_CURSOR}"
+    p7_expect_limit_invalid_400 "P7 admin/videos limit=0 (x-admin-key fallback)" "${tmpdir}/p7.admin.videos.limit0.json" \
+      -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/videos?status=all&limit=0"
+    p7_expect_limit_invalid_400 "P7 admin/videos limit=NaN (x-admin-key fallback)" "${tmpdir}/p7.admin.videos.limitnan.json" \
+      -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/videos?status=all&limit=NaN"
+    p7_expect_limit_clamp_200 "P7 admin/videos clamp (x-admin-key fallback)" "${tmpdir}/p7.admin.videos.limitbig.json" \
+      -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/videos?status=all&limit=999999"
+
+    p7_expect_bad_cursor "P7 admin/groups BAD_CURSOR (x-admin-key fallback)" "${tmpdir}/p7.admin.groups.bad_cursor.json" \
+      -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/groups?limit=2&cursor=${P7_BAD_CURSOR}"
+    p7_expect_limit_invalid_400 "P7 admin/groups limit=0 (x-admin-key fallback)" "${tmpdir}/p7.admin.groups.limit0.json" \
+      -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/groups?limit=0"
+    p7_expect_limit_invalid_400 "P7 admin/groups limit=NaN (x-admin-key fallback)" "${tmpdir}/p7.admin.groups.limitnan.json" \
+      -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/groups?limit=NaN"
+    p7_expect_limit_clamp_200 "P7 admin/groups clamp (x-admin-key fallback)" "${tmpdir}/p7.admin.groups.limitbig.json" \
+      -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/groups?limit=999999"
+  fi
+
+  echo "✅ P7 pagination invariants ok"
 fi
 
 echo "▶ unpublish -> hidden but playable"

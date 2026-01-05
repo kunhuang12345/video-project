@@ -11,15 +11,19 @@ Runs:
   - containerized smoke runner: docker compose --profile qa run --rm smoke
 
 Optional:
+  --env-file PATH Use `docker compose --env-file PATH` (default: repo root `.env`).
+  --project-name NAME Use `docker compose --project-name NAME` (helps avoid port/project collisions).
   --thumbnails   Enable Phase 3 thumbnail gate in smoke (requires phase3 profile).
   --no-admin-key Disable legacy ADMIN_KEY / x-admin-key fallback in smoke.
   --p45-avatar   Enable P45 avatar upload gate in smoke (requires AUTH_BOOTSTRAP_* creds + /seed mount).
   --p7-group-cover Enable P7 group cover contract gate in smoke (requires auth + group endpoints).
+  --p7-pagination Enable P7 pagination invariants gate in smoke (BAD_CURSOR + limit clamp/400).
   --no-build     Skip --build on bring-up.
   --no-up        Skip bring-up (assume stack already running).
 
 Examples:
   bash ops/qa/acceptance.sh
+  bash ops/qa/acceptance.sh --env-file .env.example --project-name vedioqa
   bash ops/qa/acceptance.sh --thumbnails
   bash ops/qa/acceptance.sh --p45-avatar
 USAGE
@@ -29,15 +33,35 @@ THUMBNAILS=0
 NO_ADMIN_KEY=0
 P45_AVATAR=0
 P7_GROUP_COVER=0
+P7_PAGINATION=0
 NO_BUILD=0
 NO_UP=0
+ENV_FILE=""
+PROJECT_NAME=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --env-file)
+      ENV_FILE="${2:-}"
+      if [[ -z "${ENV_FILE}" ]]; then
+        echo "❌ --env-file requires a path" >&2
+        exit 2
+      fi
+      shift 2
+      ;;
+    --project-name)
+      PROJECT_NAME="${2:-}"
+      if [[ -z "${PROJECT_NAME}" ]]; then
+        echo "❌ --project-name requires a value" >&2
+        exit 2
+      fi
+      shift 2
+      ;;
     --thumbnails) THUMBNAILS=1; shift ;;
     --no-admin-key) NO_ADMIN_KEY=1; shift ;;
     --p45-avatar) P45_AVATAR=1; shift ;;
     --p7-group-cover) P7_GROUP_COVER=1; shift ;;
+    --p7-pagination) P7_PAGINATION=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --no-up) NO_UP=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -48,6 +72,39 @@ done
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
+compose_base_args=()
+env_file_for_parse=".env"
+if [[ -n "${ENV_FILE}" ]]; then
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    echo "❌ --env-file not found: ${ENV_FILE}" >&2
+    exit 2
+  fi
+  compose_base_args+=(--env-file "${ENV_FILE}")
+  env_file_for_parse="${ENV_FILE}"
+fi
+if [[ -n "${PROJECT_NAME}" ]]; then
+  compose_base_args+=(--project-name "${PROJECT_NAME}")
+fi
+
+dc() {
+  docker compose "${compose_base_args[@]}" "$@"
+}
+
+env_file_value() {
+  local key="$1"
+  local file="${2:-$env_file_for_parse}"
+  # naive KEY=VALUE extraction (no quotes/escapes) — good enough for our .env style
+  if [[ -f "$file" ]]; then
+    { grep -E "^${key}=" "$file" || true; } | head -n 1 | sed -E "s/^${key}=//"
+  fi
+}
+
+API_PORT="${API_PORT:-}"
+WEB_PORT="${WEB_PORT:-}"
+MINIO_PORT="${MINIO_PORT:-}"
+if [[ -z "${API_PORT}" ]]; then API_PORT="$(env_file_value API_PORT)"; fi
+if [[ -z "${WEB_PORT}" ]]; then WEB_PORT="$(env_file_value WEB_PORT)"; fi
+if [[ -z "${MINIO_PORT}" ]]; then MINIO_PORT="$(env_file_value MINIO_PORT)"; fi
 API_PORT="${API_PORT:-8080}"
 WEB_PORT="${WEB_PORT:-3000}"
 MINIO_PORT="${MINIO_PORT:-9000}"
@@ -56,19 +113,19 @@ HEALTH_POLL_SECONDS="${HEALTH_POLL_SECONDS:-2}"
 
 echo "== Vedio acceptance =="
 echo "repo_root=$repo_root"
+if [[ -n "${ENV_FILE}" ]]; then
+  echo "env_file=${ENV_FILE}"
+else
+  echo "env_file=.env (default)"
+fi
+if [[ -n "${PROJECT_NAME}" ]]; then
+  echo "project_name=${PROJECT_NAME}"
+fi
 echo "API_PORT=$API_PORT WEB_PORT=$WEB_PORT MINIO_PORT=$MINIO_PORT"
 echo "THUMBNAILS=$THUMBNAILS"
 echo "P45_AVATAR=$P45_AVATAR"
 echo "P7_GROUP_COVER=$P7_GROUP_COVER"
-
-env_file_value() {
-  local key="$1"
-  local file="${2:-.env}"
-  # naive KEY=VALUE extraction (no quotes/escapes) — good enough for our .env style
-  if [[ -f "$file" ]]; then
-    { grep -E "^${key}=" "$file" || true; } | head -n 1 | sed -E "s/^${key}=//"
-  fi
-}
+echo "P7_PAGINATION=$P7_PAGINATION"
 
 ADMIN_LOGIN_EMAIL="${ADMIN_LOGIN_EMAIL:-$(env_file_value ADMIN_LOGIN_EMAIL)}"
 ADMIN_LOGIN_PASSWORD="${ADMIN_LOGIN_PASSWORD:-$(env_file_value ADMIN_LOGIN_PASSWORD)}"
@@ -113,6 +170,18 @@ if [[ "$P7_GROUP_COVER" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_P7_GROUP_COVER=1")
 fi
 
+if [[ "$P7_PAGINATION" == "1" ]]; then
+  if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
+    echo "❌ --p7-pagination requires AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
+    exit 1
+  fi
+  smoke_env_args+=(-e "EXPECT_P7_PAGINATION=1")
+fi
+
+if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" ) ]]; then
+  echo "⚠ recommended: run Phase 7 gates with --no-admin-key (promotion order is baseline -> --no-admin-key -> --p7-group-cover -> --p7-pagination)" >&2
+fi
+
 wait_for_ok() {
   local name="$1"
   shift
@@ -133,9 +202,9 @@ wait_for_ok() {
 if [[ "$NO_UP" != "1" ]]; then
   echo "▶ bring-up"
   if [[ "$NO_BUILD" == "1" ]]; then
-    docker compose up -d
+    dc up -d
   else
-    docker compose up -d --build
+    dc up -d --build
   fi
 fi
 
@@ -155,10 +224,10 @@ if [[ "$P45_AVATAR" == "1" && "$NO_UP" != "1" ]]; then
   # Use the named service container (not `docker compose run --rm`) so `api`'s
   # `depends_on: minio-init` remains satisfiable for subsequent `docker compose up --no-deps api`
   # workflows (some compose versions treat one-off `run` containers as not satisfying depends_on).
-  docker compose rm -sf minio-init >/dev/null 2>&1 || true
-  docker compose up -d --force-recreate minio-init
+  dc rm -sf minio-init >/dev/null 2>&1 || true
+  dc up -d --force-recreate minio-init
 
-  minio_init_id="$(docker compose ps -q minio-init || true)"
+  minio_init_id="$(dc ps -q minio-init || true)"
   if [[ -z "$minio_init_id" ]]; then
     echo "❌ failed to start minio-init for avatar gate" >&2
     exit 1
@@ -173,16 +242,16 @@ fi
 
 if [[ "$THUMBNAILS" == "1" ]]; then
   echo "▶ ensure phase3 services enabled (worker must be running for thumbnail gate)"
-  docker compose --profile phase3 up -d --build
+  dc --profile phase3 up -d --build
   echo "▶ smoke (with thumbnails gate)"
-  docker compose --profile qa run --rm \
+  dc --profile qa run --rm \
     "${smoke_env_args[@]}" \
     -e EXPECT_THUMBNAILS=1 \
     -e THUMBNAIL_MAX_WAIT_SECONDS="${THUMBNAIL_MAX_WAIT_SECONDS:-60}" \
     smoke
 else
   echo "▶ smoke"
-  docker compose --profile qa run --rm \
+  dc --profile qa run --rm \
     "${smoke_env_args[@]}" \
     smoke
 fi
