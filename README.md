@@ -19,10 +19,11 @@ Then open:
 
 Login (UI):
 1. Open http://localhost:3000
-2. Click **Log in** (top-right)
-3. Use the demo account from `.env.example`:
-   - Email: `demo@vedio.local`
-   - Password: `demo_password`
+2. Click **Log in** (top-right; if you don't see it, rebuild the web container after pulling latest `master`: `docker compose up -d --build web`)
+3. Use the demo account from `.env` / `.env.example`:
+   - Email: `AUTH_BOOTSTRAP_EMAIL` (default: `demo@vedio.local`)
+   - Password: `AUTH_BOOTSTRAP_PASSWORD` (default: `demo_password`)
+   - Or click **Use demo account** on the login page (auto-fills the defaults)
 4. After login, go to http://localhost:3000/upload to upload an MP4.
 
 Invite-only register (optional):

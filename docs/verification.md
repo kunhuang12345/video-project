@@ -66,11 +66,11 @@ bash ops/qa/acceptance.sh --no-up --no-admin-key
 
 启动后打开 http://localhost:3000：
 
-1) 点击右上角 **Log in**
-2) 使用 demo 账号（默认来自 `.env.example`）：
-   - Email：`demo@vedio.local`
-   - Password：`demo_password`
-   - 或者在登录页点 **Use demo account** 自动填充
+1) 点击右上角 **Log in**（如果看不到 Log in，请先更新到最新 `master` 并重建 web：`docker compose up -d --build web`）
+2) 使用 demo 账号（默认来自 `.env` / `.env.example` 的 bootstrap 配置）：
+   - Email：`AUTH_BOOTSTRAP_EMAIL`（默认 `demo@vedio.local`）
+   - Password：`AUTH_BOOTSTRAP_PASSWORD`（默认 `demo_password`）
+   - 或者在登录页点 **Use demo account** 自动填充默认值
 3) 登录后可以直接打开 http://localhost:3000/upload 上传 MP4（上传需要登录）
 4) 退出登录：进入 **Account**（/profile）后点击 Log out
 

@@ -20,8 +20,8 @@ docker compose up -d --build
 1. 打开 Web 首页 http://localhost:3000
 2. 右上角点击 **Log in**
 3. 登录页点击 **Use demo account**（会自动填充本地 demo 账号）或手动输入：
-   - Email：`demo@vedio.local`
-   - Password：`demo_password`
+   - Email：`.env` / `.env.example` 的 `AUTH_BOOTSTRAP_EMAIL`（默认 `demo@vedio.local`）
+   - Password：`.env` / `.env.example` 的 `AUTH_BOOTSTRAP_PASSWORD`（默认 `demo_password`）
 4. 登录成功后，右上角会显示 **Account**（进入 Profile）
 5. 登出：进入 **Account**（/profile）→ **Log out**
 
@@ -77,4 +77,3 @@ Library：
 ```bash
 bash ops/qa/acceptance.sh --p0-p7
 ```
-
