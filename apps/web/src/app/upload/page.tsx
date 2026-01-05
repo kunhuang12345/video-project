@@ -203,7 +203,7 @@ export default function UploadPage() {
   if (!authChecked) {
     return (
       <div className="mx-auto max-w-2xl">
-        <div className="h-44 animate-pulse rounded-2xl border border-white/10 bg-white/5" />
+        <div className="h-44 animate-pulse rounded-2xl border border-border bg-muted" />
       </div>
     );
   }
@@ -213,26 +213,24 @@ export default function UploadPage() {
       <div className="mx-auto max-w-2xl space-y-6">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Upload</h1>
-          <p className="mt-1 text-sm text-zinc-400">
-            Upload requires login.
-          </p>
+          <p className="mt-1 text-sm text-muted-foreground">Upload requires login.</p>
         </div>
 
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-6">
+        <div className="rounded-2xl border border-border bg-surface p-6">
           <div className="text-sm font-medium">Please log in</div>
-          <div className="mt-1 text-sm text-zinc-400">
-            Click <span className="text-zinc-200">Log in</span>, then return to upload your MP4.
+          <div className="mt-1 text-sm text-muted-foreground">
+            Click <span className="text-foreground">Log in</span>, then return to upload your MP4.
           </div>
           <div className="mt-5 flex flex-wrap gap-2">
             <Link
               href={loginHref("/upload")}
-              className="rounded-lg bg-white px-3 py-2 text-sm font-medium text-zinc-950 hover:bg-zinc-200"
+              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               Log in
             </Link>
             <Link
               href="/"
-              className="rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm font-medium text-zinc-200 hover:bg-white/10"
+              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               Back to Home
             </Link>
@@ -246,19 +244,19 @@ export default function UploadPage() {
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Upload</h1>
-        <p className="mt-1 text-sm text-zinc-400">
-          Upload an MP4 via a presigned MinIO URL (login required).
+        <p className="mt-1 text-sm text-muted-foreground">
+          Upload an MP4 via a presigned MinIO URL.
         </p>
       </div>
 
       {error ? (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-sm">
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-sm text-foreground">
           <div className="font-medium">Upload error</div>
-          <div className="mt-1 text-zinc-200">{error}</div>
+          <div className="mt-1 text-muted-foreground">{error}</div>
         </div>
       ) : null}
 
-      <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+      <div className="rounded-2xl border border-border bg-surface p-5">
         <div className="grid gap-4">
           <label className="grid gap-2">
             <span className="text-sm font-medium">Title</span>
@@ -266,7 +264,7 @@ export default function UploadPage() {
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="My first upload"
-              className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm outline-none placeholder:text-zinc-600 focus:border-white/25"
+              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               disabled={busy}
             />
           </label>
@@ -277,7 +275,7 @@ export default function UploadPage() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Optional"
-              className="min-h-24 w-full resize-y rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm outline-none placeholder:text-zinc-600 focus:border-white/25"
+              className="min-h-24 w-full resize-y rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               disabled={busy}
             />
           </label>
@@ -289,29 +287,41 @@ export default function UploadPage() {
               accept="video/mp4"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
               disabled={busy}
-              className="block w-full text-sm text-zinc-300 file:mr-4 file:rounded-lg file:border-0 file:bg-white file:px-3 file:py-2 file:text-sm file:font-medium file:text-zinc-950 hover:file:bg-zinc-200"
+              className="block w-full text-sm text-muted-foreground file:mr-4 file:rounded-lg file:border-0 file:bg-accent file:px-3 file:py-2 file:text-sm file:font-medium file:text-accent-foreground hover:file:bg-accent/90"
             />
             {file ? (
-              <div className="text-xs text-zinc-400">
-                Selected: <span className="text-zinc-200">{file.name}</span> (
+              <div className="text-xs text-muted-foreground">
+                Selected: <span className="text-foreground">{file.name}</span> (
                 {Math.round(file.size / 1024)} KB)
               </div>
             ) : null}
           </label>
 
+          <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+            After upload, the video is <span className="text-foreground">unlisted</span> until you publish it.
+            Publish from{" "}
+            <Link
+              className="text-foreground underline underline-offset-4 hover:opacity-90"
+              href="/admin"
+            >
+              Admin
+            </Link>{" "}
+            (demo admin) or share the direct watch URL.
+          </div>
+
           {busy ? (
             <div className="grid gap-2">
-              <div className="flex items-center justify-between text-xs text-zinc-400">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Uploading…</span>
                 <span>{progress ?? 0}%</span>
               </div>
-              <div className="h-2 overflow-hidden rounded-full bg-white/10">
+              <div className="h-2 overflow-hidden rounded-full bg-muted">
                 <div
-                  className="h-full bg-white"
+                  className="h-full bg-accent"
                   style={{ width: `${progress ?? 0}%` }}
                 />
               </div>
-              <div className="text-xs text-zinc-500">
+              <div className="text-xs text-muted-foreground">
                 Keep this tab open until completion.
               </div>
             </div>
@@ -321,7 +331,7 @@ export default function UploadPage() {
             type="button"
             disabled={!canSubmit}
             onClick={() => onSubmit().catch((e) => setError(String(e)))}
-            className="rounded-xl bg-white px-4 py-2 text-sm font-medium text-zinc-950 enabled:hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+            className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition enabled:hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
           >
             Upload
           </button>

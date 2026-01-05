@@ -13,6 +13,7 @@ dist/
 
 # Git worktrees live here (untracked)
 worktree/
+worktrees/
 
 # Codex/skills runtime noise
 .codex/skills/**/__pycache__/
