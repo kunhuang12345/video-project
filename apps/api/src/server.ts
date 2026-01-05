@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import type pg from "pg";
 import { ZodError, z } from "zod";
+import { generateSessionToken, hashSessionToken, normalizeEmail, verifyPassword } from "./auth.js";
 import type { Config } from "./config.js";
 import { postgresOk } from "./db.js";
 import type { S3Clients } from "./s3.js";
@@ -38,15 +39,90 @@ type VideoUploadRow = {
 export function buildServer(deps: AppDeps) {
   const app = Fastify({ logger: true });
 
-  function requireAdmin(req: { headers: Record<string, unknown> }, reply: { code: (c: number) => any; send: (p: any) => any }): boolean {
+  function readHeader(headers: Record<string, unknown>, name: string): string {
+    const v = headers[name] ?? headers[name.toLowerCase()];
+    if (typeof v === "string") return v;
+    if (Array.isArray(v) && typeof v[0] === "string") return v[0];
+    return "";
+  }
+
+  function readBearerToken(headers: Record<string, unknown>): string | null {
+    const raw = readHeader(headers, "authorization");
+    if (!raw) return null;
+    const [scheme, token] = raw.split(/\s+/, 2);
+    if (!scheme || !token) return null;
+    if (scheme.toLowerCase() !== "bearer") return null;
+    const trimmed = token.trim();
+    return trimmed ? trimmed : null;
+  }
+
+  type AuthUser = { userId: string; email: string; isAdmin: boolean; sessionId: string };
+
+  async function authenticate(headers: Record<string, unknown>): Promise<AuthUser | null> {
+    const token = readBearerToken(headers);
+    if (!token) return null;
+
+    const tokenHash = hashSessionToken(token);
+    const { rows } = await deps.pool.query<{
+      session_id: string;
+      user_id: string;
+      email: string;
+      is_admin: boolean;
+    }>(
+      `
+        SELECT s.id as session_id, u.id as user_id, u.email, u.is_admin
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = $1
+          AND s.revoked_at IS NULL
+          AND s.expires_at > now()
+        LIMIT 1
+      `,
+      [tokenHash]
+    );
+
+    const row = rows[0];
+    if (!row) return null;
+    return { sessionId: row.session_id, userId: row.user_id, email: row.email, isAdmin: row.is_admin };
+  }
+
+  async function requireUser(
+    headers: Record<string, unknown>,
+    reply: { code: (c: number) => any; send: (p: any) => any }
+  ): Promise<AuthUser | null> {
+    const user = await authenticate(headers);
+    if (!user) {
+      reply.code(401).send({ error: "UNAUTHORIZED" });
+      return null;
+    }
+    return user;
+  }
+
+  async function requireAdmin(
+    headers: Record<string, unknown>,
+    reply: { code: (c: number) => any; send: (p: any) => any }
+  ): Promise<boolean> {
+    const user = await authenticate(headers);
+    if (user) {
+      if (!user.isAdmin) {
+        reply.code(403).send({ error: "FORBIDDEN" });
+        return false;
+      }
+      return true;
+    }
+
+    if (!deps.config.allowAdminKey) {
+      reply.code(401).send({ error: "UNAUTHORIZED" });
+      return false;
+    }
+
     const configured = deps.config.adminKey;
     if (!configured) {
       reply.code(503).send({ error: "ADMIN_NOT_CONFIGURED" });
       return false;
     }
 
-    const header = req.headers["x-admin-key"];
-    const provided = typeof header === "string" ? header : Array.isArray(header) ? header[0] : "";
+    const provided = readHeader(headers, "x-admin-key");
     if (!provided || provided !== configured) {
       reply.code(401).send({ error: "UNAUTHORIZED" });
       return false;
@@ -90,6 +166,54 @@ export function buildServer(deps: AppDeps) {
     const health = await buildHealth();
     if (!health.ok) reply.code(503);
     return health;
+  });
+
+  const authLoginBodySchema = z.object({
+    email: z.string().trim().min(1).max(320),
+    password: z.string().min(1).max(1000)
+  });
+
+  app.post("/v1/auth/login", async (req, reply) => {
+    const body = authLoginBodySchema.parse(req.body ?? {});
+    const email = normalizeEmail(body.email);
+
+    const { rows } = await deps.pool.query<{ id: string; password_hash: string }>(
+      `SELECT id, password_hash FROM users WHERE email = $1 LIMIT 1`,
+      [email]
+    );
+    const user = rows[0];
+    if (!user) return reply.code(401).send({ error: "UNAUTHORIZED" });
+
+    const ok = await verifyPassword(body.password, user.password_hash);
+    if (!ok) return reply.code(401).send({ error: "UNAUTHORIZED" });
+
+    const token = generateSessionToken();
+    const tokenHash = hashSessionToken(token);
+    const sessionId = randomUUID();
+
+    await deps.pool.query(
+      `
+        INSERT INTO sessions (id, user_id, token_hash, expires_at)
+        VALUES ($1, $2, $3, now() + ($4 * interval '1 second'))
+      `,
+      [sessionId, user.id, tokenHash, deps.config.authSessionTtlSeconds]
+    );
+
+    return reply.code(200).send({ token });
+  });
+
+  app.post("/v1/auth/logout", async (req, reply) => {
+    const token = readBearerToken(req.headers as Record<string, unknown>);
+    if (!token) return reply.code(200).send({ ok: true });
+    const tokenHash = hashSessionToken(token);
+    await deps.pool.query(`UPDATE sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL`, [tokenHash]);
+    return reply.code(200).send({ ok: true });
+  });
+
+  app.get("/v1/auth/me", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+    return reply.code(200).send({ user: { userId: user.userId, email: user.email, isAdmin: user.isAdmin } });
   });
 
   const listVideosQuerySchema = z
@@ -143,7 +267,7 @@ export function buildServer(deps: AppDeps) {
     .passthrough();
 
   app.get("/v1/admin/videos", async (req, reply) => {
-    if (!requireAdmin(req, reply)) return;
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
     const query = adminVideosQuerySchema.parse(req.query ?? {});
     const limit = query.limit ?? 50;
@@ -231,7 +355,10 @@ export function buildServer(deps: AppDeps) {
     return { url: signed.url, expiresAt: signed.expiresAt };
   });
 
-  app.post("/v1/videos", async (req) => {
+  app.post("/v1/videos", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
     const body = z
       .object({
         title: z.string().trim().min(1).max(200).optional(),
@@ -245,17 +372,17 @@ export function buildServer(deps: AppDeps) {
 
     await deps.pool.query(
       `
-        INSERT INTO videos (id, title, description, status)
-        VALUES ($1, $2, $3, 'uploading')
+        INSERT INTO videos (id, title, description, status, created_by_user_id)
+        VALUES ($1, $2, $3, 'uploading', $4)
       `,
-      [videoId, title, description]
+      [videoId, title, description, user.userId]
     );
 
     return { videoId };
   });
 
   app.post("/v1/videos/:videoId/publish", async (req, reply) => {
-    if (!requireAdmin(req, reply)) return;
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
     const { videoId } = videoIdParamsSchema.parse(req.params);
 
@@ -275,10 +402,19 @@ export function buildServer(deps: AppDeps) {
   });
 
   app.post("/v1/videos/:videoId/upload-url", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
     const { videoId } = videoIdParamsSchema.parse(req.params);
 
-    const { rows } = await deps.pool.query<{ id: string }>(`SELECT id FROM videos WHERE id = $1 LIMIT 1`, [videoId]);
-    if (!rows[0]) return reply.code(404).send({ error: "NOT_FOUND" });
+    const { rows } = await deps.pool.query<{ id: string; created_by_user_id: string | null }>(
+      `SELECT id, created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+      [videoId]
+    );
+    const row = rows[0];
+    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+    if (row.created_by_user_id && row.created_by_user_id !== user.userId) {
+      return reply.code(403).send({ error: "FORBIDDEN" });
+    }
 
     const uploadId = randomUUID();
     const bucket = deps.config.s3BucketVideos;
@@ -307,8 +443,19 @@ export function buildServer(deps: AppDeps) {
   });
 
   app.post("/v1/videos/:videoId/upload-complete", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
     const { videoId } = videoIdParamsSchema.parse(req.params);
     const body = z.object({ uploadId: z.string().uuid() }).parse(req.body ?? {});
+
+    const { rows: videoRows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+      [videoId]
+    );
+    const video = videoRows[0];
+    if (video?.created_by_user_id && video.created_by_user_id !== user.userId) {
+      return reply.code(403).send({ error: "FORBIDDEN" });
+    }
 
     const { rows } = await deps.pool.query<VideoUploadRow>(
       `
@@ -343,7 +490,7 @@ export function buildServer(deps: AppDeps) {
   });
 
   app.post("/v1/admin/videos/:videoId/unpublish", async (req, reply) => {
-    if (!requireAdmin(req, reply)) return;
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
     const { videoId } = videoIdParamsSchema.parse(req.params);
     const { rowCount } = await deps.pool.query(
@@ -356,7 +503,7 @@ export function buildServer(deps: AppDeps) {
   });
 
   app.delete("/v1/admin/videos/:videoId", async (req, reply) => {
-    if (!requireAdmin(req, reply)) return;
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
     const { videoId } = videoIdParamsSchema.parse(req.params);
     const { rowCount } = await deps.pool.query(`DELETE FROM videos WHERE id = $1`, [videoId]);

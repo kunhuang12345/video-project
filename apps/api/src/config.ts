@@ -30,6 +30,8 @@ const envSchema = z.object({
   SEED_DEMO_VIDEO_OBJECT_KEY: z.string().optional(),
   SEED_DEMO_THUMB_OBJECT_KEY: z.string().optional(),
   ADMIN_KEY: z.string().optional(),
+  ALLOW_ADMIN_KEY: z.string().optional(),
+  AUTH_SESSION_TTL_SECONDS: z.string().optional(),
   AUTH_BOOTSTRAP: z.string().optional(),
   AUTH_BOOTSTRAP_EMAIL: z.string().optional(),
   AUTH_BOOTSTRAP_PASSWORD: z.string().optional(),
@@ -54,6 +56,8 @@ export type Config = {
   seedDemoVideoObjectKey: string;
   seedDemoThumbObjectKey: string | null;
   adminKey: string | null;
+  allowAdminKey: boolean;
+  authSessionTtlSeconds: number;
   authBootstrap: boolean;
   authBootstrapEmail: string | null;
   authBootstrapPassword: string | null;
@@ -75,6 +79,17 @@ function parseBool(raw: string | undefined, fallback: boolean): boolean {
   if (v === "true" || v === "1" || v === "yes") return true;
   if (v === "false" || v === "0" || v === "no") return false;
   return fallback;
+}
+
+function parseIntStrict(label: string, raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`Invalid ${label}: ${raw}`);
+  }
+  return value;
 }
 
 function requireUrl(label: string, raw: string): string {
@@ -126,6 +141,8 @@ export function getConfig(): Config {
     SEED_DEMO_VIDEO_OBJECT_KEY: process.env.SEED_DEMO_VIDEO_OBJECT_KEY,
     SEED_DEMO_THUMB_OBJECT_KEY: process.env.SEED_DEMO_THUMB_OBJECT_KEY,
     ADMIN_KEY: process.env.ADMIN_KEY,
+    ALLOW_ADMIN_KEY: process.env.ALLOW_ADMIN_KEY,
+    AUTH_SESSION_TTL_SECONDS: process.env.AUTH_SESSION_TTL_SECONDS,
     AUTH_BOOTSTRAP: process.env.AUTH_BOOTSTRAP,
     AUTH_BOOTSTRAP_EMAIL: process.env.AUTH_BOOTSTRAP_EMAIL,
     AUTH_BOOTSTRAP_PASSWORD: process.env.AUTH_BOOTSTRAP_PASSWORD,
@@ -160,6 +177,8 @@ export function getConfig(): Config {
   const authBootstrapPassword = firstNonEmpty(env.AUTH_BOOTSTRAP_PASSWORD);
   const authBootstrap = parseBool(env.AUTH_BOOTSTRAP, Boolean(authBootstrapEmail && authBootstrapPassword));
   const authBootstrapIsAdmin = parseBool(env.AUTH_BOOTSTRAP_IS_ADMIN, true);
+  const authSessionTtlSeconds = parseIntStrict("AUTH_SESSION_TTL_SECONDS", env.AUTH_SESSION_TTL_SECONDS, 60 * 60 * 24 * 7);
+  const allowAdminKey = parseBool(env.ALLOW_ADMIN_KEY, true);
 
   return {
     port: parsePort(env.PORT, 8080),
@@ -179,6 +198,8 @@ export function getConfig(): Config {
     seedDemoVideoObjectKey,
     seedDemoThumbObjectKey,
     adminKey: env.ADMIN_KEY?.trim() ? env.ADMIN_KEY.trim() : null,
+    allowAdminKey,
+    authSessionTtlSeconds,
     authBootstrap,
     authBootstrapEmail,
     authBootstrapPassword,

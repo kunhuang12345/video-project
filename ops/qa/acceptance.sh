@@ -152,6 +152,7 @@ fi
 if [[ "$NO_ADMIN_KEY" == "1" ]]; then
   smoke_env_args+=(-e "ALLOW_ADMIN_KEY=0")
   smoke_env_args+=(-e "EXPECT_NO_X_ADMIN_KEY=1")
+  export ALLOW_ADMIN_KEY=0
 fi
 
 if [[ "$P45_AVATAR" == "1" ]]; then

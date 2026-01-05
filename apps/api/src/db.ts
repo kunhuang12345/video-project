@@ -15,15 +15,40 @@ export function createDb(databaseUrl: string): Db {
 
 export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id uuid PRIMARY KEY,
+      email text NOT NULL UNIQUE,
+      password_hash text NOT NULL,
+      is_admin boolean NOT NULL DEFAULT false,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS sessions (
+      id uuid PRIMARY KEY,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash text NOT NULL UNIQUE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL,
+      revoked_at timestamptz NULL
+    );
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS videos (
       id uuid PRIMARY KEY,
       title text NOT NULL,
       description text NOT NULL DEFAULT '',
       status text NOT NULL,
+      created_by_user_id uuid NULL,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now()
     );
   `);
+
+  await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS created_by_user_id uuid NULL;`);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS video_files (
@@ -61,6 +86,10 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS video_uploads_video_id_idx ON video_uploads(video_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_at_idx ON videos(created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_status_idx ON videos(status);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS users_email_idx ON users(email);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS sessions_user_id_idx ON sessions(user_id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS sessions_token_hash_idx ON sessions(token_hash);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_by_user_id_idx ON videos(created_by_user_id);`);
 }
 
 export async function postgresOk(pool: pg.Pool): Promise<boolean> {
@@ -83,6 +112,7 @@ export async function insertPublishedVideoWithPrimaryFile(
     videoId: string;
     title: string;
     description: string;
+    createdByUserId?: string | null;
     videoBucket: string;
     videoObjectKey: string;
     videoContentType: string;
@@ -95,12 +125,12 @@ export async function insertPublishedVideoWithPrimaryFile(
   try {
     const inserted = await pool.query<{ id: string }>(
       `
-        INSERT INTO videos (id, title, description, status)
-        VALUES ($1, $2, $3, 'published')
+        INSERT INTO videos (id, title, description, status, created_by_user_id)
+        VALUES ($1, $2, $3, 'published', $4)
         ON CONFLICT (id) DO NOTHING
         RETURNING id
       `,
-      [args.videoId, args.title, args.description]
+      [args.videoId, args.title, args.description, args.createdByUserId ?? null]
     );
 
     if (!inserted.rows[0]) {

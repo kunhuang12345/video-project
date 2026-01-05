@@ -1,4 +1,5 @@
 import { buildServer } from "./server.js";
+import { bootstrapAuthIfEnabled } from "./auth.js";
 import { getConfig } from "./config.js";
 import { createDb, migrate } from "./db.js";
 import { seedDemoIfEnabled } from "./demo.js";
@@ -10,6 +11,7 @@ const s3 = createS3Clients(config);
 
 try {
   await migrate(db.pool);
+  await bootstrapAuthIfEnabled(db.pool, config);
   await seedDemoIfEnabled(db.pool, s3, config);
 
   const app = buildServer({ pool: db.pool, s3, config });
