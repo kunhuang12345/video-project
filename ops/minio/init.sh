@@ -16,6 +16,7 @@ require_env MINIO_API_USER
 require_env MINIO_API_PASSWORD
 require_env MINIO_BUCKET_VIDEOS
 require_env MINIO_BUCKET_THUMBS
+require_env MINIO_BUCKET_AVATARS
 
 SEED_DEMO="${SEED_DEMO:-true}"
 if [ "${SEED_DEMO}" = "true" ]; then
@@ -40,6 +41,7 @@ done
 echo "▶ Creating buckets (idempotent)..."
 mc mb --ignore-existing "${alias_name}/${MINIO_BUCKET_VIDEOS}"
 mc mb --ignore-existing "${alias_name}/${MINIO_BUCKET_THUMBS}"
+mc mb --ignore-existing "${alias_name}/${MINIO_BUCKET_AVATARS}"
 
 echo "▶ Ensuring API user exists..."
 if mc admin user info "${alias_name}" "${MINIO_API_USER}" >/dev/null 2>&1; then
@@ -60,7 +62,8 @@ if ! mc admin policy info "${alias_name}" "${policy_name}" >/dev/null 2>&1; then
       "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
       "Resource": [
         "arn:aws:s3:::${MINIO_BUCKET_VIDEOS}",
-        "arn:aws:s3:::${MINIO_BUCKET_THUMBS}"
+        "arn:aws:s3:::${MINIO_BUCKET_THUMBS}",
+        "arn:aws:s3:::${MINIO_BUCKET_AVATARS}"
       ]
     },
     {
@@ -74,7 +77,8 @@ if ! mc admin policy info "${alias_name}" "${policy_name}" >/dev/null 2>&1; then
       ],
       "Resource": [
         "arn:aws:s3:::${MINIO_BUCKET_VIDEOS}/*",
-        "arn:aws:s3:::${MINIO_BUCKET_THUMBS}/*"
+        "arn:aws:s3:::${MINIO_BUCKET_THUMBS}/*",
+        "arn:aws:s3:::${MINIO_BUCKET_AVATARS}/*"
       ]
     }
   ]

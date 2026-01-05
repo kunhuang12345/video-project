@@ -21,9 +21,11 @@ const envSchema = z.object({
   MINIO_BUCKET_VIDEOS: z.string().min(1).optional(),
   MINIO_BUCKET_THUMBNAILS: z.string().min(1).optional(),
   MINIO_BUCKET_THUMBS: z.string().min(1).optional(),
+  MINIO_BUCKET_AVATARS: z.string().min(1).optional(),
   S3_BUCKET_VIDEOS: z.string().min(1).optional(),
   S3_BUCKET_THUMBNAILS: z.string().min(1).optional(),
   S3_BUCKET_THUMBS: z.string().min(1).optional(),
+  S3_BUCKET_AVATARS: z.string().min(1).optional(),
   SEED_DEMO: z.string().optional(),
   SEED_DEMO_VIDEO_ID: z.string().optional(),
   SEED_DEMO_TITLE: z.string().optional(),
@@ -50,6 +52,7 @@ export type Config = {
   s3PublicEndpoint: string;
   s3BucketVideos: string;
   s3BucketThumbnails: string;
+  s3BucketAvatars: string;
   seedDemo: boolean;
   seedDemoVideoId: string;
   seedDemoTitle: string;
@@ -132,9 +135,11 @@ export function getConfig(): Config {
     MINIO_BUCKET_VIDEOS: process.env.MINIO_BUCKET_VIDEOS,
     MINIO_BUCKET_THUMBNAILS: process.env.MINIO_BUCKET_THUMBNAILS,
     MINIO_BUCKET_THUMBS: process.env.MINIO_BUCKET_THUMBS,
+    MINIO_BUCKET_AVATARS: process.env.MINIO_BUCKET_AVATARS,
     S3_BUCKET_VIDEOS: process.env.S3_BUCKET_VIDEOS,
     S3_BUCKET_THUMBNAILS: process.env.S3_BUCKET_THUMBNAILS,
     S3_BUCKET_THUMBS: process.env.S3_BUCKET_THUMBS,
+    S3_BUCKET_AVATARS: process.env.S3_BUCKET_AVATARS,
     SEED_DEMO: process.env.SEED_DEMO,
     SEED_DEMO_VIDEO_ID: process.env.SEED_DEMO_VIDEO_ID,
     SEED_DEMO_TITLE: process.env.SEED_DEMO_TITLE,
@@ -172,6 +177,7 @@ export function getConfig(): Config {
   const s3BucketThumbnails =
     firstNonEmpty(env.MINIO_BUCKET_THUMBNAILS, env.MINIO_BUCKET_THUMBS, env.S3_BUCKET_THUMBNAILS, env.S3_BUCKET_THUMBS) ??
     "thumbnails";
+  const s3BucketAvatars = firstNonEmpty(env.MINIO_BUCKET_AVATARS, env.S3_BUCKET_AVATARS) ?? "avatars";
 
   const authBootstrapEmail = firstNonEmpty(env.AUTH_BOOTSTRAP_EMAIL);
   const authBootstrapPassword = firstNonEmpty(env.AUTH_BOOTSTRAP_PASSWORD);
@@ -192,6 +198,7 @@ export function getConfig(): Config {
     s3PublicEndpoint: requireUrl("S3_PUBLIC_ENDPOINT", env.S3_PUBLIC_ENDPOINT),
     s3BucketVideos,
     s3BucketThumbnails,
+    s3BucketAvatars,
     seedDemo: parseBool(env.SEED_DEMO, false),
     seedDemoVideoId: parsedSeedDemoVideoId,
     seedDemoTitle,

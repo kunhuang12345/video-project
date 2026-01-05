@@ -25,6 +25,11 @@ export async function migrate(pool: pg.Pool): Promise<void> {
     );
   `);
 
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name text NULL;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_bucket text NULL;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_object_key text NULL;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_content_type text NULL;`);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS sessions (
       id uuid PRIMARY KEY,
@@ -37,18 +42,65 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   `);
 
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS invite_codes (
+      code text PRIMARY KEY,
+      max_uses integer NOT NULL,
+      used_uses integer NOT NULL DEFAULT 0,
+      created_by_user_id uuid NULL REFERENCES users(id) ON DELETE SET NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS avatar_uploads (
+      id uuid PRIMARY KEY,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      bucket text NOT NULL,
+      object_key text NOT NULL,
+      content_type text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      completed_at timestamptz NULL
+    );
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS videos (
       id uuid PRIMARY KEY,
       title text NOT NULL,
       description text NOT NULL DEFAULT '',
       status text NOT NULL,
       created_by_user_id uuid NULL,
+      published_at timestamptz NULL,
+      deleted_at timestamptz NULL,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now()
     );
   `);
 
   await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS created_by_user_id uuid NULL;`);
+  await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS published_at timestamptz NULL;`);
+  await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS deleted_at timestamptz NULL;`);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS watch_later (
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, video_id)
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS watch_progress (
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      position_seconds integer NOT NULL,
+      duration_seconds integer NOT NULL,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, video_id)
+    );
+  `);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS video_files (
@@ -108,7 +160,11 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS users_email_idx ON users(email);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS sessions_user_id_idx ON sessions(user_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS sessions_token_hash_idx ON sessions(token_hash);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS invite_codes_created_at_idx ON invite_codes(created_at DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS avatar_uploads_user_id_idx ON avatar_uploads(user_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_by_user_id_idx ON videos(created_by_user_id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS watch_later_user_id_created_at_idx ON watch_later(user_id, created_at DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS watch_progress_user_id_updated_at_idx ON watch_progress(user_id, updated_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS groups_owner_created_idx ON groups(owner_user_id, created_at DESC, id DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS group_videos_group_created_idx ON group_videos(group_id, created_at DESC, video_id DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS group_videos_video_id_idx ON group_videos(video_id);`);

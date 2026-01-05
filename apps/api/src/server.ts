@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import type pg from "pg";
 import { ZodError, z } from "zod";
-import { generateSessionToken, hashSessionToken, normalizeEmail, verifyPassword } from "./auth.js";
+import { generateSessionToken, hashPassword, hashSessionToken, normalizeEmail, verifyPassword } from "./auth.js";
 import type { Config } from "./config.js";
 import { decodeCursor, encodeCursor, MAX_LIMIT } from "./cursor.js";
 import { postgresOk } from "./db.js";
@@ -17,6 +17,7 @@ export type AppDeps = {
 };
 
 const videoIdParamsSchema = z.object({ videoId: z.string().uuid() });
+const userIdParamsSchema = z.object({ userId: z.string().uuid() });
 
 type VideoRow = {
   id: string;
@@ -24,6 +25,12 @@ type VideoRow = {
   description: string;
   status: string;
   created_at: Date;
+};
+
+type VideoWithThumbRow = VideoRow & {
+  thumb_bucket: string | null;
+  thumb_object_key: string | null;
+  thumb_content_type: string | null;
 };
 
 type VideoFileRow = {
@@ -219,7 +226,460 @@ export function buildServer(deps: AppDeps) {
   app.get("/v1/auth/me", async (req, reply) => {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
     if (!user) return;
-    return reply.code(200).send({ user: { userId: user.userId, email: user.email, isAdmin: user.isAdmin } });
+    return reply.code(200).send({
+      userId: user.userId,
+      email: user.email,
+      isAdmin: user.isAdmin,
+      user: { userId: user.userId, email: user.email, isAdmin: user.isAdmin }
+    });
+  });
+
+  const authRegisterBodySchema = z.object({
+    inviteCode: z.string().trim().min(1).max(200),
+    email: z.string().trim().min(1).max(320),
+    password: z.string().min(8).max(1000)
+  });
+
+  app.post("/v1/auth/register", async (req, reply) => {
+    const body = authRegisterBodySchema.parse(req.body ?? {});
+    const email = normalizeEmail(body.email);
+
+    await deps.pool.query("BEGIN");
+    try {
+      const invite = await deps.pool.query<{ code: string }>(
+        `
+          UPDATE invite_codes
+          SET used_uses = used_uses + 1, updated_at = now()
+          WHERE code = $1
+            AND used_uses < max_uses
+          RETURNING code
+        `,
+        [body.inviteCode]
+      );
+      if (!invite.rows[0]) {
+        await deps.pool.query("ROLLBACK");
+        return reply.code(400).send({ error: "INVALID_INVITE" });
+      }
+
+      const passwordHash = await hashPassword(body.password);
+      const userId = randomUUID();
+      const inserted = await deps.pool.query<{ id: string }>(
+        `
+          INSERT INTO users (id, email, password_hash, is_admin)
+          VALUES ($1, $2, $3, false)
+          ON CONFLICT (email) DO NOTHING
+          RETURNING id
+        `,
+        [userId, email, passwordHash]
+      );
+      if (!inserted.rows[0]) {
+        await deps.pool.query("ROLLBACK");
+        return reply.code(409).send({ error: "EMAIL_TAKEN" });
+      }
+
+      const token = generateSessionToken();
+      const tokenHash = hashSessionToken(token);
+      const sessionId = randomUUID();
+
+      await deps.pool.query(
+        `
+          INSERT INTO sessions (id, user_id, token_hash, expires_at)
+          VALUES ($1, $2, $3, now() + ($4 * interval '1 second'))
+        `,
+        [sessionId, userId, tokenHash, deps.config.authSessionTtlSeconds]
+      );
+
+      await deps.pool.query("COMMIT");
+      return reply.code(200).send({ userId, token });
+    } catch (err) {
+      await deps.pool.query("ROLLBACK");
+      throw err;
+    }
+  });
+
+  const authChangePasswordBodySchema = z.object({
+    currentPassword: z.string().min(1).max(1000),
+    newPassword: z.string().min(8).max(1000)
+  });
+
+  app.post("/v1/auth/change-password", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const body = authChangePasswordBodySchema.parse(req.body ?? {});
+
+    const { rows } = await deps.pool.query<{ password_hash: string }>(`SELECT password_hash FROM users WHERE id = $1 LIMIT 1`, [
+      user.userId
+    ]);
+    const row = rows[0];
+    if (!row) return reply.code(401).send({ error: "UNAUTHORIZED" });
+
+    const ok = await verifyPassword(body.currentPassword, row.password_hash);
+    if (!ok) return reply.code(400).send({ error: "INVALID_PASSWORD" });
+
+    const newHash = await hashPassword(body.newPassword);
+
+    await deps.pool.query("BEGIN");
+    try {
+      await deps.pool.query(`UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2`, [newHash, user.userId]);
+      await deps.pool.query(
+        `UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
+        [user.userId, user.sessionId]
+      );
+      await deps.pool.query("COMMIT");
+      return reply.code(200).send({ ok: true });
+    } catch (err) {
+      await deps.pool.query("ROLLBACK");
+      throw err;
+    }
+  });
+
+  app.get("/v1/profile/me", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { rows } = await deps.pool.query<{
+      email: string;
+      display_name: string | null;
+      avatar_bucket: string | null;
+      avatar_object_key: string | null;
+      avatar_content_type: string | null;
+    }>(
+      `SELECT email, display_name, avatar_bucket, avatar_object_key, avatar_content_type FROM users WHERE id = $1 LIMIT 1`,
+      [user.userId]
+    );
+    const row = rows[0];
+    if (!row) return reply.code(401).send({ error: "UNAUTHORIZED" });
+
+    let avatarUrl: string | null = null;
+    if (row.avatar_bucket && row.avatar_object_key) {
+      const signed = await presignGet(deps.s3.public, {
+        bucket: row.avatar_bucket,
+        key: row.avatar_object_key,
+        responseContentType: row.avatar_content_type || "image/jpeg",
+        expiresInSeconds: 60 * 60
+      });
+      avatarUrl = signed.url;
+    }
+
+    return reply.code(200).send({
+      userId: user.userId,
+      email: row.email,
+      displayName: row.display_name,
+      avatarUrl
+    });
+  });
+
+  const profilePatchBodySchema = z.object({
+    displayName: z.string().trim().max(100).optional()
+  });
+
+  app.patch("/v1/profile/me", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const body = profilePatchBodySchema.parse(req.body ?? {});
+    const displayName = body.displayName?.trim();
+
+    await deps.pool.query(`UPDATE users SET display_name = $1, updated_at = now() WHERE id = $2`, [
+      displayName && displayName.length ? displayName : null,
+      user.userId
+    ]);
+
+    return reply.code(200).send({ ok: true });
+  });
+
+  const avatarUploadUrlBodySchema = z.object({
+    contentType: z.string().trim().min(1).max(200)
+  });
+
+  function avatarExtForContentType(contentType: string): string {
+    if (contentType === "image/jpeg") return ".jpg";
+    if (contentType === "image/webp") return ".webp";
+    return "";
+  }
+
+  app.post("/v1/profile/avatar-upload-url", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const body = avatarUploadUrlBodySchema.parse(req.body ?? {});
+    const contentType = body.contentType.toLowerCase();
+    if (contentType !== "image/jpeg" && contentType !== "image/webp") {
+      return reply.code(415).send({ error: "UNSUPPORTED_MEDIA_TYPE" });
+    }
+
+    const uploadId = randomUUID();
+    const bucket = deps.config.s3BucketAvatars;
+    const objectKey = `avatars/${user.userId}/${uploadId}${avatarExtForContentType(contentType)}`;
+
+    await deps.pool.query(`INSERT INTO avatar_uploads (id, user_id, bucket, object_key, content_type) VALUES ($1, $2, $3, $4, $5)`, [
+      uploadId,
+      user.userId,
+      bucket,
+      objectKey,
+      contentType
+    ]);
+
+    const signed = await presignPut(deps.s3.public, {
+      bucket,
+      key: objectKey,
+      contentType,
+      expiresInSeconds: 15 * 60
+    });
+
+    return reply.code(200).send({ uploadId, url: signed.url, expiresAt: signed.expiresAt });
+  });
+
+  app.post("/v1/profile/avatar-upload-complete", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const body = z.object({ uploadId: z.string().uuid() }).parse(req.body ?? {});
+
+    const { rows } = await deps.pool.query<{
+      bucket: string;
+      object_key: string;
+      content_type: string;
+      completed_at: Date | null;
+    }>(
+      `SELECT bucket, object_key, content_type, completed_at FROM avatar_uploads WHERE id = $1 AND user_id = $2 LIMIT 1`,
+      [body.uploadId, user.userId]
+    );
+    const row = rows[0];
+    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    const exists = await objectExists(deps.s3.internal, row.bucket, row.object_key);
+    if (!exists) return reply.code(409).send({ error: "OBJECT_MISSING" });
+
+    await deps.pool.query("BEGIN");
+    try {
+      await deps.pool.query(`UPDATE avatar_uploads SET completed_at = now() WHERE id = $1 AND completed_at IS NULL`, [body.uploadId]);
+      await deps.pool.query(
+        `UPDATE users SET avatar_bucket = $1, avatar_object_key = $2, avatar_content_type = $3, updated_at = now() WHERE id = $4`,
+        [row.bucket, row.object_key, row.content_type, user.userId]
+      );
+      await deps.pool.query("COMMIT");
+      return reply.code(200).send({ ok: true });
+    } catch (err) {
+      await deps.pool.query("ROLLBACK");
+      throw err;
+    }
+  });
+
+  function generateInviteCode(): string {
+    return randomBytes(9).toString("base64url");
+  }
+
+  app.post("/v1/admin/invite-codes", async (req, reply) => {
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+    const body = z.object({ maxUses: z.number().int().positive().max(10_000) }).parse(req.body ?? {});
+
+    const inviteCode = generateInviteCode();
+    await deps.pool.query(`INSERT INTO invite_codes (code, max_uses) VALUES ($1, $2)`, [inviteCode, body.maxUses]);
+    return reply.code(200).send({ inviteCode });
+  });
+
+  const adminUsersQuerySchema = z
+    .object({
+      limit: z.coerce.number().int().positive().max(200).optional(),
+      q: z.string().trim().min(1).max(200).optional()
+    })
+    .passthrough();
+
+  app.get("/v1/admin/users", async (req, reply) => {
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+    const query = adminUsersQuerySchema.parse(req.query ?? {});
+    const limit = query.limit ?? 50;
+    const q = query.q?.trim();
+
+    const params: Array<string | number> = [];
+    let where = "";
+    if (q) {
+      params.push(`%${q}%`);
+      where = `WHERE email ILIKE $${params.length}`;
+    }
+    params.push(limit);
+
+    const { rows } = await deps.pool.query<{ id: string; email: string; is_admin: boolean }>(
+      `SELECT id, email, is_admin FROM users ${where} ORDER BY created_at DESC LIMIT $${params.length}`,
+      params
+    );
+
+    const items = rows.map((r) => ({ userId: r.id, email: r.email, isAdmin: r.is_admin }));
+    return reply.code(200).send({ items, users: items });
+  });
+
+  app.post("/v1/admin/users/:userId/grant-admin", async (req, reply) => {
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+    const { userId } = userIdParamsSchema.parse(req.params);
+
+    const { rowCount } = await deps.pool.query(`UPDATE users SET is_admin = true, updated_at = now() WHERE id = $1`, [userId]);
+    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+    return reply.code(200).send({ ok: true });
+  });
+
+  app.post("/v1/admin/users/:userId/revoke-admin", async (req, reply) => {
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+    const { userId } = userIdParamsSchema.parse(req.params);
+
+    const { rows } = await deps.pool.query<{ is_admin: boolean }>(`SELECT is_admin FROM users WHERE id = $1 LIMIT 1`, [userId]);
+    const target = rows[0];
+    if (!target) return reply.code(404).send({ error: "NOT_FOUND" });
+    if (!target.is_admin) return reply.code(200).send({ ok: true });
+
+    const countRes = await deps.pool.query<{ c: string }>(`SELECT count(*)::text as c FROM users WHERE is_admin = true`);
+    const adminCount = Number(countRes.rows[0]?.c ?? "0");
+    if (adminCount <= 1) return reply.code(409).send({ error: "LAST_ADMIN" });
+
+    await deps.pool.query(`UPDATE users SET is_admin = false, updated_at = now() WHERE id = $1`, [userId]);
+    return reply.code(200).send({ ok: true });
+  });
+
+  const p6ListQuerySchema = z
+    .object({
+      limit: z.coerce.number().int().positive().max(200).optional()
+    })
+    .passthrough();
+
+  app.put("/v1/me/watch-later/:videoId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { videoId } = videoIdParamsSchema.parse(req.params);
+
+    const { rowCount: exists } = await deps.pool.query(`SELECT 1 FROM videos WHERE id = $1 LIMIT 1`, [videoId]);
+    if (!exists) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    await deps.pool.query(
+      `
+        INSERT INTO watch_later (user_id, video_id)
+        VALUES ($1, $2)
+        ON CONFLICT (user_id, video_id) DO NOTHING
+      `,
+      [user.userId, videoId]
+    );
+
+    return reply.code(200).send({ ok: true });
+  });
+
+  app.delete("/v1/me/watch-later/:videoId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { videoId } = videoIdParamsSchema.parse(req.params);
+    await deps.pool.query(`DELETE FROM watch_later WHERE user_id = $1 AND video_id = $2`, [user.userId, videoId]);
+    return reply.code(200).send({ ok: true });
+  });
+
+  app.get("/v1/me/watch-later", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const query = p6ListQuerySchema.parse(req.query ?? {});
+    const limit = query.limit ?? 50;
+
+    const { rows } = await deps.pool.query<{ video_id: string }>(
+      `
+        SELECT video_id
+        FROM watch_later
+        WHERE user_id = $1
+        ORDER BY created_at DESC
+        LIMIT $2
+      `,
+      [user.userId, limit]
+    );
+
+    const items = rows.map((r) => ({ videoId: r.video_id }));
+    return reply.code(200).send({ items });
+  });
+
+  const watchProgressBodySchema = z.object({
+    positionSeconds: z.number().int().nonnegative(),
+    durationSeconds: z.number().int().positive()
+  });
+
+  app.put("/v1/me/watch-progress/:videoId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { videoId } = videoIdParamsSchema.parse(req.params);
+    const body = watchProgressBodySchema.parse(req.body ?? {});
+
+    const { rowCount: exists } = await deps.pool.query(`SELECT 1 FROM videos WHERE id = $1 LIMIT 1`, [videoId]);
+    if (!exists) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    if (body.positionSeconds >= body.durationSeconds) {
+      await deps.pool.query(`DELETE FROM watch_progress WHERE user_id = $1 AND video_id = $2`, [user.userId, videoId]);
+      return reply.code(200).send({ ok: true });
+    }
+
+    await deps.pool.query(
+      `
+        INSERT INTO watch_progress (user_id, video_id, position_seconds, duration_seconds, updated_at)
+        VALUES ($1, $2, $3, $4, now())
+        ON CONFLICT (user_id, video_id) DO UPDATE
+        SET position_seconds = EXCLUDED.position_seconds,
+            duration_seconds = EXCLUDED.duration_seconds,
+            updated_at = now()
+      `,
+      [user.userId, videoId, body.positionSeconds, body.durationSeconds]
+    );
+
+    return reply.code(200).send({ ok: true });
+  });
+
+  app.get("/v1/me/watch-progress/:videoId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { videoId } = videoIdParamsSchema.parse(req.params);
+    const { rows } = await deps.pool.query<{ position_seconds: number; duration_seconds: number; updated_at: Date }>(
+      `
+        SELECT position_seconds, duration_seconds, updated_at
+        FROM watch_progress
+        WHERE user_id = $1 AND video_id = $2
+        LIMIT 1
+      `,
+      [user.userId, videoId]
+    );
+    const row = rows[0];
+    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    return reply.code(200).send({
+      videoId,
+      positionSeconds: row.position_seconds,
+      durationSeconds: row.duration_seconds,
+      updatedAt: row.updated_at
+    });
+  });
+
+  app.get("/v1/me/continue-watching", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const query = p6ListQuerySchema.parse(req.query ?? {});
+    const limit = query.limit ?? 50;
+
+    const { rows } = await deps.pool.query<{ video_id: string; position_seconds: number; duration_seconds: number }>(
+      `
+        SELECT video_id, position_seconds, duration_seconds
+        FROM watch_progress
+        WHERE user_id = $1
+        ORDER BY updated_at DESC
+        LIMIT $2
+      `,
+      [user.userId, limit]
+    );
+
+    const items = rows.map((r) => ({
+      videoId: r.video_id,
+      positionSeconds: r.position_seconds,
+      durationSeconds: r.duration_seconds
+    }));
+    return reply.code(200).send({ items });
   });
 
   registerPhase7Routes(app, deps, {
@@ -281,10 +741,12 @@ export function buildServer(deps: AppDeps) {
     }
     params.push(limit);
 
-    const { rows } = await deps.pool.query<VideoRow>(
+    const { rows } = await deps.pool.query<VideoWithThumbRow>(
       `
-        SELECT v.id, v.title, v.description, v.status, v.created_at
+        SELECT v.id, v.title, v.description, v.status, v.created_at,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type
         FROM videos v
+        LEFT JOIN video_thumbnails t ON t.video_id = v.id
         ${where}
         ORDER BY v.created_at DESC, v.id DESC
         LIMIT $${params.length} + 1
@@ -298,13 +760,32 @@ export function buildServer(deps: AppDeps) {
       ? encodeCursor({ v: 1, t: "videos_public", createdAt: next.created_at.toISOString(), id: next.id, q: q ?? undefined })
       : null;
 
-    const items = page.map((r) => ({
-      videoId: r.id,
-      title: r.title,
-      description: r.description,
-      status: r.status,
-      createdAt: r.created_at
-    }));
+    const items = await Promise.all(
+      page.map(async (r) => {
+        let thumbnailUrl: string | null = null;
+        if (r.thumb_bucket && r.thumb_object_key) {
+          const exists = await objectExists(deps.s3.internal, r.thumb_bucket, r.thumb_object_key);
+          if (exists) {
+            const signed = await presignGet(deps.s3.public, {
+              bucket: r.thumb_bucket,
+              key: r.thumb_object_key,
+              responseContentType: r.thumb_content_type || "image/jpeg",
+              expiresInSeconds: 60 * 60
+            });
+            thumbnailUrl = signed.url;
+          }
+        }
+
+        return {
+          videoId: r.id,
+          title: r.title,
+          description: r.description,
+          status: r.status,
+          createdAt: r.created_at,
+          thumbnailUrl
+        };
+      })
+    );
 
     // Prefer `items` (used by the web app) but keep `videos` as a backwards-compatible alias.
     return { items, videos: items, nextCursor };
@@ -365,10 +846,12 @@ export function buildServer(deps: AppDeps) {
     }
     params.push(limit);
 
-    const { rows } = await deps.pool.query<VideoRow>(
+    const { rows } = await deps.pool.query<VideoWithThumbRow>(
       `
-        SELECT v.id, v.title, v.description, v.status, v.created_at
+        SELECT v.id, v.title, v.description, v.status, v.created_at,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type
         FROM videos v
+        LEFT JOIN video_thumbnails t ON t.video_id = v.id
         ${where}
         ORDER BY v.created_at DESC, v.id DESC
         LIMIT $${params.length} + 1
@@ -382,25 +865,45 @@ export function buildServer(deps: AppDeps) {
       ? encodeCursor({ v: 1, t: "videos_admin", createdAt: next.created_at.toISOString(), id: next.id, status, q: q ?? undefined })
       : null;
 
-    const items = page.map((r) => ({
-      videoId: r.id,
-      title: r.title,
-      description: r.description,
-      status: r.status,
-      createdAt: r.created_at,
-      thumbnailUrl: null as string | null
-    }));
+    const items = await Promise.all(
+      page.map(async (r) => {
+        let thumbnailUrl: string | null = null;
+        if (r.thumb_bucket && r.thumb_object_key) {
+          const exists = await objectExists(deps.s3.internal, r.thumb_bucket, r.thumb_object_key);
+          if (exists) {
+            const signed = await presignGet(deps.s3.public, {
+              bucket: r.thumb_bucket,
+              key: r.thumb_object_key,
+              responseContentType: r.thumb_content_type || "image/jpeg",
+              expiresInSeconds: 60 * 60
+            });
+            thumbnailUrl = signed.url;
+          }
+        }
+
+        return {
+          videoId: r.id,
+          title: r.title,
+          description: r.description,
+          status: r.status,
+          createdAt: r.created_at,
+          thumbnailUrl
+        };
+      })
+    );
 
     return { items, videos: items, nextCursor };
   });
 
   app.get("/v1/videos/:videoId", async (req, reply) => {
     const { videoId } = videoIdParamsSchema.parse(req.params);
-    const { rows } = await deps.pool.query<VideoRow>(
+    const { rows } = await deps.pool.query<VideoWithThumbRow>(
       `
-        SELECT id, title, description, status, created_at
-        FROM videos
-        WHERE id = $1
+        SELECT v.id, v.title, v.description, v.status, v.created_at,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type
+        FROM videos v
+        LEFT JOIN video_thumbnails t ON t.video_id = v.id
+        WHERE v.id = $1
         LIMIT 1
       `,
       [videoId]
@@ -408,12 +911,27 @@ export function buildServer(deps: AppDeps) {
     const row = rows[0];
     if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
 
+    let thumbnailUrl: string | null = null;
+    if (row.thumb_bucket && row.thumb_object_key) {
+      const exists = await objectExists(deps.s3.internal, row.thumb_bucket, row.thumb_object_key);
+      if (exists) {
+        const signed = await presignGet(deps.s3.public, {
+          bucket: row.thumb_bucket,
+          key: row.thumb_object_key,
+          responseContentType: row.thumb_content_type || "image/jpeg",
+          expiresInSeconds: 60 * 60
+        });
+        thumbnailUrl = signed.url;
+      }
+    }
+
     return {
       videoId: row.id,
       title: row.title,
       description: row.description,
       status: row.status,
-      createdAt: row.created_at
+      createdAt: row.created_at,
+      thumbnailUrl
     };
   });
 
