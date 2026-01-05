@@ -60,6 +60,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     () => (token ? bearerToken(token) : null),
     [token],
   );
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [autoplay, setAutoplay] = useState<AutoplayState>("idle");
@@ -79,6 +80,56 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     if (!stored) return;
     setToken(stored);
   }, []);
+
+  useEffect(() => {
+    if (!authHeader) {
+      setIsAdmin(false);
+      return;
+    }
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(apiPath("/v1/auth/me"), {
+          signal: ac.signal,
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          setIsAdmin(false);
+          return;
+        }
+
+        if (!res.ok) {
+          setIsAdmin(false);
+          return;
+        }
+
+        const data = (await res.json()) as unknown;
+        const user =
+          data && typeof data === "object" && "user" in data
+            ? (data as { user?: unknown }).user
+            : null;
+        const raw =
+          user && typeof user === "object" ? (user as Record<string, unknown>) : null;
+        const admin =
+          raw &&
+          (raw.isAdmin === true ||
+            raw.is_admin === true ||
+            raw.isAdmin === 1 ||
+            raw.is_admin === 1);
+        setIsAdmin(Boolean(admin));
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setIsAdmin(false);
+        }
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader]);
 
   useEffect(() => {
     try {
@@ -273,6 +324,41 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     return () => window.clearInterval(interval);
   }, [authHeader, sendProgress]);
 
+  const flushProgress = useCallback(() => {
+    if (!authHeader) return;
+    const el = videoRef.current;
+    if (!el) return;
+    if (!Number.isFinite(el.duration) || el.duration <= 0) return;
+    if (!Number.isFinite(el.currentTime)) return;
+
+    const now = Date.now();
+    const pos = el.currentTime;
+    if (
+      now - lastProgressSentAtRef.current < 3_000 &&
+      Math.abs(pos - lastProgressSentPosRef.current) < 1
+    ) {
+      return;
+    }
+    void sendProgress(pos, el.duration);
+  }, [authHeader, sendProgress]);
+
+  useEffect(() => {
+    if (!authHeader) return;
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") flushProgress();
+    };
+    const onPageHide = () => flushProgress();
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", onPageHide);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [authHeader, flushProgress]);
+
   const attemptAutoplay = useCallback(async () => {
     const el = videoRef.current;
     if (!el) return;
@@ -330,7 +416,8 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     if (!el) return;
     if (el.ended) return;
     userPausedRef.current = true;
-  }, []);
+    flushProgress();
+  }, [flushProgress]);
 
   const onEnded = useCallback(() => {
     const el = videoRef.current;
@@ -493,6 +580,28 @@ export default function WatchClient({ videoId }: { videoId: string }) {
       {notice ? (
         <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
           {notice}
+        </div>
+      ) : null}
+
+      {video.status !== "published" ? (
+        <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
+          <div className="font-medium">Unlisted video</div>
+          <div className="mt-1 text-muted-foreground">
+            This video won’t appear on Browse/Search until it’s published.
+            {isAdmin ? (
+              <>
+                {" "}
+                Publish it from{" "}
+                <Link
+                  className="text-foreground underline underline-offset-4 hover:opacity-90"
+                  href="/admin"
+                >
+                  Admin
+                </Link>
+                .
+              </>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
