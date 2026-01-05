@@ -11,10 +11,10 @@
   --muted-foreground: #64748b;
   --border: #e2e8f0;
 
-  --accent: #dc2626;
+  --accent: #4f46e5;
   --accent-foreground: #ffffff;
 
-  --ring: #f87171;
+  --ring: #a5b4fc;
 }
 
 @theme inline {
@@ -44,10 +44,10 @@
     --muted-foreground: #a1a1aa;
     --border: #2a2a2a;
 
-    --accent: #ef4444;
+    --accent: #6366f1;
     --accent-foreground: #ffffff;
 
-    --ring: #fb7185;
+    --ring: #818cf8;
   }
 }
 
@@ -62,10 +62,10 @@
   --muted-foreground: #64748b;
   --border: #e2e8f0;
 
-  --accent: #dc2626;
+  --accent: #4f46e5;
   --accent-foreground: #ffffff;
 
-  --ring: #f87171;
+  --ring: #a5b4fc;
 }
 
 :root[data-theme="dark"] {
@@ -79,10 +79,10 @@
   --muted-foreground: #a1a1aa;
   --border: #2a2a2a;
 
-  --accent: #ef4444;
+  --accent: #6366f1;
   --accent-foreground: #ffffff;
 
-  --ring: #fb7185;
+  --ring: #818cf8;
 }
 
 html,
