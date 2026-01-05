@@ -35,6 +35,9 @@ type WatchLaterListResponse = { items?: Array<{ videoId: string }> };
 
 type AutoplayState = "idle" | "playing" | "muted" | "blocked";
 
+const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+const PLAYBACK_RATE_STORAGE_KEY = "vedio.playbackRate";
+
 function formatSeconds(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
   const s = Math.floor(seconds);
@@ -48,6 +51,9 @@ export default function WatchClient({ videoId }: { videoId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [video, setVideo] = useState<Video | null>(null);
   const [playback, setPlayback] = useState<PlaybackUrlResponse | null>(null);
+
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const playbackRateHydratedRef = useRef(false);
 
   const [token, setToken] = useState<string | null>(null);
   const authHeader = useMemo(
@@ -73,6 +79,37 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     if (!stored) return;
     setToken(stored);
   }, []);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(PLAYBACK_RATE_STORAGE_KEY);
+      const n = raw == null ? NaN : Number(raw);
+      if (Number.isFinite(n) && PLAYBACK_RATES.includes(n as (typeof PLAYBACK_RATES)[number])) {
+        setPlaybackRate(n);
+      }
+    } catch {
+      // ignore storage failures
+    } finally {
+      playbackRateHydratedRef.current = true;
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (!Number.isFinite(playbackRate) || playbackRate <= 0) return;
+    el.playbackRate = playbackRate;
+  }, [playback?.url, playbackRate]);
+
+  useEffect(() => {
+    if (!playbackRateHydratedRef.current) return;
+    if (!Number.isFinite(playbackRate) || playbackRate <= 0) return;
+    try {
+      localStorage.setItem(PLAYBACK_RATE_STORAGE_KEY, String(playbackRate));
+    } catch {
+      // ignore storage failures
+    }
+  }, [playbackRate]);
 
   const refreshPlaybackUrl = useCallback(async () => {
     const res = await fetch(
@@ -419,6 +456,21 @@ export default function WatchClient({ videoId }: { videoId: string }) {
               Log in for Library
             </Link>
           )}
+          <label className="sr-only" htmlFor="watch-playback-rate">
+            Playback speed
+          </label>
+          <select
+            id="watch-playback-rate"
+            className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            value={String(playbackRate)}
+            onChange={(e) => setPlaybackRate(Number(e.target.value))}
+          >
+            {PLAYBACK_RATES.map((rate) => (
+              <option key={rate} value={String(rate)}>
+                {rate}×
+              </option>
+            ))}
+          </select>
           {authHeader && resumeAt && resumeAt > 0 ? (
             <button
               type="button"
