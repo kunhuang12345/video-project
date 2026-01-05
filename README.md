@@ -17,6 +17,17 @@ Then open:
 - MinIO (S3): http://localhost:9000
 - MinIO Console: http://localhost:9001
 
+Login (UI):
+1. Open http://localhost:3000
+2. Click **Log in** (top-right)
+3. Use the demo account from `.env.example`:
+   - Email: `demo@vedio.local`
+   - Password: `demo_password`
+4. After login, go to http://localhost:3000/upload to upload an MP4.
+
+Invite-only register (optional):
+- Log in as the demo admin, open http://localhost:3000/admin to create an invite code, then open http://localhost:3000/register.
+
 ## Phase 0 smoke
 
 Health:

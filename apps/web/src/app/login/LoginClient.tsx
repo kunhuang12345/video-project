@@ -20,6 +20,9 @@ function safeNextPath(raw: string): string {
   return trimmed;
 }
 
+const DEMO_EMAIL = "demo@vedio.local";
+const DEMO_PASSWORD = "demo_password";
+
 export default function LoginClient({ nextPath }: { nextPath: string }) {
   const router = useRouter();
 
@@ -143,6 +146,13 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
     [busy, email, password, remember, router, safeNext],
   );
 
+  const onUseDemo = useCallback(() => {
+    setEmail(DEMO_EMAIL);
+    setPassword(DEMO_PASSWORD);
+    setNotice("Filled demo credentials (local dev).");
+    setError(null);
+  }, []);
+
   return (
     <div className="mx-auto max-w-md space-y-6">
       <div>
@@ -198,6 +208,20 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
         className="rounded-2xl border border-border bg-surface p-5"
       >
         <div className="grid gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-muted-foreground">
+              Local demo: <span className="text-foreground">{DEMO_EMAIL}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onUseDemo}
+              disabled={busy}
+              className="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Use demo account
+            </button>
+          </div>
+
           <label className="grid gap-2">
             <span className="text-sm font-medium">Email</span>
             <input

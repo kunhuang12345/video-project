@@ -33,7 +33,7 @@ export default function AuthNav() {
           : "text-muted-foreground hover:bg-surface hover:text-foreground",
       ].join(" ")}
     >
-      Account
+      {token ? "Account" : "Log in"}
     </Link>
   );
 }

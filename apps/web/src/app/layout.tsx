@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import TopNav from "./_components/TopNav";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -15,7 +16,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Vedio",
-  description: "A tiny video site MVP (Phase 0)",
+  description: "A tiny video site MVP (P0–P7)",
 };
 
 export default function RootLayout({
@@ -37,24 +38,11 @@ export default function RootLayout({
                 </div>
                 <div className="leading-tight">
                   <div className="text-sm font-semibold tracking-tight">Vedio</div>
-                  <div className="text-xs text-zinc-400">Phase 0: it runs</div>
+                  <div className="text-xs text-zinc-400">P0–P7: one-shot</div>
                 </div>
               </Link>
 
-              <nav className="flex items-center gap-2 text-sm">
-                <Link
-                  href="/"
-                  className="rounded-lg px-3 py-2 text-zinc-200 hover:bg-white/10"
-                >
-                  Home
-                </Link>
-                <Link
-                  href="/upload"
-                  className="rounded-lg bg-white px-3 py-2 font-medium text-zinc-950 hover:bg-zinc-200"
-                >
-                  Upload
-                </Link>
-              </nav>
+              <TopNav />
             </div>
           </header>
 

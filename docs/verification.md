@@ -62,6 +62,21 @@ bash ops/qa/acceptance.sh --no-admin-key
 bash ops/qa/acceptance.sh --no-up --no-admin-key
 ```
 
+## Web 登录/登出（不需要手动调用 API）
+
+启动后打开 http://localhost:3000：
+
+1) 点击右上角 **Log in**
+2) 使用 demo 账号（默认来自 `.env.example`）：
+   - Email：`demo@vedio.local`
+   - Password：`demo_password`
+   - 或者在登录页点 **Use demo account** 自动填充
+3) 登录后可以直接打开 http://localhost:3000/upload 上传 MP4（上传需要登录）
+4) 退出登录：进入 **Account**（/profile）后点击 Log out
+
+（可选）邀请码注册：
+- 先用 demo admin 登录，打开 http://localhost:3000/admin 生成邀请码，然后打开 http://localhost:3000/register 注册新账号。
+
 ### 严格模式需要的凭据
 
 严格模式会使用 bearer admin 进行管理操作，支持三种方式（任选其一）：

@@ -1,7 +1,20 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import {
+  bearerToken,
+  clearStoredAuthToken,
+  getStoredAuthToken,
+} from "@/lib/uploadAuth";
+
+function loginHref(next: string): string {
+  const params = new URLSearchParams();
+  params.set("next", next);
+  return `/login?${params.toString()}`;
+}
 
 type CreateVideoResponse = { videoId: string };
 
@@ -41,6 +54,9 @@ async function putWithProgress(params: {
 export default function UploadPage() {
   const router = useRouter();
 
+  const [token, setToken] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -48,6 +64,21 @@ export default function UploadPage() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const stored = getStoredAuthToken();
+    if (!stored) {
+      setAuthChecked(true);
+      return;
+    }
+    setToken(stored);
+    setAuthChecked(true);
+  }, []);
+
+  const authHeader = useMemo(
+    () => (token ? bearerToken(token) : null),
+    [token],
+  );
 
   const canSubmit = useMemo(() => {
     if (busy) return false;
@@ -66,6 +97,11 @@ export default function UploadPage() {
   }, []);
 
   const onSubmit = useCallback(async () => {
+    if (!authHeader) {
+      router.push(loginHref("/upload"));
+      return;
+    }
+
     const fileError = validateFile(file);
     if (fileError) {
       setError(fileError);
@@ -82,9 +118,20 @@ export default function UploadPage() {
       // 1) create draft video
       const createRes = await fetch("/api/v1/videos", {
         method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json" },
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          Authorization: authHeader,
+        },
         body: JSON.stringify({ title: safeTitle, description }),
       });
+      if (createRes.status === 401 || createRes.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref("/upload"));
+        router.refresh();
+        return;
+      }
       if (!createRes.ok) throw new Error(`Create failed: ${createRes.status}`);
       const created = (await createRes.json()) as CreateVideoResponse;
       const videoId = created.videoId;
@@ -93,9 +140,20 @@ export default function UploadPage() {
       // 2) request upload URL
       const upRes = await fetch(`/api/v1/videos/${encodeURIComponent(videoId)}/upload-url`, {
         method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json" },
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          Authorization: authHeader,
+        },
         body: "{}",
       });
+      if (upRes.status === 401 || upRes.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref("/upload"));
+        router.refresh();
+        return;
+      }
       if (!upRes.ok) throw new Error(`Upload URL failed: ${upRes.status}`);
       const upload = (await upRes.json()) as UploadUrlResponse;
       if (!upload.url || !upload.uploadId) throw new Error("Upload URL invalid");
@@ -115,10 +173,21 @@ export default function UploadPage() {
         `/api/v1/videos/${encodeURIComponent(videoId)}/upload-complete`,
         {
           method: "POST",
-          headers: { "content-type": "application/json", accept: "application/json" },
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json",
+            Authorization: authHeader,
+          },
           body: JSON.stringify({ uploadId: upload.uploadId }),
         },
       );
+      if (completeRes.status === 401 || completeRes.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref("/upload"));
+        router.refresh();
+        return;
+      }
       if (!completeRes.ok) throw new Error(`Finalize failed: ${completeRes.status}`);
 
       // 5) go watch
@@ -129,14 +198,56 @@ export default function UploadPage() {
       setBusy(false);
       return;
     }
-  }, [description, file, router, title, validateFile]);
+  }, [authHeader, description, file, router, title, validateFile]);
+
+  if (!authChecked) {
+    return (
+      <div className="mx-auto max-w-2xl">
+        <div className="h-44 animate-pulse rounded-2xl border border-white/10 bg-white/5" />
+      </div>
+    );
+  }
+
+  if (!authHeader) {
+    return (
+      <div className="mx-auto max-w-2xl space-y-6">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Upload</h1>
+          <p className="mt-1 text-sm text-zinc-400">
+            Upload requires login.
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-white/10 bg-white/5 p-6">
+          <div className="text-sm font-medium">Please log in</div>
+          <div className="mt-1 text-sm text-zinc-400">
+            Click <span className="text-zinc-200">Log in</span>, then return to upload your MP4.
+          </div>
+          <div className="mt-5 flex flex-wrap gap-2">
+            <Link
+              href={loginHref("/upload")}
+              className="rounded-lg bg-white px-3 py-2 text-sm font-medium text-zinc-950 hover:bg-zinc-200"
+            >
+              Log in
+            </Link>
+            <Link
+              href="/"
+              className="rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm font-medium text-zinc-200 hover:bg-white/10"
+            >
+              Back to Home
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Upload</h1>
         <p className="mt-1 text-sm text-zinc-400">
-          Phase 0 supports single-shot MP4 upload via presigned MinIO URL.
+          Upload an MP4 via a presigned MinIO URL (login required).
         </p>
       </div>
 
