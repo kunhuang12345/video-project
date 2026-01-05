@@ -1,4 +1,4 @@
-# Vedio — Verification (P1–P7)
+# Vedio — Verification (P0–P7)
 
 Local-only “YouTube-like” stack with a single acceptance entrypoint; merges to `master` are gated by acceptance PASS.
 
@@ -57,7 +57,7 @@ bash ops/qa/acceptance.sh --no-up
 bash ops/qa/acceptance.sh --no-up --no-admin-key
 ```
 
-More details: `docs/verification.md`.
+More details: `docs/verification.md` and `docs/contract.md`.
 
 ## Notes
 

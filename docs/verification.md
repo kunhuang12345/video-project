@@ -1,6 +1,8 @@
-# Vedio 验证/验收（P1–P7）
+# Vedio 验证/验收（P0–P7 一次性交付）
 
 用户不需要阅读内部设计文档；以 `master` + `ops/qa/acceptance.sh` 的验收结果为准。
+
+范围合同（P0–P7 一次性交付）：`docs/contract.md`。
 
 ## 一句话结论
 
@@ -8,7 +10,7 @@
 - **合入 master 的门禁（always-on）**：
   - `bash ops/qa/acceptance.sh --no-up`
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key`
-- **Phase 7 分阶段门禁（实现后再开启）**：
+- **Phase 7 分阶段门禁（实现后再开启；始终配合 `--no-admin-key`）**：
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-group-cover`
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-pagination`
 
@@ -66,4 +68,3 @@ docker compose --env-file "$tmp_env" --project-name vedio-verify down -v --remov
 - `--p7-pagination`：验证 cursor/limit 规则（含 `BAD_CURSOR` 必须稳定 400、不允许 500；limit 规则等）。
 
 这些门禁应当**只在对应 API/UI 落地后**开启；否则会以“缺少接口/缺少能力”的方式失败（这属于预期）。
-
