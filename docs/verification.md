@@ -14,6 +14,16 @@
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-group-cover`
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-pagination`
 
+## 一键跑 P0–P7（推荐）
+
+当你只想“一条命令跑完 P0–P7 Done 门禁”时：
+
+```bash
+bash ops/qa/acceptance.sh --p0-p7
+# 或（栈已在跑）
+bash ops/qa/acceptance.sh --no-up --p0-p7
+```
+
 ## P0–P7 一次性交付（最终 DONE 命令）
 
 当我们宣告“一次性做完（P0–P7）”时，以这个命令的 PASS 作为最终验收：

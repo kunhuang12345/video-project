@@ -13,7 +13,7 @@ Runs:
 Optional:
   --env-file PATH Use `docker compose --env-file PATH` (default: repo root `.env`).
   --project-name NAME Use `docker compose --project-name NAME` (helps avoid port/project collisions).
-  --p0-p7        One-shot integrated milestone gate. Implies: --no-admin-key + --thumbnails + --p45 + --p6 + --p7.
+  --p0-p7        One-shot P0–P7 gate (per docs/verification.md). Implies: --no-admin-key + --p7-group-cover + --p7-pagination.
   --p45          Enable P45 (register/profile/password/avatar/admin users) gates in smoke.
   --p6           Enable P6 (watch later / watch progress / continue watching) gates in smoke.
   --p7           Enable P7 (groups cover + pagination invariants) gates in smoke.
@@ -84,10 +84,8 @@ done
 # Flag implications (derive once so logs reflect reality).
 if [[ "$P0_P7" == "1" ]]; then
   NO_ADMIN_KEY=1
-  THUMBNAILS=1
-  P45_ALL=1
-  P6_ALL=1
-  P7_ALL=1
+  P7_GROUP_COVER=1
+  P7_PAGINATION=1
 fi
 if [[ "$P7_ALL" == "1" ]]; then
   P7_GROUP_COVER=1

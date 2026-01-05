@@ -22,6 +22,10 @@
 - `bash ops/qa/acceptance.sh --no-up`
 - `bash ops/qa/acceptance.sh --no-up --no-admin-key`
 
+一键跑 P0–P7（等价门禁；用于“是否 Done”的一次性验收）：
+- `bash ops/qa/acceptance.sh --p0-p7`
+- `bash ops/qa/acceptance.sh --no-up --p0-p7`
+
 ## P45：账号体系（注册 / 资料 / 头像 / 密码 / Admin 用户管理）
 
 > 以 `ops/qa/smoke.sh` 的 opt-in gates 作为合同来源。
