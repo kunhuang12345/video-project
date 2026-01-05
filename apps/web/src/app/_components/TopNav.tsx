@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
 import AuthNav from "./AuthNav";
-import LogoutButton from "./LogoutButton";
 import ThemeToggle from "./ThemeToggle";
 import { apiPath } from "@/lib/apiBasePath";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
@@ -107,7 +106,6 @@ export default function TopNav() {
       })}
 
       <AuthNav />
-      <LogoutButton />
       <ThemeToggle />
       <Link
         href="/upload"
