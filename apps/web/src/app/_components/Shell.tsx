@@ -139,7 +139,6 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             </div>
             <div className="hidden leading-tight sm:block">
               <div className="text-sm font-semibold tracking-tight">Vedio</div>
-              <div className="text-xs text-muted-foreground">P8 MVP</div>
             </div>
           </Link>
 
