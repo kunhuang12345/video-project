@@ -52,6 +52,16 @@ export default function GroupsClient() {
     return params.toString();
   }, [query]);
 
+  const listHeaders = useMemo(
+    () => (authHeader ? { Authorization: authHeader } : undefined),
+    [authHeader],
+  );
+
+  const onUnauthorized = useCallback(() => {
+    clearStoredAuthToken();
+    router.replace(loginHref("/groups"));
+  }, [router]);
+
   const list = useHybridList<GroupListItem>({
     enabled: Boolean(authHeader),
     key: `me-groups:${reloadNonce}:${baseQuery}`,
@@ -59,11 +69,8 @@ export default function GroupsClient() {
     baseQuery,
     pageSize: 24,
     maxLimit: 100,
-    headers: authHeader ? { Authorization: authHeader } : undefined,
-    onUnauthorized: () => {
-      clearStoredAuthToken();
-      router.replace(loginHref("/groups"));
-    },
+    headers: listHeaders,
+    onUnauthorized,
     extractItems: extractGroupItems,
   });
 
@@ -220,4 +227,3 @@ export default function GroupsClient() {
     </div>
   );
 }
-

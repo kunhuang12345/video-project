@@ -55,10 +55,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const groupPath = `/groups/${encodeURIComponent(groupId)}`;
 
   const [token, setToken] = useState<string | null>(null);
-  const authHeader = useMemo(
-    () => (token ? bearerToken(token) : null),
-    [token],
-  );
+  const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
 
   const [groupName, setGroupName] = useState<string | null>(null);
   const [ownerGroup, setOwnerGroup] = useState<GroupListItem | null>(null);
@@ -72,6 +69,16 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   useEffect(() => {
     setToken(getStoredAuthToken());
   }, []);
+
+  const ownerListHeaders = useMemo(
+    () => (authHeader ? { Authorization: authHeader } : undefined),
+    [authHeader],
+  );
+
+  const onOwnerUnauthorized = useCallback(() => {
+    clearStoredAuthToken();
+    router.replace(loginHref(groupPath));
+  }, [groupPath, router]);
 
   const publicVideos = useHybridList<VideoListItem>({
     enabled: true,
@@ -125,11 +132,8 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     baseQuery: "",
     pageSize: 24,
     maxLimit: 100,
-    headers: authHeader ? { Authorization: authHeader } : undefined,
-    onUnauthorized: () => {
-      clearStoredAuthToken();
-      router.replace(loginHref(groupPath));
-    },
+    headers: ownerListHeaders,
+    onUnauthorized: onOwnerUnauthorized,
     extractItems: safeVideoItems,
   });
 
@@ -396,4 +400,3 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     </div>
   );
 }
-
