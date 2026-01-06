@@ -131,6 +131,35 @@ export default function AdminPage() {
   const [usersLoading, setUsersLoading] = useState(false);
 
   useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw = (params.get("mode") ?? "").toLowerCase();
+      setMode(raw === "groups" ? "groups" : "videos");
+    } catch {
+      setMode("videos");
+    }
+  }, []);
+
+  const setModeAndUrl = useCallback(
+    (nextMode: AdminMode) => {
+      setMode(nextMode);
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (nextMode === "groups") {
+          params.set("mode", "groups");
+        } else {
+          params.delete("mode");
+        }
+        const qs = params.toString();
+        router.replace(qs ? `/admin?${qs}` : "/admin");
+      } catch {
+        router.replace(nextMode === "groups" ? "/admin?mode=groups" : "/admin");
+      }
+    },
+    [router],
+  );
+
+  useEffect(() => {
     const stored = getStoredAuthToken();
     if (!stored) {
       router.replace(loginHref("/admin"));
@@ -1429,7 +1458,7 @@ export default function AdminPage() {
             <div className="inline-flex overflow-hidden rounded-xl border border-border bg-surface-2">
               <button
                 type="button"
-                onClick={() => setMode("videos")}
+                onClick={() => setModeAndUrl("videos")}
                 className={
                   mode === "videos"
                     ? "px-3 py-2 text-sm font-medium text-foreground"
@@ -1440,7 +1469,7 @@ export default function AdminPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setMode("groups")}
+                onClick={() => setModeAndUrl("groups")}
                 className={
                   mode === "groups"
                     ? "border-l border-border px-3 py-2 text-sm font-medium text-foreground"
