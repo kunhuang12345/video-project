@@ -517,7 +517,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold tracking-tight">{video.title}</h1>
             <span className="rounded-full border border-border bg-surface px-2 py-1 text-[10px] font-medium text-muted-foreground">
-              {video.status}
+              {video.status === "published" ? "Published" : "Unlisted"}
             </span>
           </div>
           {video.description ? (
@@ -533,14 +533,14 @@ export default function WatchClient({ videoId }: { videoId: string }) {
               disabled={watchLaterBusy}
               className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {watchLater === true ? "Remove Watch Later" : "Add Watch Later"}
+              {watchLater === true ? "Saved" : "Watch later"}
             </button>
           ) : (
             <Link
               href={`/login?next=${encodeURIComponent(`/watch/${encodeURIComponent(videoId)}`)}`}
               className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Log in for Library
+              Log in to save
             </Link>
           )}
           <label className="sr-only" htmlFor="watch-playback-rate">
@@ -585,13 +585,13 @@ export default function WatchClient({ videoId }: { videoId: string }) {
 
       {video.status !== "published" ? (
         <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
-          <div className="font-medium">Unlisted video</div>
+          <div className="font-medium">Unlisted</div>
           <div className="mt-1 text-muted-foreground">
-            This video won’t appear on Browse/Search until it’s published.
+            Anyone with the link can watch. It won’t appear on Browse/Search until an admin publishes it.
             {isAdmin ? (
               <>
                 {" "}
-                Publish it from{" "}
+                Publish in{" "}
                 <Link
                   className="text-foreground underline underline-offset-4 hover:opacity-90"
                   href="/admin"

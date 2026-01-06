@@ -404,7 +404,7 @@ export default function ProfileClient() {
               href="/"
               className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Home
+              Browse
             </Link>
           </div>
         </div>

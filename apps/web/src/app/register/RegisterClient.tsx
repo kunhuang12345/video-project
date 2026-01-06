@@ -177,7 +177,7 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
 
       <div className="flex items-center justify-between text-xs text-muted-foreground">
         <Link href="/" className="transition hover:text-foreground">
-          Back to Home
+          Back to Browse
         </Link>
         <span>
           Next: <span className="text-foreground">{safeNext}</span>
@@ -186,4 +186,3 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
     </div>
   );
 }
-
