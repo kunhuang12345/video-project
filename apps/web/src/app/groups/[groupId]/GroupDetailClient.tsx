@@ -54,7 +54,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const router = useRouter();
   const groupPath = `/groups/${encodeURIComponent(groupId)}`;
 
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(() => getStoredAuthToken());
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
 
   const [groupName, setGroupName] = useState<string | null>(null);
@@ -65,10 +65,6 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
-
-  useEffect(() => {
-    setToken(getStoredAuthToken());
-  }, []);
 
   const ownerListHeaders = useMemo(
     () => (authHeader ? { Authorization: authHeader } : undefined),

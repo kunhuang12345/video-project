@@ -19,8 +19,7 @@ function loginHref(next: string): string {
 export default function GroupsClient() {
   const router = useRouter();
 
-  const [token, setToken] = useState<string | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const [token, setToken] = useState<string | null>(() => getStoredAuthToken());
 
   const [query, setQuery] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -31,15 +30,11 @@ export default function GroupsClient() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const stored = getStoredAuthToken();
-    if (!stored) {
+    if (!token) {
       router.replace(loginHref("/groups"));
-      setAuthChecked(true);
       return;
     }
-    setToken(stored);
-    setAuthChecked(true);
-  }, [router]);
+  }, [router, token]);
 
   const authHeader = useMemo(
     () => (token ? bearerToken(token) : null),
@@ -59,6 +54,7 @@ export default function GroupsClient() {
 
   const onUnauthorized = useCallback(() => {
     clearStoredAuthToken();
+    setToken(null);
     router.replace(loginHref("/groups"));
   }, [router]);
 
@@ -100,6 +96,7 @@ export default function GroupsClient() {
         });
         if (res.status === 401) {
           clearStoredAuthToken();
+          setToken(null);
           router.replace(loginHref("/groups"));
           return;
         }
@@ -118,9 +115,11 @@ export default function GroupsClient() {
     [authHeader, createName, router],
   );
 
-  if (!authChecked) {
+  if (!token) {
     return (
-      <div className="h-44 animate-pulse rounded-2xl border border-border bg-muted" />
+      <div className="rounded-2xl border border-border bg-surface p-6 text-sm text-muted-foreground">
+        Redirecting to Log in…
+      </div>
     );
   }
 
