@@ -3,12 +3,15 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import VideoCover from "@/app/_components/VideoCover";
 import { apiPath } from "@/lib/apiBasePath";
+import { useHybridList } from "@/lib/hybridList";
 import {
   bearerToken,
   clearStoredAuthToken,
   getStoredAuthToken,
 } from "@/lib/uploadAuth";
+import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 type Video = {
   videoId: string;
@@ -46,6 +49,28 @@ function formatSeconds(seconds: number): string {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
+function MoreVideoRow({ video }: { video: VideoListItem }) {
+  return (
+    <Link
+      href={`/watch/${encodeURIComponent(video.videoId)}`}
+      className="group flex gap-3 rounded-2xl border border-border bg-surface p-3 transition hover:border-muted-foreground/40 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <div className="w-40 shrink-0 overflow-hidden rounded-xl border border-border bg-surface-2">
+        <VideoCover thumbnailUrl={video.thumbnailUrl} />
+      </div>
+      <div className="min-w-0">
+        <div className="truncate text-sm font-semibold">{video.title}</div>
+        <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+          {video.description || "—"}
+        </div>
+        <div className="mt-3 text-xs text-muted-foreground group-hover:text-foreground">
+          Watch →
+        </div>
+      </div>
+    </Link>
+  );
+}
+
 export default function WatchClient({ videoId }: { videoId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +99,26 @@ export default function WatchClient({ videoId }: { videoId: string }) {
   const [watchLater, setWatchLater] = useState<boolean | null>(null);
   const [watchLaterBusy, setWatchLaterBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const moreVideos = useHybridList<VideoListItem>({
+    enabled: true,
+    key: `watch-more:${videoId}`,
+    endpoint: "/v1/videos",
+    baseQuery: "",
+    pageSize: 12,
+    maxLimit: 60,
+    extractItems: extractVideoItems,
+  });
+
+  const moreVideoItems = useMemo(() => {
+    const filtered = moreVideos.items.filter((v) => v.videoId !== videoId);
+    return filtered.slice(0, 10);
+  }, [moreVideos.items, videoId]);
+
+  const showMoreRail = useMemo(
+    () => !moreVideos.error && (moreVideos.loading || moreVideoItems.length > 0),
+    [moreVideoItems.length, moreVideos.error, moreVideos.loading],
+  );
 
   useEffect(() => {
     const stored = getStoredAuthToken();
@@ -511,157 +556,192 @@ export default function WatchClient({ videoId }: { videoId: string }) {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight">{video.title}</h1>
-            <span className="rounded-full border border-border bg-surface px-2 py-1 text-[10px] font-medium text-muted-foreground">
-              {video.status === "published" ? "Published" : "Unlisted"}
-            </span>
-          </div>
-          {video.description ? (
-            <div className="text-sm text-muted-foreground">{video.description}</div>
-          ) : null}
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          {authHeader ? (
-            <button
-              type="button"
-              onClick={() => void toggleWatchLater()}
-              disabled={watchLaterBusy}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {watchLater === true ? "Saved" : "Watch later"}
-            </button>
-          ) : (
-            <Link
-              href={`/login?next=${encodeURIComponent(`/watch/${encodeURIComponent(videoId)}`)}`}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Log in to save
-            </Link>
-          )}
-          <label className="sr-only" htmlFor="watch-playback-rate">
-            Playback speed
-          </label>
-          <select
-            id="watch-playback-rate"
-            className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            value={String(playbackRate)}
-            onChange={(e) => setPlaybackRate(Number(e.target.value))}
-          >
-            {PLAYBACK_RATES.map((rate) => (
-              <option key={rate} value={String(rate)}>
-                {rate}×
-              </option>
-            ))}
-          </select>
-          {authHeader && resumeAt && resumeAt > 0 ? (
-            <button
-              type="button"
-              onClick={startOver}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Start over
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => refreshPlaybackUrl().catch((e) => setError(String(e)))}
-            className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Refresh link
-          </button>
-        </div>
-      </div>
-
-      {notice ? (
-        <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
-          {notice}
-        </div>
-      ) : null}
-
-      {video.status !== "published" ? (
-        <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
-          <div className="font-medium">Unlisted</div>
-          <div className="mt-1 text-muted-foreground">
-            Anyone with the link can watch. It won’t appear on Browse/Search until an admin publishes it.
-            {isAdmin ? (
-              <>
-                {" "}
-                Publish in{" "}
-                <Link
-                  className="text-foreground underline underline-offset-4 hover:opacity-90"
-                  href="/admin"
-                >
-                  Admin
-                </Link>
-                .
-              </>
+    <div className="space-y-6 lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-6 lg:space-y-0">
+      <div className="space-y-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-semibold tracking-tight">{video.title}</h1>
+              <span className="rounded-full border border-border bg-surface px-2 py-1 text-[10px] font-medium text-muted-foreground">
+                {video.status === "published" ? "Published" : "Unlisted"}
+              </span>
+            </div>
+            {video.description ? (
+              <div className="text-sm text-muted-foreground">{video.description}</div>
             ) : null}
           </div>
-        </div>
-      ) : null}
 
-      <div className="relative overflow-hidden rounded-2xl border border-border bg-black">
-        <video
-          ref={videoRef}
-          key={playback.url}
-          controls
-          playsInline
-          preload="metadata"
-          className="aspect-video w-full"
-          src={playback.url}
-          onLoadedMetadata={onLoadedMetadata}
-          onPlay={onPlay}
-          onPause={onPause}
-          onEnded={onEnded}
-        />
-
-        {autoplay === "blocked" ? (
-          <div className="absolute inset-0 grid place-items-center bg-black/40 p-6">
+          <div className="flex flex-wrap gap-2">
+            {authHeader ? (
+              <button
+                type="button"
+                onClick={() => void toggleWatchLater()}
+                disabled={watchLaterBusy}
+                className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {watchLater === true ? "Saved" : "Watch later"}
+              </button>
+            ) : (
+              <Link
+                href={`/login?next=${encodeURIComponent(`/watch/${encodeURIComponent(videoId)}`)}`}
+                className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Log in to save
+              </Link>
+            )}
+            <label className="sr-only" htmlFor="watch-playback-rate">
+              Playback speed
+            </label>
+            <select
+              id="watch-playback-rate"
+              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              value={String(playbackRate)}
+              onChange={(e) => setPlaybackRate(Number(e.target.value))}
+            >
+              {PLAYBACK_RATES.map((rate) => (
+                <option key={rate} value={String(rate)}>
+                  {rate}×
+                </option>
+              ))}
+            </select>
+            {authHeader && resumeAt && resumeAt > 0 ? (
+              <button
+                type="button"
+                onClick={startOver}
+                className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Start over
+              </button>
+            ) : null}
             <button
               type="button"
-              onClick={() => {
-                userPausedRef.current = false;
-                void attemptAutoplay();
-              }}
-              className="rounded-xl bg-accent px-5 py-3 text-sm font-semibold text-accent-foreground shadow-sm transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => refreshPlaybackUrl().catch((e) => setError(String(e)))}
+              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Click to play
+              Refresh link
             </button>
           </div>
-        ) : null}
+        </div>
 
-        {autoplay === "muted" ? (
-          <div className="pointer-events-none absolute left-4 top-4 rounded-xl bg-black/60 px-3 py-2 text-xs font-medium text-white">
-            Playing muted (browser autoplay policy)
+        {notice ? (
+          <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
+            {notice}
           </div>
         ) : null}
+
+        {video.status !== "published" ? (
+          <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
+            <div className="font-medium">Unlisted</div>
+            <div className="mt-1 text-muted-foreground">
+              Anyone with the link can watch. It won’t appear on Browse/Search until an
+              admin publishes it.
+              {isAdmin ? (
+                <>
+                  {" "}
+                  Publish in{" "}
+                  <Link
+                    className="text-foreground underline underline-offset-4 hover:opacity-90"
+                    href="/admin"
+                  >
+                    Admin
+                  </Link>
+                  .
+                </>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="relative overflow-hidden rounded-2xl border border-border bg-black">
+          <video
+            ref={videoRef}
+            key={playback.url}
+            controls
+            playsInline
+            preload="metadata"
+            className="aspect-video w-full"
+            src={playback.url}
+            onLoadedMetadata={onLoadedMetadata}
+            onPlay={onPlay}
+            onPause={onPause}
+            onEnded={onEnded}
+          />
+
+          {autoplay === "blocked" ? (
+            <div className="absolute inset-0 grid place-items-center bg-black/40 p-6">
+              <button
+                type="button"
+                onClick={() => {
+                  userPausedRef.current = false;
+                  void attemptAutoplay();
+                }}
+                className="rounded-xl bg-accent px-5 py-3 text-sm font-semibold text-accent-foreground shadow-sm transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Click to play
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        {autoplay === "muted" ? (
+          <div className="rounded-2xl border border-border bg-surface p-4 text-xs text-muted-foreground">
+            Playing muted (browser autoplay policy).
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            Playback URL expires at{" "}
+            <span className="text-foreground">{playback.expiresAt}</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/upload"
+              className="rounded-lg bg-accent px-3 py-2 text-xs font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Upload another
+            </Link>
+            <Link
+              href="/"
+              className="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Back to Browse
+            </Link>
+          </div>
+        </div>
       </div>
 
-      <div className="flex flex-col gap-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          Playback URL expires at{" "}
-          <span className="text-foreground">{playback.expiresAt}</span>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Link
-            href="/upload"
-            className="rounded-lg bg-accent px-3 py-2 text-xs font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Upload another
-          </Link>
-          <Link
-            href="/"
-            className="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Back to Browse
-          </Link>
-        </div>
-      </div>
+      {showMoreRail ? (
+        <aside className="space-y-4">
+          <div className="text-sm font-semibold">More videos</div>
+          {moreVideos.loading ? (
+            <div className="space-y-3">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-24 animate-pulse rounded-2xl border border-border bg-muted"
+                />
+              ))}
+            </div>
+          ) : moreVideoItems.length === 0 ? null : (
+            <div className="space-y-3">
+              {moreVideoItems.map((v) => (
+                <MoreVideoRow key={v.videoId} video={v} />
+              ))}
+              {moreVideos.hasMore ? (
+                <button
+                  type="button"
+                  onClick={moreVideos.loadMore}
+                  disabled={moreVideos.loadingMore}
+                  className="w-full rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {moreVideos.loadingMore ? "Loading…" : "Load more"}
+                </button>
+              ) : null}
+            </div>
+          )}
+        </aside>
+      ) : null}
     </div>
   );
 }
