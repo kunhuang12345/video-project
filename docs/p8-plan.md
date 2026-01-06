@@ -9,7 +9,7 @@ This is a UX/product replan to address “it feels unfinished” feedback withou
 
 ## What’s already shipped (P0–P7)
 - Dedicated pages exist: `/login`, `/register` (invite-only), `/profile` (Account + Log out).
-- Discoverable entrypoints: header shows **Log in** when logged out, **Account** when logged in.
+- P8 shell is in progress on `master`: header search + left sidebar + decluttered auth entrypoint (Account icon; no prominent “Log in” text).
 - Watch page is “YouTube-like” on behavior: autoplay fallback, resume, progress sync, Watch Later toggle.
 - Admin capabilities exist and are gated (admin-only navigation + `/admin`).
 
@@ -22,7 +22,7 @@ This is a UX/product replan to address “it feels unfinished” feedback withou
 ## Proposed UX changes (web-only)
 
 ### P8.1 Information architecture + navigation
-- **Header becomes minimal**: Logo/Browse, Search, Upload, User menu (Sign in / Account).
+- **Header becomes minimal**: Logo/Browse, Search, Upload, User menu (Account icon → `/login` when logged out, `/profile` when logged in).
 - **Primary sections move to a left sidebar on desktop**: Browse, My groups, Library (collapsed on mobile).
 - **Admin becomes a separate shell** under `/admin/*` with its own left nav and “Exit admin” link back to Browse.
 
@@ -42,7 +42,7 @@ This is a UX/product replan to address “it feels unfinished” feedback withou
 
 ### P8.4 Auth UX tweaks (still dedicated pages)
 - Keep `/login` and `/register` as dedicated pages.
-- Make header user menu show **Sign in** instead of a prominent nav link when logged out (reduces “crowded nav” feeling).
+- Remove prominent header “Log in” text button; keep a single Account icon/menu entrypoint (logged out → `/login?next=...`, logged in → `/profile`).
 - Ensure redirects are smooth: `?next=` preserved for flows like Upload/Watch.
 
 ## Milestones / ETA (best-effort)
