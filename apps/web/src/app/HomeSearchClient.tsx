@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  type FormEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -40,8 +39,6 @@ export default function HomeSearchClient() {
   const viewParam = (searchParams.get("view") ?? "videos").toLowerCase();
   const view: ViewMode = viewParam === "groups" ? "groups" : "videos";
 
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
   const setUrlState = useCallback(
     (next: { q: string; view: ViewMode }) => {
       router.push(
@@ -52,14 +49,6 @@ export default function HomeSearchClient() {
       );
     },
     [router],
-  );
-
-  const onSubmit = useCallback(
-    (e: FormEvent<HTMLFormElement>) => {
-      e.preventDefault();
-      setUrlState({ q: inputRef.current?.value ?? q, view });
-    },
-    [q, setUrlState, view],
   );
 
   const baseQuery = useMemo(() => {
@@ -288,7 +277,7 @@ export default function HomeSearchClient() {
                   <button
                     key={mode}
                     type="button"
-                    onClick={() => setUrlState({ q: inputRef.current?.value ?? q, view: mode })}
+                    onClick={() => setUrlState({ q, view: mode })}
                     className={[
                       "rounded-lg px-3 py-2 text-sm font-medium transition",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -306,29 +295,7 @@ export default function HomeSearchClient() {
           </div>
           <p className="text-sm text-muted-foreground">{helper}</p>
         </div>
-        <Link
-          href="/upload"
-          className="inline-flex items-center justify-center rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Upload MP4
-        </Link>
       </div>
-
-      <form onSubmit={onSubmit} className="flex gap-2">
-        <input
-          key={`${view}:${q}`}
-          defaultValue={q}
-          ref={inputRef}
-          placeholder={view === "videos" ? "Search videos…" : "Search groups…"}
-          className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        />
-        <button
-          type="submit"
-          className="shrink-0 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Search
-        </button>
-      </form>
 
       {content}
       <div ref={sentinelRef} className="h-px" aria-hidden="true" />
