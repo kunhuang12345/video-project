@@ -39,6 +39,8 @@
 
 管理侧（bearer admin）：
 - `POST /v1/admin/invite-codes`：创建邀请码（用于注册 gate 自动获取邀请码）。
+- `GET /v1/admin/invite-codes`：邀请码列表（用于 Admin 页展示与撤销）。
+- `POST /v1/admin/invite-codes/:inviteCodeId/revoke`：撤销邀请码（使其不可再用于注册）。
 - `GET /v1/admin/users`：用户列表（含 `isAdmin`）。
 - `POST /v1/admin/users/:id/grant-admin` / `.../revoke-admin`：授予/撤销管理员（最后一个管理员撤销必须 `409`）。
 

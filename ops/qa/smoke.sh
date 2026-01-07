@@ -434,7 +434,38 @@ p45_create_invite_code() {
   invite_json="$(admin_bearer_curl -X POST "${API_BASE_URL}/v1/admin/invite-codes" \
     -H 'content-type: application/json' -H 'accept: application/json' \
     -d '{"maxUses":5}')" || return 1
-  extract_json_string inviteCode "${invite_json}"
+  invite_code="$(extract_json_string inviteCode "${invite_json}")"
+  if [ -z "${invite_code}" ]; then
+    echo "❌ could not extract inviteCode from admin invite-codes create response" >&2
+    echo "${invite_json}" >&2
+    exit 1
+  fi
+
+  # Admin UI depends on list + revoke routes; ensure list endpoint exists (avoid silent 404 regressions).
+  invite_list_json="$(admin_bearer_curl "${API_BASE_URL}/v1/admin/invite-codes")" || return 1
+  printf '%s' "${invite_list_json}" | grep -q "\"inviteCodeId\":\"${invite_code}\"" || {
+    echo "❌ expected created invite code to appear in admin invite-codes list" >&2
+    echo "${invite_list_json}" >&2
+    exit 1
+  }
+
+  # Ensure revoke route exists without revoking the invite code needed for registration.
+  revoke_json="$(admin_bearer_curl -X POST "${API_BASE_URL}/v1/admin/invite-codes" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"maxUses":1}')" || return 1
+  revoke_code="$(extract_json_string inviteCode "${revoke_json}")"
+  if [ -z "${revoke_code}" ]; then
+    echo "❌ could not extract inviteCode for revoke test" >&2
+    echo "${revoke_json}" >&2
+    exit 1
+  fi
+  revoke_http_code="$(admin_bearer_http_code -X POST "${API_BASE_URL}/v1/admin/invite-codes/${revoke_code}/revoke")"
+  if [ "${revoke_http_code}" != "200" ]; then
+    echo "❌ expected revoke to return 200, got ${revoke_http_code}" >&2
+    exit 1
+  fi
+
+  printf '%s' "${invite_code}"
 }
 
 p45_register_user() {

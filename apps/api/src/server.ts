@@ -482,8 +482,56 @@ export function buildServer(deps: AppDeps) {
     const body = z.object({ maxUses: z.number().int().positive().max(10_000) }).parse(req.body ?? {});
 
     const inviteCode = generateInviteCode();
-    await deps.pool.query(`INSERT INTO invite_codes (code, max_uses) VALUES ($1, $2)`, [inviteCode, body.maxUses]);
+    const adminUser = await authenticate(req.headers as Record<string, unknown>);
+    await deps.pool.query(`INSERT INTO invite_codes (code, max_uses, created_by_user_id) VALUES ($1, $2, $3)`, [
+      inviteCode,
+      body.maxUses,
+      adminUser?.userId ?? null
+    ]);
     return reply.code(200).send({ inviteCode });
+  });
+
+  app.get("/v1/admin/invite-codes", async (req, reply) => {
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+    const { rows } = await deps.pool.query<{
+      code: string;
+      max_uses: number;
+      used_uses: number;
+      created_at: Date;
+      updated_at: Date;
+    }>(`SELECT code, max_uses, used_uses, created_at, updated_at FROM invite_codes ORDER BY created_at DESC LIMIT 200`);
+
+    const items = rows.map((r) => ({
+      inviteCodeId: r.code,
+      id: r.code,
+      codePrefix: r.code.slice(0, 8),
+      maxUses: r.max_uses,
+      usedCount: r.used_uses,
+      expiresAt: null,
+      revokedAt: r.used_uses >= r.max_uses ? r.updated_at.toISOString() : null,
+      createdAt: r.created_at.toISOString()
+    }));
+
+    return reply.code(200).send({ items, inviteCodes: items });
+  });
+
+  const inviteCodeIdParamsSchema = z
+    .object({
+      inviteCodeId: z.string().trim().min(1).max(200)
+    })
+    .passthrough();
+
+  app.post("/v1/admin/invite-codes/:inviteCodeId/revoke", async (req, reply) => {
+    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+    const { inviteCodeId } = inviteCodeIdParamsSchema.parse(req.params ?? {});
+
+    const { rowCount } = await deps.pool.query(`UPDATE invite_codes SET max_uses = used_uses, updated_at = now() WHERE code = $1`, [
+      inviteCodeId
+    ]);
+    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+    return reply.code(200).send({ ok: true });
   });
 
   const adminUsersQuerySchema = z
