@@ -149,9 +149,9 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     );
 
     const page = rows.slice(0, limit);
-    const next = rows.length > limit ? rows[limit] : null;
-    const nextCursor = next
-      ? encodeCursor({ v: 1, t: "groups_me", createdAt: next.created_at.toISOString(), id: next.id, q: q ?? undefined })
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
+      ? encodeCursor({ v: 1, t: "groups_me", createdAt: last.created_at.toISOString(), id: last.id, q: q ?? undefined })
       : null;
 
     const items = await Promise.all(
@@ -358,13 +358,13 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     );
 
     const page = rows.slice(0, limit);
-    const next = rows.length > limit ? rows[limit] : null;
-    const nextCursor = next
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
       ? encodeCursor({
           v: 1,
           t: "group_videos_me",
-          createdAt: next.gv_created_at.toISOString(),
-          id: next.video_id,
+          createdAt: last.gv_created_at.toISOString(),
+          id: last.video_id,
           groupId
         })
       : null;
@@ -483,9 +483,9 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     );
 
     const page = rows.slice(0, limit);
-    const next = rows.length > limit ? rows[limit] : null;
-    const nextCursor = next
-      ? encodeCursor({ v: 1, t: "groups_public", createdAt: next.created_at.toISOString(), id: next.id, q: q ?? undefined })
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
+      ? encodeCursor({ v: 1, t: "groups_public", createdAt: last.created_at.toISOString(), id: last.id, q: q ?? undefined })
       : null;
 
     const items = await Promise.all(
@@ -594,13 +594,13 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     );
 
     const page = rows.slice(0, limit);
-    const next = rows.length > limit ? rows[limit] : null;
-    const nextCursor = next
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
       ? encodeCursor({
           v: 1,
           t: "group_videos_public",
-          createdAt: next.gv_created_at.toISOString(),
-          id: next.video_id,
+          createdAt: last.gv_created_at.toISOString(),
+          id: last.video_id,
           groupId
         })
       : null;
@@ -718,13 +718,13 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     );
 
     const page = rows.slice(0, limit);
-    const next = rows.length > limit ? rows[limit] : null;
-    const nextCursor = next
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
       ? encodeCursor({
           v: 1,
           t: "groups_admin",
-          createdAt: next.created_at.toISOString(),
-          id: next.id,
+          createdAt: last.created_at.toISOString(),
+          id: last.id,
           q: q ?? undefined,
           ownerEmail: ownerEmail ?? undefined
         })
@@ -876,4 +876,3 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     return { ok: true, counts: { requested: ids.length, matched, updated: deleted, skipped, notFound } };
   });
 }
-

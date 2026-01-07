@@ -763,9 +763,9 @@ export function buildServer(deps: AppDeps) {
     );
 
     const page = rows.slice(0, limit);
-    const next = rows.length > limit ? rows[limit] : null;
-    const nextCursor = next
-      ? encodeCursor({ v: 1, t: "videos_me", createdAt: next.created_at.toISOString(), id: next.id, q: q ?? undefined })
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
+      ? encodeCursor({ v: 1, t: "videos_me", createdAt: last.created_at.toISOString(), id: last.id, q: q ?? undefined })
       : null;
 
     const items = await Promise.all(
@@ -847,9 +847,9 @@ export function buildServer(deps: AppDeps) {
     );
 
     const page = rows.slice(0, limit);
-    const next = rows.length > limit ? rows[limit] : null;
-    const nextCursor = next
-      ? encodeCursor({ v: 1, t: "videos_public", createdAt: next.created_at.toISOString(), id: next.id, q: q ?? undefined })
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
+      ? encodeCursor({ v: 1, t: "videos_public", createdAt: last.created_at.toISOString(), id: last.id, q: q ?? undefined })
       : null;
 
     const items = await Promise.all(
@@ -952,9 +952,9 @@ export function buildServer(deps: AppDeps) {
     );
 
     const page = rows.slice(0, limit);
-    const next = rows.length > limit ? rows[limit] : null;
-    const nextCursor = next
-      ? encodeCursor({ v: 1, t: "videos_admin", createdAt: next.created_at.toISOString(), id: next.id, status, q: q ?? undefined })
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
+      ? encodeCursor({ v: 1, t: "videos_admin", createdAt: last.created_at.toISOString(), id: last.id, status, q: q ?? undefined })
       : null;
 
     const items = await Promise.all(
