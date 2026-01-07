@@ -1,0 +1,564 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import VideoCover from "@/app/_components/VideoCover";
+import { EmptyState, ErrorState } from "@/app/_components/ui/states";
+import { useToast } from "@/app/_components/ui/toast";
+import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { apiPath } from "@/lib/apiBasePath";
+import { formatWhen } from "@/lib/formatWhen";
+import { useHybridList } from "@/lib/hybridList";
+import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
+import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
+
+type StatusFilter = "all" | "uploading" | "ready" | "published";
+
+const PAGE_SIZE = 24;
+const MAX_LIMIT = 200;
+
+const STATUS_TABS: ReadonlyArray<{ key: StatusFilter; label: string }> = [
+  { key: "all", label: "All" },
+  { key: "uploading", label: "Uploading" },
+  { key: "ready", label: "Ready" },
+  { key: "published", label: "Published" },
+];
+
+function safeNextPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "/studio";
+  if (!trimmed.startsWith("/")) return "/studio";
+  if (trimmed.startsWith("//")) return "/studio";
+  return trimmed;
+}
+
+function loginHref(next: string): string {
+  const params = new URLSearchParams();
+  params.set("next", safeNextPath(next));
+  return `/login?${params.toString()}`;
+}
+
+function toStatusLabel(status: string): string {
+  if (status === "published") return "Published";
+  if (status === "ready") return "Ready";
+  if (status === "uploading") return "Uploading";
+  return status ? status : "Unknown";
+}
+
+function statusBadgeClass(status: string): string {
+  if (status === "published") {
+    return "border-emerald-500/30 bg-emerald-500/10 text-emerald-200";
+  }
+  if (status === "ready") return "border-border bg-surface-2 text-muted-foreground";
+  if (status === "uploading") return "border-sky-500/30 bg-sky-500/10 text-sky-200";
+  return "border-border bg-surface-2 text-muted-foreground";
+}
+
+function buildQueryString(params: Record<string, string | null | undefined>) {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (!v) continue;
+    sp.set(k, v);
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : "";
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // ignore and fall back
+  }
+
+  try {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.focus();
+    el.select();
+    document.execCommand("copy");
+    document.body.removeChild(el);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export default function StudioClient() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { toast } = useToast();
+
+  const q = (searchParams.get("q") ?? "").trim();
+  const statusParam = (searchParams.get("status") ?? "all").toLowerCase();
+  const status: StatusFilter =
+    statusParam === "uploading" || statusParam === "ready" || statusParam === "published"
+      ? statusParam
+      : "all";
+
+  const [token, setToken] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
+
+  const [error, setError] = useState<string | null>(null);
+  const [deletedIds, setDeletedIds] = useState<Record<string, boolean>>({});
+  const [busyById, setBusyById] = useState<Record<string, boolean>>({});
+  const [selectedById, setSelectedById] = useState<Record<string, boolean>>({});
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      const stored = getStoredAuthToken();
+      if (!stored) {
+        setAuthChecked(true);
+        return;
+      }
+      setToken(stored);
+      setAuthChecked(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!authChecked) return;
+    if (authHeader) return;
+    const next = (() => {
+      try {
+        return `${window.location.pathname}${window.location.search}`;
+      } catch {
+        return "/studio";
+      }
+    })();
+    router.replace(loginHref(next));
+  }, [authChecked, authHeader, router]);
+
+  const baseQuery = useMemo(() => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (status !== "all") params.set("status", status);
+    return params.toString();
+  }, [q, status]);
+
+  const list = useHybridList<VideoListItem>({
+    enabled: Boolean(authHeader),
+    key: `studio:${q}:${status}`,
+    endpoint: "/v1/me/videos",
+    baseQuery,
+    pageSize: PAGE_SIZE,
+    maxLimit: MAX_LIMIT,
+    headers: authHeader ? { Authorization: authHeader } : undefined,
+    onUnauthorized: () => {
+      clearStoredAuthToken();
+      setToken(null);
+      router.replace(loginHref("/studio"));
+    },
+    extractItems: extractVideoItems,
+  });
+
+  const items = useMemo(
+    () => list.items.filter((it) => !deletedIds[it.videoId]),
+    [deletedIds, list.items],
+  );
+
+  useEffect(() => {
+    setSelectedById({});
+    setBusyById({});
+    setDeletedIds({});
+    setBulkBusy(false);
+    setError(null);
+  }, [q, status]);
+
+  const setUrlState = useCallback(
+    (next: { q: string; status: StatusFilter }) => {
+      router.replace(
+        `/studio${buildQueryString({
+          q: next.q.trim() ? next.q.trim() : null,
+          status: next.status !== "all" ? next.status : null,
+        })}`,
+      );
+    },
+    [router],
+  );
+
+  const deleteVideo = useCallback(
+    async (videoId: string): Promise<"deleted" | "skipped" | "failed"> => {
+      if (!authHeader) return "failed";
+      if (busyById[videoId]) return "skipped";
+      setBusyById((prev) => ({ ...prev, [videoId]: true }));
+
+      try {
+        const res = await fetch(apiPath(`/v1/me/videos/${encodeURIComponent(videoId)}`), {
+          method: "DELETE",
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          router.replace(loginHref("/studio"));
+          return "failed";
+        }
+        if (res.status === 404) {
+          setDeletedIds((prev) => ({ ...prev, [videoId]: true }));
+          return "deleted";
+        }
+        if (res.status !== 204 && !res.ok) {
+          return "failed";
+        }
+
+        setDeletedIds((prev) => ({ ...prev, [videoId]: true }));
+        return "deleted";
+      } catch {
+        return "failed";
+      } finally {
+        setBusyById((prev) => {
+          const next = { ...prev };
+          delete next[videoId];
+          return next;
+        });
+      }
+    },
+    [authHeader, busyById, router],
+  );
+
+  const onDeleteOne = useCallback(
+    async (videoId: string) => {
+      if (!authHeader) return;
+      if (!confirm("Delete this video? This cannot be undone.")) return;
+
+      const result = await deleteVideo(videoId);
+      if (result === "deleted") {
+        toast({ variant: "success", title: "Deleted." });
+      } else if (result === "failed") {
+        toast({ variant: "error", title: "Delete failed." });
+      }
+    },
+    [authHeader, deleteVideo, toast],
+  );
+
+  const onCopyLink = useCallback(
+    async (videoId: string) => {
+      const url = `${window.location.origin}/watch/${encodeURIComponent(videoId)}`;
+      const ok = await copyText(url);
+      toast({
+        variant: ok ? "success" : "error",
+        title: ok ? "Copied watch link." : "Copy failed.",
+      });
+    },
+    [toast],
+  );
+
+  const selectedIds = useMemo(
+    () => Object.entries(selectedById).flatMap(([id, on]) => (on ? [id] : [])),
+    [selectedById],
+  );
+
+  const onToggleAllVisible = useCallback(() => {
+    if (items.length === 0) return;
+    const allSelected = items.every((it) => selectedById[it.videoId]);
+    if (allSelected) {
+      setSelectedById({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const it of items) next[it.videoId] = true;
+    setSelectedById(next);
+  }, [items, selectedById]);
+
+  const onBulkDelete = useCallback(async () => {
+    if (!authHeader) return;
+    if (bulkBusy) return;
+
+    const ids = selectedIds.filter((id) => !deletedIds[id]);
+    if (ids.length === 0) {
+      toast({ variant: "info", title: "No videos selected." });
+      return;
+    }
+
+    if (!confirm(`Delete ${ids.length} selected video(s)? This cannot be undone.`)) return;
+
+    setBulkBusy(true);
+    setError(null);
+
+    let deleted = 0;
+    let failed = 0;
+    let skipped = 0;
+
+    const queue = [...ids];
+    const workers = Array.from({ length: Math.min(3, queue.length) }).map(async () => {
+      while (queue.length > 0) {
+        const id = queue.shift();
+        if (!id) return;
+        const res = await deleteVideo(id);
+        if (res === "deleted") deleted += 1;
+        else if (res === "skipped") skipped += 1;
+        else failed += 1;
+      }
+    });
+
+    try {
+      await Promise.all(workers);
+      setSelectedById({});
+
+      const parts = [
+        `${deleted} deleted`,
+        failed ? `${failed} failed` : null,
+        skipped ? `${skipped} skipped` : null,
+      ].filter(Boolean);
+      toast({
+        variant: failed ? "error" : "success",
+        title: "Bulk delete finished.",
+        description: parts.join(" · "),
+        durationMs: failed ? 7_000 : 4_000,
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [authHeader, bulkBusy, deleteVideo, deletedIds, selectedIds, toast]);
+
+  if (!authChecked) {
+    return <div className={cx("h-44", ui.skeleton)} />;
+  }
+
+  if (!authHeader) return null;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Studio</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Manage your uploads (private, unlisted, and published).
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/upload" className={cx(ui.button.base, ui.button.primary, ui.button.sm)}>
+            Upload
+          </Link>
+          <Link href="/" className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}>
+            Browse
+          </Link>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const el = e.currentTarget.querySelector("input");
+            const value = el && "value" in el ? String(el.value ?? "") : "";
+            setUrlState({ q: value, status });
+          }}
+          className="flex w-full max-w-xl items-center gap-2"
+        >
+          <input
+            defaultValue={q}
+            placeholder="Search your videos…"
+            className={ui.control.base}
+            aria-label="Search videos"
+          />
+          <button
+            type="submit"
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+          >
+            Search
+          </button>
+        </form>
+
+        <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
+          {STATUS_TABS.map((t) => {
+            const active = status === t.key;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => setUrlState({ q, status: t.key })}
+                className={
+                  active
+                    ? cx(
+                        ui.button.base,
+                        ui.button.secondary,
+                        ui.button.sm,
+                        "bg-background shadow-sm",
+                      )
+                    : cx(ui.button.base, ui.button.ghost, ui.button.sm)
+                }
+                aria-pressed={active}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface p-4">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <button
+            type="button"
+            onClick={onToggleAllVisible}
+            className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+          >
+            {items.length > 0 && items.every((it) => selectedById[it.videoId])
+              ? "Clear selection"
+              : "Select visible"}
+          </button>
+          <span className="text-muted-foreground">
+            {selectedIds.length} selected · {items.length} shown
+            {list.hasMore ? " · more available" : ""}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setSelectedById({})}
+            disabled={selectedIds.length === 0 || bulkBusy}
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            onClick={() => void onBulkDelete()}
+            disabled={selectedIds.length === 0 || bulkBusy}
+            className={cx(ui.button.base, ui.button.destructive, ui.button.sm)}
+          >
+            {bulkBusy ? "Deleting…" : "Delete selected"}
+          </button>
+        </div>
+      </div>
+
+      {error ? <ErrorState title="Studio error" message={error} /> : null}
+
+      {list.loading ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+          {Array.from({ length: 8 }).map((_, i) => (
+            // eslint-disable-next-line react/no-array-index-key
+            <div key={i} className={cx("h-56", ui.skeleton)} />
+          ))}
+        </div>
+      ) : list.error ? (
+        <ErrorState title="Couldn’t load Studio" message={list.error} />
+      ) : items.length === 0 ? (
+        <EmptyState
+          title="No videos yet"
+          description="Upload an MP4 to start your library."
+          actions={
+            <Link
+              href="/upload"
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+            >
+              Upload
+            </Link>
+          }
+        />
+      ) : (
+        <div className="space-y-6">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            {items.map((v) => {
+              const busy = Boolean(busyById[v.videoId]) || bulkBusy;
+              const selected = Boolean(selectedById[v.videoId]);
+              const when = formatWhen(v.publishedAt) ?? formatWhen(v.createdAt) ?? "—";
+              const statusLabel = toStatusLabel(v.status);
+
+              return (
+                <div
+                  key={v.videoId}
+                  className="overflow-hidden rounded-2xl border border-border bg-surface"
+                >
+                  <div className="relative">
+                    <VideoCover thumbnailUrl={v.thumbnailUrl} status={v.status} showStatus />
+                    <label className="absolute left-2 top-2">
+                      <span className="sr-only">Select</span>
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          setSelectedById((prev) => ({ ...prev, [v.videoId]: on }));
+                        }}
+                        className={cx(
+                          "size-4 rounded border border-border bg-surface/80",
+                          "accent-[color:var(--accent)]",
+                        )}
+                        disabled={busy}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-2 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold">{v.title}</div>
+                        <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                          {v.description || "—"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>{when}</span>
+                      <span
+                        className={cx(
+                          "rounded-full border px-2 py-1 font-medium",
+                          statusBadgeClass(v.status),
+                        )}
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Link
+                        href={`/watch/${encodeURIComponent(v.videoId)}`}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                      >
+                        Open
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => void onCopyLink(v.videoId)}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                        disabled={busy}
+                      >
+                        Copy link
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteOne(v.videoId)}
+                        className={cx(ui.button.base, ui.button.destructive, ui.button.xs)}
+                        disabled={busy}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {list.hasMore ? (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={list.loadMore}
+                disabled={list.loadingMore}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
+              >
+                {list.loadingMore ? "Loading…" : "Load more"}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+

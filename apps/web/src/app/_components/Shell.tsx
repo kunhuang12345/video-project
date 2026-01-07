@@ -6,6 +6,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 
 import HeaderSearch from "./HeaderSearch";
 import SidebarNav from "./SidebarNav";
+import AccountMenu from "./AccountMenu";
 import ThemeToggle from "./ThemeToggle";
 import { getStoredAuthToken } from "@/lib/uploadAuth";
 
@@ -66,25 +67,6 @@ function UploadIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
-function AccountIcon(props: React.SVGProps<SVGSVGElement>) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
-      <path
-        d="M20 21a8 8 0 1 0-16 0"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M12 13a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
 function VedioMark(props: React.SVGProps<SVGSVGElement>) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
@@ -132,9 +114,6 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   const uploadHref = token ? "/upload" : `/login?next=${encodeURIComponent("/upload")}`;
-  const accountHref = token
-    ? "/profile"
-    : `/login?next=${encodeURIComponent(nextPath)}`;
 
   const onCloseMobileNav = useCallback(() => setMobileNavOpen(false), []);
 
@@ -177,9 +156,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             <IconButton href={uploadHref} title="Upload">
               <UploadIcon className="size-5" />
             </IconButton>
-            <IconButton href={accountHref} title="Account">
-              <AccountIcon className="size-5" />
-            </IconButton>
+            <AccountMenu nextPath={nextPath} />
             <ThemeToggle />
           </div>
         </div>
