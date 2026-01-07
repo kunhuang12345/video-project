@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Vedio",
+  title: "Video",
   description: "A tiny video site MVP (P0–P7)",
 };
 

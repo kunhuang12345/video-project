@@ -1,4 +1,4 @@
-# Vedio — Verification (P0–P7)
+# Video — Verification (P0–P7)
 
 Local-only “YouTube-like” stack with a single acceptance entrypoint; merges to `master` are gated by acceptance PASS.
 
@@ -19,7 +19,8 @@ Then open:
 
 Login (UI):
 1. Open http://localhost:3000
-2. Click **Log in** (top-right; if you don't see it, rebuild the web container after pulling latest `master`: `docker compose up -d --build web`)
+2. Click the **Account** icon (top-right). If you're logged out, you’ll be redirected to `/login`.
+   - If the UI looks stale, rebuild the web container after updating `master`: `docker compose up -d --build web`
 3. Use the demo account from `.env` / `.env.example`:
    - Email: `AUTH_BOOTSTRAP_EMAIL` (default: `demo@vedio.local`)
    - Password: `AUTH_BOOTSTRAP_PASSWORD` (default: `demo_password`)
@@ -32,11 +33,8 @@ Direct URLs (UI):
 - Account/Profile: http://localhost:3000/profile
 
 Navigation (header):
-- Browse (Home/Search)
-- My groups
-- Library
-- Admin (visible only when logged in as admin)
-- Log in / Account (top-right)
+- Desktop: use the left sidebar (or the mobile menu) for Browse, My groups, Library, Admin.
+- Top-right icons: Upload + Account.
 
 Invite-only register (optional):
 - Log in as the demo admin, open http://localhost:3000/admin to create an invite code, then open http://localhost:3000/register.
