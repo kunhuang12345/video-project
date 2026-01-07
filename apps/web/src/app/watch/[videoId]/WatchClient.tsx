@@ -56,18 +56,15 @@ function MoreVideoRow({ video }: { video: VideoListItem }) {
   return (
     <Link
       href={`/watch/${encodeURIComponent(video.videoId)}`}
-      className="group flex gap-3 rounded-2xl border border-border bg-surface p-3 transition hover:border-muted-foreground/40 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="group flex gap-2 rounded-xl border border-border bg-surface p-2 transition hover:border-muted-foreground/40 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <div className="w-32 shrink-0 overflow-hidden rounded-xl border border-border bg-surface-2 sm:w-40">
+      <div className="w-28 shrink-0 overflow-hidden rounded-lg border border-border bg-surface-2 sm:w-32">
         <VideoCover thumbnailUrl={video.thumbnailUrl} />
       </div>
       <div className="min-w-0">
         <div className="truncate text-sm font-semibold">{video.title}</div>
         <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
           {video.description || "—"}
-        </div>
-        <div className="mt-3 text-xs text-muted-foreground group-hover:text-foreground">
-          Watch →
         </div>
       </div>
     </Link>
@@ -869,12 +866,12 @@ export default function WatchClient({ videoId }: { videoId: string }) {
               {Array.from({ length: 4 }).map((_, i) => (
                 <div
                   key={i}
-                  className={cx("h-24", ui.skeleton)}
+                  className={cx("h-20", ui.skeleton)}
                 />
               ))}
             </div>
           ) : moreVideoItems.length === 0 ? null : (
-            <div className="space-y-3">
+            <div className="space-y-2">
               {moreVideoItems.map((v) => (
                 <MoreVideoRow key={v.videoId} video={v} />
               ))}

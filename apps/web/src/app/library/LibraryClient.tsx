@@ -236,7 +236,7 @@ export default function LibraryClient() {
               </span>
             </div>
             {continueWatching && continueWatching.length > 0 ? (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                 {continueWatching.map((item) => (
                   <div key={item.videoId} className="space-y-2">
                     <VideoCard video={item} href={`/watch/${item.videoId}`} />
@@ -260,7 +260,7 @@ export default function LibraryClient() {
               </span>
             </div>
             {watchLater && watchLater.length > 0 ? (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                 {watchLater.map((item) => (
                   <div key={item.videoId} className="space-y-2">
                     <VideoCard video={item} href={`/watch/${item.videoId}`} />

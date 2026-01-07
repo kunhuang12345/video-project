@@ -120,7 +120,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-gradient-to-b from-background via-background to-surface-2">
       <header className="sticky top-0 z-20 border-b border-border bg-surface/80 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-[1440px] items-center gap-3 px-4">
+        <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-3 px-4">
           <button
             type="button"
             onClick={() => setMobileNavOpen(true)}
@@ -164,7 +164,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-[1440px]">
+      <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-[1600px]">
         <aside className="hidden w-60 shrink-0 border-r border-border bg-surface/40 md:block">
           <Suspense
             fallback={
@@ -222,7 +222,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       ) : null}
 
       <footer className="border-t border-border py-10">
-        <div className="mx-auto max-w-[1440px] px-4 text-xs text-muted-foreground">
+        <div className="mx-auto max-w-[1600px] px-4 text-xs text-muted-foreground">
           Local-only MVP stack: Next.js + Fastify + Postgres + MinIO.
         </div>
       </footer>
