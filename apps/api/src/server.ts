@@ -627,6 +627,17 @@ export function buildServer(deps: AppDeps) {
     return reply.code(200).send({ ok: true });
   });
 
+  app.delete("/v1/me/watch-later", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { rowCount } = await deps.pool.query(
+      `DELETE FROM watch_later WHERE user_id = $1`,
+      [user.userId]
+    );
+    return reply.code(200).send({ ok: true, deleted: rowCount ?? 0 });
+  });
+
   app.get("/v1/me/watch-later", async (req, reply) => {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
     if (!user) return;
@@ -634,18 +645,47 @@ export function buildServer(deps: AppDeps) {
     const query = p6ListQuerySchema.parse(req.query ?? {});
     const limit = query.limit ?? 50;
 
-    const { rows } = await deps.pool.query<{ video_id: string }>(
+    const { rows } = await deps.pool.query<VideoWithThumbRow & { published_at: Date | null }>(
       `
-        SELECT video_id
-        FROM watch_later
-        WHERE user_id = $1
-        ORDER BY created_at DESC
+        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type
+        FROM watch_later wl
+        JOIN videos v ON v.id = wl.video_id
+        LEFT JOIN video_thumbnails t ON t.video_id = v.id
+        WHERE wl.user_id = $1
+        ORDER BY wl.created_at DESC
         LIMIT $2
       `,
       [user.userId, limit]
     );
 
-    const items = rows.map((r) => ({ videoId: r.video_id }));
+    const items = await Promise.all(
+      rows.map(async (r) => {
+        let thumbnailUrl: string | null = null;
+        if (r.thumb_bucket && r.thumb_object_key) {
+          const exists = await objectExists(deps.s3.internal, r.thumb_bucket, r.thumb_object_key);
+          if (exists) {
+            const signed = await presignGet(deps.s3.public, {
+              bucket: r.thumb_bucket,
+              key: r.thumb_object_key,
+              responseContentType: r.thumb_content_type || "image/jpeg",
+              expiresInSeconds: 60 * 60
+            });
+            thumbnailUrl = signed.url;
+          }
+        }
+
+        return {
+          videoId: r.id,
+          title: r.title,
+          description: r.description,
+          status: r.status,
+          createdAt: r.created_at,
+          publishedAt: r.published_at,
+          thumbnailUrl
+        };
+      })
+    );
     return reply.code(200).send({ items });
   });
 
@@ -716,22 +756,51 @@ export function buildServer(deps: AppDeps) {
     const query = p6ListQuerySchema.parse(req.query ?? {});
     const limit = query.limit ?? 50;
 
-    const { rows } = await deps.pool.query<{ video_id: string; position_seconds: number; duration_seconds: number }>(
+    const { rows } = await deps.pool.query<VideoWithThumbRow & { published_at: Date | null; position_seconds: number; duration_seconds: number; updated_at: Date }>(
       `
-        SELECT video_id, position_seconds, duration_seconds
-        FROM watch_progress
-        WHERE user_id = $1
-        ORDER BY updated_at DESC
+        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at,
+               wp.position_seconds, wp.duration_seconds, wp.updated_at,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type
+        FROM watch_progress wp
+        JOIN videos v ON v.id = wp.video_id
+        LEFT JOIN video_thumbnails t ON t.video_id = v.id
+        WHERE wp.user_id = $1
+        ORDER BY wp.updated_at DESC
         LIMIT $2
       `,
       [user.userId, limit]
     );
 
-    const items = rows.map((r) => ({
-      videoId: r.video_id,
-      positionSeconds: r.position_seconds,
-      durationSeconds: r.duration_seconds
-    }));
+    const items = await Promise.all(
+      rows.map(async (r) => {
+        let thumbnailUrl: string | null = null;
+        if (r.thumb_bucket && r.thumb_object_key) {
+          const exists = await objectExists(deps.s3.internal, r.thumb_bucket, r.thumb_object_key);
+          if (exists) {
+            const signed = await presignGet(deps.s3.public, {
+              bucket: r.thumb_bucket,
+              key: r.thumb_object_key,
+              responseContentType: r.thumb_content_type || "image/jpeg",
+              expiresInSeconds: 60 * 60
+            });
+            thumbnailUrl = signed.url;
+          }
+        }
+
+        return {
+          videoId: r.id,
+          title: r.title,
+          description: r.description,
+          status: r.status,
+          createdAt: r.created_at,
+          publishedAt: r.published_at,
+          thumbnailUrl,
+          positionSeconds: r.position_seconds,
+          durationSeconds: r.duration_seconds,
+          updatedAt: r.updated_at
+        };
+      })
+    );
     return reply.code(200).send({ items });
   });
 
@@ -759,13 +828,23 @@ export function buildServer(deps: AppDeps) {
     })
     .passthrough();
 
+  const meVideosQuerySchema = z
+    .object({
+      limit: z.coerce.number().int().positive().optional(),
+      cursor: z.string().min(1).optional(),
+      status: z.enum(["all", "uploading", "ready", "published"]).optional(),
+      q: z.string().trim().min(1).max(200).optional()
+    })
+    .passthrough();
+
   app.get("/v1/me/videos", async (req, reply) => {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
     if (!user) return;
 
-    const query = listVideosQuerySchema.parse(req.query ?? {});
+    const query = meVideosQuerySchema.parse(req.query ?? {});
     const q = query.q?.trim();
     const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+    const status = query.status ?? "all";
 
     let cursorCreatedAt: string | null = null;
     let cursorId: string | null = null;
@@ -777,7 +856,11 @@ export function buildServer(deps: AppDeps) {
           return null;
         }
       })();
-      if (!decoded || decoded.t !== "videos_me" || decoded.q !== (q ?? undefined)) {
+      const cursorStatus =
+        decoded && typeof decoded === "object" && "status" in decoded
+          ? (decoded as { status?: unknown }).status
+          : undefined;
+      if (!decoded || decoded.t !== "videos_me" || (cursorStatus ?? "all") !== status || decoded.q !== (q ?? undefined)) {
         badCursor(reply);
         return;
       }
@@ -787,6 +870,10 @@ export function buildServer(deps: AppDeps) {
 
     const params: Array<string | number> = [user.userId];
     let where = `WHERE v.created_by_user_id = $1`;
+    if (status !== "all") {
+      params.push(status);
+      where += ` AND v.status = $${params.length}`;
+    }
     if (q) {
       params.push(`%${q}%`);
       where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
@@ -813,7 +900,7 @@ export function buildServer(deps: AppDeps) {
     const page = rows.slice(0, limit);
     const last = rows.length > limit ? page[page.length - 1] : null;
     const nextCursor = last
-      ? encodeCursor({ v: 1, t: "videos_me", createdAt: last.created_at.toISOString(), id: last.id, q: q ?? undefined })
+      ? encodeCursor({ v: 1, t: "videos_me", createdAt: last.created_at.toISOString(), id: last.id, status, q: q ?? undefined })
       : null;
 
     const items = await Promise.all(
