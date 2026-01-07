@@ -109,7 +109,7 @@
 |11 | Watch 右侧 Queue 面板（桌面）+ 移动端 drawer | 手动 UX | 同上 | queue 非空时 `/watch/:id` 右侧显示队列；排序/移除；当前项高亮；移动端可折叠 | 面板出现且可操作；当前项高亮；布局为两列 |
 |12 | Up next 优先用 queue；空则回退默认 More videos | 手动 UX | 同上 | queue 有/无两种分支：验证下一条选择来源；暂停时不强制续播 | 选择逻辑符合 AC；不强制续播 |
 |13 | `/queue` 管理页（深链） | 手动 UX | 同上 | 打开 `/queue`：排序/移除/清空；Play from start 进入 watch；未登录可用 | 页面可用且可深链；操作生效 |
-|14 | Search “Play all results”（构建 queue） | 手动 UX | 同上 | 搜索 → Play all：以结果集前 N 条构建 queue；从第一条播放；URL 可复现 | queue 构建正确；可复现；顺序播放 |
+|14 | Search “Play all results”（构建 queue） | 手动 UX | 同上 | 搜索 → Play all：以结果集前 N 条构建 queue；从第一条播放；URL 可复现（保留 `q=` + `play=1`） | queue 构建正确；可复现；顺序播放 |
 |15 | Queue 分享链接（URL 恢复 queue） | 手动 UX | 同上 | Copy queue link → 新标签页打开 → queue 恢复；超长提示 | 恢复成功；超限提示明确且不崩溃 |
 
 ### P4（建议）可选自动化：仅做“稳定、不 flake”的 UI smoke
