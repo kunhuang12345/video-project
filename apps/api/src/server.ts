@@ -140,6 +140,11 @@ export function buildServer(deps: AppDeps) {
     return true;
   }
 
+  async function deleteVideoById(videoId: string): Promise<boolean> {
+    const { rowCount } = await deps.pool.query(`DELETE FROM videos WHERE id = $1`, [videoId]);
+    return Boolean(rowCount);
+  }
+
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ZodError) {
       reply.code(400).send({
@@ -1197,12 +1202,32 @@ export function buildServer(deps: AppDeps) {
     return { videoId, status: "ready" };
   });
 
+  app.delete("/v1/me/videos/:videoId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { videoId } = videoIdParamsSchema.parse(req.params);
+    const { rows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+      [videoId]
+    );
+    const row = rows[0];
+    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    const canDelete = user.isAdmin || row.created_by_user_id === user.userId;
+    if (!canDelete) return reply.code(403).send({ error: "FORBIDDEN" });
+
+    const deleted = await deleteVideoById(videoId);
+    if (!deleted) return reply.code(404).send({ error: "NOT_FOUND" });
+    return reply.code(204).send();
+  });
+
   app.delete("/v1/admin/videos/:videoId", async (req, reply) => {
     if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
     const { videoId } = videoIdParamsSchema.parse(req.params);
-    const { rowCount } = await deps.pool.query(`DELETE FROM videos WHERE id = $1`, [videoId]);
-    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+    const deleted = await deleteVideoById(videoId);
+    if (!deleted) return reply.code(404).send({ error: "NOT_FOUND" });
     return reply.code(204).send();
   });
 
