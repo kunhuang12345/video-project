@@ -80,6 +80,7 @@ export default function UploadPage() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [dragActive, setDragActive] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -266,6 +267,29 @@ export default function UploadPage() {
     if (f.size <= 0) return "File is empty.";
     return null;
   }, []);
+
+  const onPickFile = useCallback(
+    (next: File | null) => {
+      setDragActive(false);
+      setError(null);
+      const err = validateFile(next);
+      if (err) {
+        setFile(null);
+        toast({ variant: "error", title: err });
+        return;
+      }
+      if (next) {
+        setFile(next);
+        if (!title.trim()) {
+          const base = next.name.replace(/\.[^.]+$/, "").trim();
+          if (base) setTitle(base);
+        }
+      } else {
+        setFile(null);
+      }
+    },
+    [title, toast, validateFile],
+  );
 
   const onSubmit = useCallback(async () => {
     if (!authHeader) {
@@ -507,28 +531,60 @@ export default function UploadPage() {
                 ref={fileInputRef}
                 type="file"
                 accept="video/mp4"
-                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                onChange={(e) => onPickFile(e.target.files?.[0] ?? null)}
                 disabled={busy}
                 className="sr-only"
               />
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={busy}
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                >
-                  {file ? "Change file" : "Choose MP4"}
-                </button>
-                <div className="text-xs text-muted-foreground">
-                  {file ? (
-                    <>
-                      Selected: <span className="text-foreground">{file.name}</span> (
-                      {Math.round(file.size / 1024)} KB)
-                    </>
-                  ) : (
-                    <>No file selected.</>
-                  )}
+              <div
+                className={cx(
+                  "rounded-2xl border border-dashed p-4 transition",
+                  dragActive
+                    ? "border-accent bg-accent/10"
+                    : "border-border bg-surface-2",
+                )}
+                onDragEnter={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!busy) setDragActive(true);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!busy) setDragActive(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!busy) setDragActive(false);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (busy) return;
+                  const dropped = e.dataTransfer?.files?.[0] ?? null;
+                  onPickFile(dropped);
+                }}
+              >
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={busy}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  >
+                    {file ? "Change file" : "Choose MP4"}
+                  </button>
+                  <div className="text-xs text-muted-foreground">
+                    {file ? (
+                      <>
+                        Selected:{" "}
+                        <span className="text-foreground">{file.name}</span> (
+                        {Math.round(file.size / 1024)} KB)
+                      </>
+                    ) : (
+                      <>Drag & drop an MP4 here, or choose a file.</>
+                    )}
+                  </div>
                 </div>
               </div>
               {file ? (
