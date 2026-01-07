@@ -19,11 +19,15 @@
 
 `ops/qa/acceptance.sh` 主要覆盖 API 合同 + smoke；对 web-only / UX 改动，建议额外做一次 5 分钟手动回归，并在 QA report-up 中注明结果：
 
+- **桌面宽屏布局（强约束；P2/P3+ 必须满足）**：浏览器宽度 ≥ 1280（建议 1440/1920），页面不应是“居中窄单列 + 两侧大量留白”。
+  - App shell：左侧应有常驻侧边导航（Browse videos / Browse groups / My groups / Library；Admin 以同一 shell 承载）。
+  - Browse（/）：视频/分组列表应使用宽屏空间（多列网格/更宽列表）；不应被限制在 ~800px 的窄列里。
+  - Watch（/watch/:id）：应为两列布局（主播放器/信息在左，更多内容/侧栏在右；大屏下不应退化为单列）。
+  - Admin（/admin）：应为 app-shell（侧栏 + 内容区），不要单页“居中窄列”。
 - **请求风暴 / 反复刷新**：打开页面后静置 10s，DevTools Network 不应出现同一路径反复 GET 循环（除非明确设计为轮询）。
   - `/groups/<groupId>`（owner 视角）：不应出现详情/列表反复 GET 循环或页面闪烁。
   - `/watch/<videoId>`：不应出现进度/详情/列表请求无止境循环。
   - `/admin?mode=videos|groups`：切换不应 404，不应反复重载/刷请求。
-- **桌面端布局利用侧边空间（P2+ 强约束）**：桌面宽度下不应“过度居中单列”；优先采用 sidebar 导航 + 更宽的列表栅格；Watch 两列（播放器 + 右侧 rail）；Admin 使用独立 app-shell 布局。如本次改动触及布局/导航，这条必须检查并在 QA report-up 中记录结果。
 - **导航不 404**：主要入口（Browse / Groups / Library / Upload / Admin）点击不应 404；`/login` 返回 200。
 - **文案语言一致**：UI 文案保持英文一致（避免中英文混用）。
 - **Console**：0 error（warning 可接受但需记录）。
@@ -128,3 +132,9 @@ docker compose --env-file "$tmp_env" --project-name vedio-verify down -v --remov
 - `--p7-pagination`：验证 cursor/limit 规则（含 `BAD_CURSOR` 必须稳定 400、不允许 500；limit 规则等）。
 
 这些门禁应当**只在对应 API/UI 落地后**开启；否则会以“缺少接口/缺少能力”的方式失败（这属于预期）。
+
+## 每 Phase（>=15 新功能）验证矩阵（流程）
+
+用户要求：每个 Phase（P2/P3/…）必须交付 **>=15 个新增“用户可感知”功能**（bugfix / 纯样式不计入）。
+
+建议流程：用“功能 → 验证方式”的矩阵管理，并在每次合入候选时更新与回归：`docs/verification-matrix.md`。
