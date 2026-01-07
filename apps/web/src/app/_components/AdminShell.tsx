@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
 import ThemeToggle from "./ThemeToggle";
@@ -78,23 +78,17 @@ export default function AdminShell({
   lastNonAdminPathKey: string;
 }) {
   const pathname = usePathname() || "/admin";
+  const searchParams = useSearchParams();
   const [token, setToken] = useState<string | null>(null);
-  const [mode, setMode] = useState<"videos" | "groups">("videos");
 
   useEffect(() => {
     queueMicrotask(() => setToken(getStoredAuthToken()));
   }, [pathname]);
 
-  useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const raw = (params.get("mode") ?? "").toLowerCase();
-      const next = raw === "groups" ? "groups" : "videos";
-      setMode((prev) => (prev === next ? prev : next));
-    } catch {
-      setMode((prev) => (prev === "videos" ? prev : "videos"));
-    }
-  }, [children, pathname]);
+  const mode = useMemo(() => {
+    const raw = (searchParams.get("mode") ?? "").toLowerCase();
+    return raw === "groups" ? "groups" : "videos";
+  }, [searchParams]);
 
   const accountHref = token ? "/profile" : "/login?next=%2Fprofile";
 
@@ -146,12 +140,12 @@ export default function AdminShell({
         <aside className="hidden w-72 shrink-0 border-r border-border bg-surface/30 md:block">
           <nav className="p-3 text-sm">
             {[
-              { href: "/admin?mode=videos", label: "Videos" },
+              { href: "/admin", label: "Videos" },
               { href: "/admin?mode=groups", label: "Groups" },
             ].map((item) => {
-              const active =
-                (mode === "videos" && item.href.includes("mode=videos")) ||
-                (mode === "groups" && item.href.includes("mode=groups"));
+              const active = item.href.includes("mode=groups")
+                ? mode === "groups"
+                : mode === "videos";
               return (
                 <Link
                   key={item.href}

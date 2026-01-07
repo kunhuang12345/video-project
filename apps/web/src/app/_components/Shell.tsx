@@ -85,6 +85,23 @@ function AccountIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+function VedioMark(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M6.5 5.5v13l12-6.5-12-6.5Z"
+        fill="currentColor"
+      />
+      <path
+        d="M4.75 4.75h14.5v14.5H4.75V4.75Z"
+        stroke="currentColor"
+        strokeOpacity="0.35"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
 export default function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/";
 
@@ -135,7 +152,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
           <Link href="/" className="flex items-center gap-2">
             <div className="grid size-9 place-items-center rounded-xl bg-accent text-accent-foreground shadow-sm">
-              <span className="text-sm font-black">V</span>
+              <VedioMark className="size-5" />
             </div>
             <div className="hidden leading-tight sm:block">
               <div className="text-sm font-semibold tracking-tight">Vedio</div>

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCover from "@/app/_components/VideoCover";
@@ -87,6 +87,7 @@ function formatNumericSummary(value: unknown): string | null {
 
 export default function AdminPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
 
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -142,21 +143,17 @@ export default function AdminPage() {
   const [adminUsers, setAdminUsers] = useState<AdminUserItem[] | null>(null);
   const [usersLoading, setUsersLoading] = useState(false);
 
+  const modeParam = searchParams.get("mode");
   useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const raw = (params.get("mode") ?? "").toLowerCase();
-      setMode(raw === "groups" ? "groups" : "videos");
-    } catch {
-      setMode("videos");
-    }
-  }, []);
+    const raw = (modeParam ?? "").toLowerCase();
+    setMode(raw === "groups" ? "groups" : "videos");
+  }, [modeParam]);
 
   const setModeAndUrl = useCallback(
     (nextMode: AdminMode) => {
       setMode(nextMode);
       try {
-        const params = new URLSearchParams(window.location.search);
+        const params = new URLSearchParams(searchParams.toString());
         if (nextMode === "groups") {
           params.set("mode", "groups");
         } else {
@@ -168,7 +165,7 @@ export default function AdminPage() {
         router.replace(nextMode === "groups" ? "/admin?mode=groups" : "/admin");
       }
     },
-    [router],
+    [router, searchParams],
   );
 
   useEffect(() => {

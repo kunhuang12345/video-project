@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { apiPath } from "./apiBasePath";
 
@@ -47,6 +47,7 @@ export function useHybridList<T>({
   const [cursor, setCursor] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [cursorSupported, setCursorSupported] = useState<boolean | null>(null);
+  const cursorSupportedRef = useRef<boolean | null>(null);
 
   const limit = Math.min(pageSize * page, maxLimit);
   const baseParams = useMemo(() => new URLSearchParams(baseQuery), [baseQuery]);
@@ -60,12 +61,13 @@ export function useHybridList<T>({
     setCursor(null);
     setNextCursor(null);
     setCursorSupported(null);
+    cursorSupportedRef.current = null;
   }, [key]);
 
   useEffect(() => {
     if (!enabled) return;
 
-    const isCursor = cursorSupported === true;
+    const isCursor = cursorSupportedRef.current === true;
     const ac = new AbortController();
 
     (async () => {
@@ -90,6 +92,7 @@ export function useHybridList<T>({
           setItems([]);
           setNextCursor(null);
           setCursorSupported(false);
+          cursorSupportedRef.current = false;
           setError(null);
           onUnauthorized();
           return;
@@ -99,6 +102,7 @@ export function useHybridList<T>({
           setItems([]);
           setNextCursor(null);
           setCursorSupported(false);
+          cursorSupportedRef.current = false;
           setError(null);
           onForbidden();
           return;
@@ -109,6 +113,7 @@ export function useHybridList<T>({
             setItems([]);
             setNextCursor(null);
             setCursorSupported(false);
+            cursorSupportedRef.current = false;
             setError(notFoundMessage);
             return;
           }
@@ -120,8 +125,10 @@ export function useHybridList<T>({
         const next = extractNextCursor(data);
         const parsed = extractItems(data);
 
-        if (cursorSupported === null) {
-          setCursorSupported(next !== undefined);
+        if (cursorSupportedRef.current === null) {
+          const supported = next !== undefined;
+          cursorSupportedRef.current = supported;
+          setCursorSupported(supported);
         }
 
         if (isCursor && cursor) {
@@ -145,7 +152,6 @@ export function useHybridList<T>({
   }, [
     baseParams,
     cursor,
-    cursorSupported,
     enabled,
     endpoint,
     extractItems,
