@@ -11,6 +11,7 @@ import {
 
 import GroupCard from "@/app/_components/GroupCard";
 import VideoCard from "@/app/_components/VideoCard";
+import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
@@ -128,7 +129,7 @@ export default function HomeSearchClient() {
           {Array.from({ length: 6 }).map((_, i) => (
             <div
               key={i}
-              className="h-44 animate-pulse rounded-2xl border border-border bg-muted"
+              className={cx("h-44", ui.skeleton)}
             />
           ))}
         </div>
@@ -210,7 +211,7 @@ export default function HomeSearchClient() {
                 type="button"
                 onClick={active.loadMore}
                 disabled={active.loadingMore}
-                className="rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
               >
                 {active.loadingMore ? "Loading…" : "Load more"}
               </button>
@@ -254,7 +255,7 @@ export default function HomeSearchClient() {
               type="button"
               onClick={active.loadMore}
               disabled={active.loadingMore}
-              className="rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
             >
               {active.loadingMore ? "Loading…" : "Load more"}
             </button>
@@ -274,19 +275,17 @@ export default function HomeSearchClient() {
               {(["videos", "groups"] as const).map((mode) => {
                 const isActive = view === mode;
                 return (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setUrlState({ q, view: mode })}
-                    className={[
-                      "rounded-lg px-3 py-2 text-sm font-medium transition",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      isActive
-                        ? "bg-background text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground",
-                    ].join(" ")}
-                    aria-pressed={isActive}
-                  >
+	                  <button
+	                    key={mode}
+	                    type="button"
+	                    onClick={() => setUrlState({ q, view: mode })}
+	                    className={
+	                      isActive
+	                        ? cx(ui.button.base, ui.button.secondary, ui.button.sm, "bg-background shadow-sm")
+	                        : cx(ui.button.base, ui.button.ghost, ui.button.sm)
+	                    }
+	                    aria-pressed={isActive}
+	                  >
                     {mode === "videos" ? "Videos" : "Groups"}
                   </button>
                 );

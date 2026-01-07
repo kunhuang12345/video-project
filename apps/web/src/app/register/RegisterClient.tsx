@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useMemo, useState } from "react";
 
+import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
 import { storeAuthToken } from "@/lib/uploadAuth";
 
@@ -101,9 +102,7 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
       </div>
 
       {error ? (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-foreground">
-          {error}
-        </div>
+        <div className={cx(ui.banner.base, ui.banner.error)}>{error}</div>
       ) : null}
 
       <form
@@ -117,7 +116,7 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value)}
               placeholder="INVITE-XXXX"
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
               autoComplete="off"
               disabled={busy}
             />
@@ -130,7 +129,7 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
               autoComplete="username"
               disabled={busy}
             />
@@ -143,7 +142,7 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Choose a strong password"
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
               autoComplete="new-password"
               disabled={busy}
             />
@@ -154,7 +153,7 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
               type="checkbox"
               checked={remember}
               onChange={(e) => setRemember(e.target.checked)}
-              className="mt-1 size-4 rounded border border-border bg-surface-2"
+              className={cx("mt-1", ui.control.checkbox)}
               disabled={busy}
             />
             <span>
@@ -168,7 +167,7 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
           <button
             type="submit"
             disabled={busy}
-            className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cx(ui.button.base, ui.button.primary, ui.button.md)}
           >
             {busy ? "Creating…" : "Create account"}
           </button>

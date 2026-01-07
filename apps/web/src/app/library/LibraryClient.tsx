@@ -12,6 +12,7 @@ import {
   getStoredAuthToken,
 } from "@/lib/uploadAuth";
 import VideoCard from "../_components/VideoCard";
+import { cx, ui } from "../_components/ui/uiClasses";
 
 type ContinueWatchingItem = VideoListItem & {
   positionSeconds: number;
@@ -201,14 +202,14 @@ export default function LibraryClient() {
         <div className="flex flex-wrap gap-2">
           <Link
             href="/profile"
-            className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
             Back to Profile
           </Link>
           <button
             type="button"
             onClick={() => refresh().catch(() => setError("Failed to refresh"))}
-            className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
           >
             Refresh
           </button>
@@ -216,15 +217,13 @@ export default function LibraryClient() {
       </div>
 
       {error ? (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-foreground">
-          {error}
-        </div>
+        <div className={cx(ui.banner.base, ui.banner.error)}>{error}</div>
       ) : null}
 
       {loading ? (
         <div className="grid gap-4 md:grid-cols-2">
-          <div className="h-40 animate-pulse rounded-2xl border border-border bg-muted" />
-          <div className="h-40 animate-pulse rounded-2xl border border-border bg-muted" />
+          <div className={cx("h-40", ui.skeleton)} />
+          <div className={cx("h-40", ui.skeleton)} />
         </div>
       ) : (
         <div className="grid gap-6">
@@ -273,7 +272,7 @@ export default function LibraryClient() {
                         onClick={() =>
                           removeFromWatchLater(item.videoId).catch(() => setError("Remove failed"))
                         }
-                        className="cursor-pointer rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition enabled:hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
                       >
                         {removingWatchLater === item.videoId ? "Removing…" : "Remove"}
                       </button>

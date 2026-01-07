@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 
+import { cx, ui } from "@/app/_components/ui/uiClasses";
+
 const STORAGE_KEY = "vedio-theme";
 
 type ThemePreference = "system" | "light" | "dark";
@@ -55,7 +57,7 @@ export default function ThemeToggle() {
     <button
       type="button"
       onClick={cycleTheme}
-      className="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
       aria-label={`Theme: ${THEME_LABELS[theme]}`}
       title={`Theme: ${THEME_LABELS[theme]}`}
     >

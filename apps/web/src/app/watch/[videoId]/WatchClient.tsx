@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import VideoCover from "@/app/_components/VideoCover";
+import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
 import { useHybridList } from "@/lib/hybridList";
 import {
@@ -515,8 +516,8 @@ export default function WatchClient({ videoId }: { videoId: string }) {
   if (loading) {
     return (
       <div className="space-y-6">
-        <div className="h-8 w-72 animate-pulse rounded-lg bg-muted" />
-        <div className="aspect-video w-full animate-pulse rounded-2xl border border-border bg-muted" />
+        <div className={cx("h-8 w-72", ui.skeleton)} />
+        <div className={cx("aspect-video w-full", ui.skeleton)} />
       </div>
     );
   }
@@ -524,20 +525,20 @@ export default function WatchClient({ videoId }: { videoId: string }) {
   if (error) {
     return (
       <div className="space-y-5">
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-foreground">
+        <div className={cx(ui.banner.base, ui.banner.error, "p-5")}>
           <div className="text-sm font-medium">Couldn’t load this video</div>
           <div className="mt-1 text-sm text-muted-foreground">{error}</div>
           <div className="mt-4 flex gap-2">
             <Link
               href="/"
-              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
             >
               Back
             </Link>
             <button
               type="button"
               onClick={() => location.reload()}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               Reload
             </button>
@@ -583,14 +584,14 @@ export default function WatchClient({ videoId }: { videoId: string }) {
                 type="button"
                 onClick={() => void toggleWatchLater()}
                 disabled={watchLaterBusy}
-                className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
               >
                 {watchLater === true ? "★ Saved" : "☆ Watch later"}
               </button>
             ) : (
               <Link
                 href={`/login?next=${encodeURIComponent(`/watch/${encodeURIComponent(videoId)}`)}`}
-                className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
               >
                 Log in to save
               </Link>
@@ -600,7 +601,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
             </label>
             <select
               id="watch-playback-rate"
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
               value={String(playbackRate)}
               onChange={(e) => setPlaybackRate(Number(e.target.value))}
             >
@@ -614,7 +615,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
               <button
                 type="button"
                 onClick={startOver}
-                className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
               >
                 Start over
               </button>
@@ -622,7 +623,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
             <button
               type="button"
               onClick={() => refreshPlaybackUrl().catch((e) => setError(String(e)))}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               Refresh link
             </button>
@@ -630,13 +631,11 @@ export default function WatchClient({ videoId }: { videoId: string }) {
         </div>
 
         {notice ? (
-          <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
-            {notice}
-          </div>
+          <div className={cx(ui.banner.base, ui.banner.info)}>{notice}</div>
         ) : null}
 
         {video.status !== "published" ? (
-          <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
+          <div className={cx(ui.banner.base, ui.banner.info)}>
             <div className="font-medium">Unlisted</div>
             <div className="mt-1 text-muted-foreground">
               Anyone with the link can watch. It won’t appear on Browse/Search until an
@@ -681,7 +680,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
                   userPausedRef.current = false;
                   void attemptAutoplay();
                 }}
-                className="rounded-xl bg-accent px-5 py-3 text-sm font-semibold text-accent-foreground shadow-sm transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cx(ui.button.base, ui.button.primary, "px-5 py-3 text-sm font-semibold shadow-sm")}
               >
                 Click to play
               </button>
@@ -703,13 +702,13 @@ export default function WatchClient({ videoId }: { videoId: string }) {
           <div className="flex flex-wrap gap-2">
             <Link
               href="/upload"
-              className="rounded-lg bg-accent px-3 py-2 text-xs font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
             >
               Upload another
             </Link>
             <Link
               href="/"
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
             >
               Back to Browse
             </Link>
@@ -728,7 +727,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
               {Array.from({ length: 4 }).map((_, i) => (
                 <div
                   key={i}
-                  className="h-24 animate-pulse rounded-2xl border border-border bg-muted"
+                  className={cx("h-24", ui.skeleton)}
                 />
               ))}
             </div>
@@ -742,7 +741,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
                   type="button"
                   onClick={moreVideos.loadMore}
                   disabled={moreVideos.loadingMore}
-                  className="w-full rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                  className={cx("w-full", ui.button.base, ui.button.secondary, ui.button.md)}
                 >
                   {moreVideos.loadingMore ? "Loading…" : "Load more"}
                 </button>

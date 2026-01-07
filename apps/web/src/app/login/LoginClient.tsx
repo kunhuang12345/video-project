@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
+import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
 import {
   AUTH_TOKEN_STORAGE_KEY,
@@ -176,14 +177,14 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
             <button
               type="button"
               onClick={() => router.replace(safeNext)}
-              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
             >
               Continue
             </button>
             <button
               type="button"
               onClick={onLogout}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               Log out
             </button>
@@ -192,15 +193,11 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
       ) : null}
 
       {error ? (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-foreground">
-          {error}
-        </div>
+        <div className={cx(ui.banner.base, ui.banner.error)}>{error}</div>
       ) : null}
 
       {notice ? (
-        <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-foreground">
-          {notice}
-        </div>
+        <div className={cx(ui.banner.base, ui.banner.info)}>{notice}</div>
       ) : null}
 
       <form
@@ -216,7 +213,7 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
               type="button"
               onClick={onUseDemo}
               disabled={busy}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
             >
               Use demo account
             </button>
@@ -229,7 +226,7 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
               autoComplete="username"
               disabled={busy}
             />
@@ -242,7 +239,7 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Invite-only"
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
               autoComplete="current-password"
               disabled={busy}
             />
@@ -253,7 +250,7 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
               type="checkbox"
               checked={remember}
               onChange={(e) => setRemember(e.target.checked)}
-              className="mt-1 size-4 rounded border border-border bg-surface-2"
+              className={cx("mt-1", ui.control.checkbox)}
               disabled={busy}
             />
             <span>
@@ -267,7 +264,7 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
           <button
             type="submit"
             disabled={busy}
-            className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cx(ui.button.base, ui.button.primary, ui.button.md)}
           >
             {busy ? "Logging in…" : "Log in"}
           </button>

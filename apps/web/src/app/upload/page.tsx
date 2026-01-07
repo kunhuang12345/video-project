@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { cx, ui } from "@/app/_components/ui/uiClasses";
 import {
   bearerToken,
   clearStoredAuthToken,
@@ -203,7 +204,7 @@ export default function UploadPage() {
   if (!authChecked) {
     return (
       <div className="mx-auto max-w-2xl">
-        <div className="h-44 animate-pulse rounded-2xl border border-border bg-muted" />
+        <div className={cx("h-44", ui.skeleton)} />
       </div>
     );
   }
@@ -224,13 +225,13 @@ export default function UploadPage() {
           <div className="mt-5 flex flex-wrap gap-2">
             <Link
               href={loginHref("/upload")}
-              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
             >
               Log in
             </Link>
             <Link
               href="/"
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               Back to Browse
             </Link>
@@ -250,7 +251,7 @@ export default function UploadPage() {
       </div>
 
       {error ? (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-sm text-foreground">
+        <div className={cx(ui.banner.base, ui.banner.error, "p-5")}>
           <div className="font-medium">Upload error</div>
           <div className="mt-1 text-muted-foreground">{error}</div>
         </div>
@@ -264,7 +265,7 @@ export default function UploadPage() {
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="My first upload"
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
               disabled={busy}
             />
           </label>
@@ -275,7 +276,7 @@ export default function UploadPage() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Optional"
-              className="min-h-24 w-full resize-y rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.control.base, "min-h-24 resize-y")}
               disabled={busy}
             />
           </label>

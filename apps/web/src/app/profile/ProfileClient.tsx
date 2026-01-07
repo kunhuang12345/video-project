@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
 import {
   bearerToken,
@@ -379,9 +380,9 @@ export default function ProfileClient() {
   if (loading) {
     return (
       <div className="mx-auto max-w-2xl space-y-6">
-        <div className="h-8 w-56 animate-pulse rounded-lg bg-muted" />
-        <div className="h-72 animate-pulse rounded-2xl border border-border bg-muted" />
-        <div className="h-56 animate-pulse rounded-2xl border border-border bg-muted" />
+        <div className={cx("h-8 w-56", ui.skeleton)} />
+        <div className={cx("h-72", ui.skeleton)} />
+        <div className={cx("h-56", ui.skeleton)} />
       </div>
     );
   }
@@ -389,20 +390,20 @@ export default function ProfileClient() {
   if (error) {
     return (
       <div className="mx-auto max-w-2xl space-y-4">
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-foreground">
+        <div className={cx(ui.banner.base, ui.banner.error, "p-5")}>
           <div className="text-sm font-medium">Profile error</div>
           <div className="mt-1 text-sm text-muted-foreground">{error}</div>
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => location.reload()}
-              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
             >
               Reload
             </button>
             <Link
               href="/"
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               Browse
             </Link>
@@ -424,14 +425,14 @@ export default function ProfileClient() {
         <div className="flex flex-wrap gap-2">
           <Link
             href="/library"
-            className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
             Library
           </Link>
           {isAdmin ? (
             <Link
               href="/admin"
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               Open Admin
             </Link>
@@ -439,7 +440,7 @@ export default function ProfileClient() {
           <button
             type="button"
             onClick={logout}
-            className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
             Log out
           </button>
@@ -447,9 +448,7 @@ export default function ProfileClient() {
       </div>
 
       {notice ? (
-        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-foreground">
-          {notice}
-        </div>
+        <div className={cx(ui.banner.base, ui.banner.success)}>{notice}</div>
       ) : null}
 
       <section className="rounded-2xl border border-border bg-surface p-5">
@@ -480,7 +479,7 @@ export default function ProfileClient() {
                 type="button"
                 disabled={!avatarFile || uploadingAvatar}
                 onClick={() => uploadAvatar().catch(() => setError("Avatar upload failed"))}
-                className="rounded-lg bg-accent px-3 py-2 text-xs font-medium text-accent-foreground transition enabled:hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
               >
                 {uploadingAvatar ? "Uploading…" : "Upload avatar"}
               </button>
@@ -500,7 +499,7 @@ export default function ProfileClient() {
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="Optional"
               disabled={savingProfile}
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
             />
           </label>
 
@@ -508,7 +507,7 @@ export default function ProfileClient() {
             type="button"
             onClick={() => saveProfile().catch(() => setError("Save failed"))}
             disabled={savingProfile}
-            className="w-fit rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition enabled:hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+            className={cx("w-fit", ui.button.base, ui.button.primary, ui.button.sm)}
           >
             {savingProfile ? "Saving…" : "Save profile"}
           </button>
@@ -529,7 +528,7 @@ export default function ProfileClient() {
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
               disabled={savingPassword}
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
               autoComplete="current-password"
             />
           </label>
@@ -540,7 +539,7 @@ export default function ProfileClient() {
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               disabled={savingPassword}
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
               autoComplete="new-password"
             />
           </label>
@@ -549,7 +548,7 @@ export default function ProfileClient() {
             type="button"
             onClick={() => changePassword().catch(() => setError("Change password failed"))}
             disabled={savingPassword}
-            className="w-fit rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition enabled:hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+            className={cx("w-fit", ui.button.base, ui.button.primary, ui.button.sm)}
           >
             {savingPassword ? "Updating…" : "Update password"}
           </button>

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCover from "@/app/_components/VideoCover";
+import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
 import { formatWhen } from "@/lib/formatWhen";
 import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
@@ -811,7 +812,7 @@ export default function AdminPage() {
   const list = useMemo(() => {
     if (forbidden) {
       return (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-foreground">
+        <div className={cx(ui.banner.base, ui.banner.error, "p-6")}>
           <div className="text-sm font-medium">Forbidden</div>
           <div className="mt-1 text-sm text-muted-foreground">
             Your account is logged in, but does not have admin privileges.
@@ -819,13 +820,13 @@ export default function AdminPage() {
           <div className="mt-4 flex flex-wrap gap-2">
             <Link
               href="/profile"
-              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
             >
               Open Profile
             </Link>
             <Link
               href="/"
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               Browse
             </Link>
@@ -841,7 +842,7 @@ export default function AdminPage() {
             {Array.from({ length: 6 }).map((_, i) => (
               <div
                 key={i}
-                className="h-20 animate-pulse rounded-2xl border border-border bg-muted"
+                className={cx("h-20", ui.skeleton)}
               />
             ))}
           </div>
@@ -850,20 +851,20 @@ export default function AdminPage() {
 
       if (groupsError) {
         return (
-          <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-foreground">
+          <div className={cx(ui.banner.base, ui.banner.error, "p-5")}>
             <div className="text-sm font-medium">Admin groups error</div>
             <div className="mt-1 text-sm text-muted-foreground">{groupsError}</div>
             <div className="mt-4 flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => setReloadNonce((n) => n + 1)}
-                className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
               >
                 Retry
               </button>
               <Link
                 href="/profile"
-                className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
               >
                 Profile
               </Link>
@@ -882,7 +883,7 @@ export default function AdminPage() {
             <div className="mt-5 flex flex-wrap gap-2">
               <Link
                 href="/groups"
-                className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
               >
                 Open My Groups
               </Link>
@@ -892,7 +893,7 @@ export default function AdminPage() {
                   setQuery("");
                   setOwnerEmail("");
                 }}
-                className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
               >
                 Clear filters
               </button>
@@ -965,7 +966,7 @@ export default function AdminPage() {
                   }
                 }}
                 disabled={groupsLoadingMore}
-                className="rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
               >
                 {groupsLoadingMore ? "Loading…" : "Load more"}
               </button>
@@ -981,7 +982,7 @@ export default function AdminPage() {
           {Array.from({ length: 6 }).map((_, i) => (
             <div
               key={i}
-              className="h-28 animate-pulse rounded-2xl border border-border bg-muted"
+              className={cx("h-28", ui.skeleton)}
             />
           ))}
         </div>
@@ -990,20 +991,20 @@ export default function AdminPage() {
 
     if (error) {
       return (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-foreground">
+        <div className={cx(ui.banner.base, ui.banner.error, "p-5")}>
           <div className="text-sm font-medium">Admin error</div>
           <div className="mt-1 text-sm text-muted-foreground">{error}</div>
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => location.reload()}
-              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
             >
               Reload
             </button>
             <Link
               href="/profile"
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               Profile
             </Link>
@@ -1022,7 +1023,7 @@ export default function AdminPage() {
           <div className="mt-5 flex flex-wrap gap-2">
             <Link
               href="/upload"
-              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
             >
               Upload
             </Link>
@@ -1032,7 +1033,7 @@ export default function AdminPage() {
                 setQuery("");
                 setStatus("");
               }}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               Clear filters
             </button>
@@ -1065,30 +1066,30 @@ export default function AdminPage() {
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={!canBulk}
-              onClick={() => runBulkVideoAction("publish")}
-              className="rounded-lg bg-accent px-3 py-2 text-xs font-medium text-accent-foreground transition enabled:hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {bulkBusy ? "Working…" : "Bulk publish"}
-            </button>
-            <button
-              type="button"
-              disabled={!canBulk}
-              onClick={() => runBulkVideoAction("unpublish")}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition enabled:hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Bulk unpublish
-            </button>
-            <button
-              type="button"
-              disabled={!canBulk}
-              onClick={() => runBulkVideoAction("delete")}
-              className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-medium text-foreground transition enabled:hover:bg-red-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Bulk delete
-            </button>
+	            <button
+	              type="button"
+	              disabled={!canBulk}
+	              onClick={() => runBulkVideoAction("publish")}
+	              className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+	            >
+	              {bulkBusy ? "Working…" : "Bulk publish"}
+	            </button>
+	            <button
+	              type="button"
+	              disabled={!canBulk}
+	              onClick={() => runBulkVideoAction("unpublish")}
+	              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	            >
+	              Bulk unpublish
+	            </button>
+	            <button
+	              type="button"
+	              disabled={!canBulk}
+	              onClick={() => runBulkVideoAction("delete")}
+	              className={cx(ui.button.base, ui.button.destructive, ui.button.xs)}
+	            >
+	              Bulk delete
+	            </button>
           </div>
         </div>
 
@@ -1141,30 +1142,30 @@ export default function AdminPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={!canPublish || busy}
-                      onClick={() => runVideoAction(v.videoId, "publish")}
-                      className="rounded-lg bg-accent px-3 py-2 text-xs font-medium text-accent-foreground transition enabled:hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      Publish
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canUnpublish || busy}
-                      onClick={() => runVideoAction(v.videoId, "unpublish")}
-                      className="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground transition enabled:hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      Unpublish
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canDelete || busy}
-                      onClick={() => runVideoAction(v.videoId, "delete")}
-                      className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-medium text-foreground transition enabled:hover:bg-red-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      Delete
-                    </button>
+	                    <button
+	                      type="button"
+	                      disabled={!canPublish || busy}
+	                      onClick={() => runVideoAction(v.videoId, "publish")}
+	                      className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+	                    >
+	                      Publish
+	                    </button>
+	                    <button
+	                      type="button"
+	                      disabled={!canUnpublish || busy}
+	                      onClick={() => runVideoAction(v.videoId, "unpublish")}
+	                      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                    >
+	                      Unpublish
+	                    </button>
+	                    <button
+	                      type="button"
+	                      disabled={!canDelete || busy}
+	                      onClick={() => runVideoAction(v.videoId, "delete")}
+	                      className={cx(ui.button.base, ui.button.destructive, ui.button.xs)}
+	                    >
+	                      Delete
+	                    </button>
 
                     <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
                       <span className="rounded-full border border-border bg-surface-2 px-2 py-1">
@@ -1191,7 +1192,7 @@ export default function AdminPage() {
                 }
               }}
               disabled={loadingMore}
-              className="rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
             >
               {loadingMore ? "Loading…" : "Load more"}
             </button>
@@ -1243,7 +1244,7 @@ export default function AdminPage() {
             type="button"
             onClick={() => loadInviteCodes().catch(() => setError("Failed to load invite codes"))}
             disabled={inviteLoading}
-            className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition enabled:hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
             {inviteLoading ? "Loading…" : inviteCodes ? "Refresh" : "Load"}
           </button>
@@ -1251,7 +1252,7 @@ export default function AdminPage() {
 
         <div className="mt-4 grid gap-4">
           {lastCreatedInviteCode ? (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-foreground">
+            <div className={cx(ui.banner.base, ui.banner.success, "rounded-xl")}>
               New invite code:{" "}
               <span className="font-mono text-foreground">{lastCreatedInviteCode}</span>
               <div className="mt-1 text-xs text-muted-foreground">
@@ -1268,7 +1269,7 @@ export default function AdminPage() {
                 min={1}
                 value={inviteMaxUses}
                 onChange={(e) => setInviteMaxUses(Number(e.target.value || 1))}
-                className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={ui.control.base}
                 disabled={inviteCreateBusy}
               />
             </label>
@@ -1278,7 +1279,7 @@ export default function AdminPage() {
                 value={inviteExpiresAt}
                 onChange={(e) => setInviteExpiresAt(e.target.value)}
                 placeholder="2026-01-31T00:00:00Z"
-                className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={ui.control.base}
                 disabled={inviteCreateBusy}
               />
             </label>
@@ -1288,7 +1289,7 @@ export default function AdminPage() {
             type="button"
             onClick={() => createInviteCode().catch(() => setError("Invite-code create failed"))}
             disabled={inviteCreateBusy}
-            className="w-fit rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition enabled:hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+            className={cx("w-fit", ui.button.base, ui.button.primary, ui.button.sm)}
           >
             {inviteCreateBusy ? "Creating…" : "Create invite code"}
           </button>
@@ -1413,9 +1414,9 @@ export default function AdminPage() {
   if (!authChecked || !authHeader) {
     return (
       <div className="space-y-6">
-        <div className="h-8 w-40 animate-pulse rounded-lg bg-muted" />
-        <div className="h-28 animate-pulse rounded-2xl border border-border bg-muted" />
-        <div className="h-28 animate-pulse rounded-2xl border border-border bg-muted" />
+        <div className={cx("h-8 w-40", ui.skeleton)} />
+        <div className={cx("h-28", ui.skeleton)} />
+        <div className={cx("h-28", ui.skeleton)} />
       </div>
     );
   }
@@ -1429,16 +1430,16 @@ export default function AdminPage() {
             Admin access uses normal login + role (no <code className="text-foreground">x-admin-key</code>).
           </p>
         </div>
-        <div className="flex gap-2">
+      <div className="flex gap-2">
           <Link
             href="/profile"
-            className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
             Profile
           </Link>
           <Link
             href="/upload"
-            className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
           >
             Upload
           </Link>
@@ -1446,9 +1447,7 @@ export default function AdminPage() {
       </div>
 
       {notice ? (
-        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-foreground">
-          {notice}
-        </div>
+        <div className={cx(ui.banner.base, ui.banner.success)}>{notice}</div>
       ) : null}
 
       <div className="rounded-2xl border border-border bg-surface p-5">
@@ -1483,13 +1482,13 @@ export default function AdminPage() {
 
           <label className="grid gap-2">
             <span className="text-sm font-medium">Per page</span>
-            <select
-              value={pageSize}
-              onChange={(e) =>
-                setPageSize(Number(e.target.value) as (typeof PAGE_SIZE_OPTIONS)[number])
-              }
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
+	            <select
+	              value={pageSize}
+	              onChange={(e) =>
+	                setPageSize(Number(e.target.value) as (typeof PAGE_SIZE_OPTIONS)[number])
+	              }
+	              className={ui.control.base}
+	            >
               {PAGE_SIZE_OPTIONS.map((n) => (
                 <option key={n} value={n}>
                   {n}
@@ -1504,34 +1503,34 @@ export default function AdminPage() {
             <span className="text-sm font-medium">
               {mode === "groups" ? "Search groups" : "Search videos"}
             </span>
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={
-                mode === "groups" ? "Search name…" : "Search title/description…"
-              }
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            />
+	            <input
+	              value={query}
+	              onChange={(e) => setQuery(e.target.value)}
+	              placeholder={
+	                mode === "groups" ? "Search name…" : "Search title/description…"
+	              }
+	              className={ui.control.base}
+	            />
           </label>
 
           {mode === "groups" ? (
             <label className="grid gap-2">
               <span className="text-sm font-medium">Owner email</span>
-              <input
-                value={ownerEmail}
-                onChange={(e) => setOwnerEmail(e.target.value)}
-                placeholder="user@example.com"
-                className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
+	              <input
+	                value={ownerEmail}
+	                onChange={(e) => setOwnerEmail(e.target.value)}
+	                placeholder="user@example.com"
+	                className={ui.control.base}
+	              />
             </label>
           ) : (
             <label className="grid gap-2">
               <span className="text-sm font-medium">Status</span>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as StatusFilter)}
-                className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
+	              <select
+	                value={status}
+	                onChange={(e) => setStatus(e.target.value as StatusFilter)}
+	                className={ui.control.base}
+	              >
                 <option value="">All active</option>
                 <option value="all">All (incl. deleted)</option>
                 <option value="uploading">Uploading</option>
