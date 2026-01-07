@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import VideoCover from "@/app/_components/VideoCover";
@@ -73,6 +74,8 @@ function MoreVideoRow({ video }: { video: VideoListItem }) {
 }
 
 export default function WatchClient({ videoId }: { videoId: string }) {
+  const router = useRouter();
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [video, setVideo] = useState<Video | null>(null);
@@ -101,6 +104,12 @@ export default function WatchClient({ videoId }: { videoId: string }) {
   const [watchLaterBusy, setWatchLaterBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [autoplayNextEnabled, setAutoplayNextEnabled] = useState(true);
+  const [upNextVisible, setUpNextVisible] = useState(false);
+  const [upNextCountdownSeconds, setUpNextCountdownSeconds] = useState<number | null>(
+    null,
+  );
+
   const moreVideos = useHybridList<VideoListItem>({
     enabled: true,
     key: `watch-more:${videoId}`,
@@ -116,10 +125,17 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     return filtered.slice(0, 10);
   }, [moreVideos.items, videoId]);
 
+  const nextVideo = useMemo(() => moreVideoItems[0] ?? null, [moreVideoItems]);
+
   const showMoreRail = useMemo(
     () => !moreVideos.error && (moreVideos.loading || moreVideoItems.length > 0),
     [moreVideoItems.length, moreVideos.error, moreVideos.loading],
   );
+
+  useEffect(() => {
+    setUpNextVisible(false);
+    setUpNextCountdownSeconds(null);
+  }, [videoId]);
 
   useEffect(() => {
     const stored = getStoredAuthToken();
@@ -455,6 +471,8 @@ export default function WatchClient({ videoId }: { videoId: string }) {
 
   const onPlay = useCallback(() => {
     setAutoplay((prev) => (prev === "idle" ? "playing" : prev));
+    setUpNextVisible(false);
+    setUpNextCountdownSeconds(null);
   }, []);
 
   const onPause = useCallback(() => {
@@ -469,7 +487,55 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     const el = videoRef.current;
     if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
     void sendProgress(el.duration, el.duration);
-  }, [sendProgress]);
+    if (!nextVideo) return;
+    setUpNextVisible(true);
+    setUpNextCountdownSeconds(autoplayNextEnabled ? 5 : null);
+  }, [autoplayNextEnabled, nextVideo, sendProgress]);
+
+  useEffect(() => {
+    if (!upNextVisible) return;
+    if (!nextVideo) return;
+    if (!autoplayNextEnabled) return;
+    if (upNextCountdownSeconds === null) return;
+    if (upNextCountdownSeconds <= 0) return;
+
+    const t = window.setTimeout(() => {
+      setUpNextCountdownSeconds((prev) =>
+        prev === null ? prev : Math.max(0, prev - 1),
+      );
+    }, 1000);
+
+    return () => window.clearTimeout(t);
+  }, [autoplayNextEnabled, nextVideo, upNextCountdownSeconds, upNextVisible]);
+
+  useEffect(() => {
+    if (!upNextVisible) return;
+    if (!nextVideo) return;
+    if (!autoplayNextEnabled) return;
+    if (upNextCountdownSeconds !== 0) return;
+
+    setUpNextVisible(false);
+    setUpNextCountdownSeconds(null);
+    router.push(`/watch/${encodeURIComponent(nextVideo.videoId)}`);
+  }, [autoplayNextEnabled, nextVideo, router, upNextCountdownSeconds, upNextVisible]);
+
+  useEffect(() => {
+    if (!upNextVisible) return;
+    if (autoplayNextEnabled) return;
+    if (upNextCountdownSeconds === null) return;
+    setUpNextCountdownSeconds(null);
+  }, [autoplayNextEnabled, upNextCountdownSeconds, upNextVisible]);
+
+  const playNextNow = useCallback(() => {
+    if (!nextVideo) return;
+    setUpNextVisible(false);
+    setUpNextCountdownSeconds(null);
+    router.push(`/watch/${encodeURIComponent(nextVideo.videoId)}`);
+  }, [nextVideo, router]);
+
+  const cancelUpNext = useCallback(() => {
+    setUpNextCountdownSeconds(null);
+  }, []);
 
   const toggleWatchLater = useCallback(async () => {
     if (!authHeader) return;
@@ -671,6 +737,80 @@ export default function WatchClient({ videoId }: { videoId: string }) {
             onPause={onPause}
             onEnded={onEnded}
           />
+
+          {upNextVisible && nextVideo ? (
+            <div className="absolute inset-0 flex items-end justify-end bg-black/50 p-4 sm:p-6">
+              <div className="w-full max-w-sm rounded-2xl border border-border bg-surface/95 p-4 text-foreground shadow-sm backdrop-blur">
+                <div className="text-xs font-semibold text-muted-foreground">
+                  Up next
+                </div>
+
+                <div className="mt-3 flex gap-3">
+                  <div className="w-32 shrink-0 overflow-hidden rounded-xl border border-border bg-surface-2">
+                    <VideoCover thumbnailUrl={nextVideo.thumbnailUrl} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold">
+                      {nextVideo.title}
+                    </div>
+                    <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                      {nextVideo.description || "—"}
+                    </div>
+                    {autoplayNextEnabled && upNextCountdownSeconds !== null ? (
+                      <div className="mt-2 text-xs text-muted-foreground">
+                        Playing next in{" "}
+                        <span className="text-foreground">
+                          {upNextCountdownSeconds}s
+                        </span>
+                        …
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={autoplayNextEnabled}
+                      className={ui.control.checkbox}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        setAutoplayNextEnabled(enabled);
+                        if (
+                          enabled &&
+                          upNextVisible &&
+                          upNextCountdownSeconds === null
+                        ) {
+                          setUpNextCountdownSeconds(5);
+                        }
+                      }}
+                    />
+                    Autoplay next
+                  </label>
+
+                  <div className="flex flex-wrap gap-2">
+                    {autoplayNextEnabled && upNextCountdownSeconds !== null ? (
+                      <button
+                        type="button"
+                        onClick={cancelUpNext}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                      >
+                        Cancel
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={playNextNow}
+                      className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+                    >
+                      Play next
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           {autoplay === "blocked" ? (
             <div className="absolute inset-0 grid place-items-center bg-black/40 p-6">
