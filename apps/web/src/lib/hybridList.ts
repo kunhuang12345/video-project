@@ -178,6 +178,7 @@ export function useHybridList<T>({
     cursor,
     enabled,
     endpoint,
+    key,
     limit,
     notFoundMessage,
     page,
