@@ -17,7 +17,6 @@ export function highlightText(text: string, query: string): React.ReactNode {
     const end = match + q.length;
     out.push(
       <mark
-        // eslint-disable-next-line react/no-array-index-key
         key={`${match}-${end}`}
         className="rounded bg-accent/20 px-0.5 text-foreground"
       >
@@ -32,4 +31,3 @@ export function highlightText(text: string, query: string): React.ReactNode {
   if (i < text.length) out.push(text.slice(i));
   return out;
 }
-

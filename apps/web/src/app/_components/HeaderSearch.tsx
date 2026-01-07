@@ -61,7 +61,7 @@ export default function HeaderSearch() {
     const el = inputRef.current;
     if (!el) return;
     if (el.value !== q) el.value = q;
-    setDraft(q);
+    queueMicrotask(() => setDraft(q));
   }, [q]);
 
   const persistRecent = useCallback((value: string) => {
@@ -90,7 +90,7 @@ export default function HeaderSearch() {
       const items = parsed
         .filter((it): it is string => typeof it === "string" && Boolean(it.trim()))
         .slice(0, RECENT_SEARCHES_MAX);
-      setRecent(items);
+      queueMicrotask(() => setRecent(items));
     } catch {
       // ignore
     }

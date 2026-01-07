@@ -439,7 +439,6 @@ export default function StudioClient() {
       {list.loading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {Array.from({ length: 8 }).map((_, i) => (
-            // eslint-disable-next-line react/no-array-index-key
             <div key={i} className={cx("h-56", ui.skeleton)} />
           ))}
         </div>
@@ -561,4 +560,3 @@ export default function StudioClient() {
     </div>
   );
 }
-
