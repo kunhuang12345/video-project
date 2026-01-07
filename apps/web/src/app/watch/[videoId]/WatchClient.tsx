@@ -8,6 +8,7 @@ import VideoCover from "@/app/_components/VideoCover";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
+import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
 import {
   bearerToken,
@@ -44,6 +45,12 @@ type AutoplayState = "idle" | "playing" | "muted" | "blocked";
 const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const PLAYBACK_RATE_STORAGE_KEY = "vedio.playbackRate";
 
+function loginHref(next: string): string {
+  const params = new URLSearchParams();
+  params.set("next", next);
+  return `/login?${params.toString()}`;
+}
+
 function formatSeconds(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
   const s = Math.floor(seconds);
@@ -52,10 +59,45 @@ function formatSeconds(seconds: number): string {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-function MoreVideoRow({ video }: { video: VideoListItem }) {
+type VideoGroupsResponse = { items?: Array<{ groupId?: string; name?: string }> };
+
+function extractVideoGroupMap(data: unknown): {
+  ids: string[];
+  namesById: Record<string, string>;
+} {
+  if (!data || typeof data !== "object") return { ids: [], namesById: {} };
+  const raw = data as VideoGroupsResponse;
+  const items = Array.isArray(raw.items) ? raw.items : [];
+
+  const ids: string[] = [];
+  const namesById: Record<string, string> = {};
+  for (const it of items) {
+    const groupId = typeof it?.groupId === "string" ? it.groupId : null;
+    const name = typeof it?.name === "string" ? it.name : null;
+    if (!groupId) continue;
+    ids.push(groupId);
+    if (name) namesById[groupId] = name;
+  }
+
+  return { ids, namesById };
+}
+
+function safeVideoItems(data: unknown): VideoListItem[] {
+  return extractVideoItems(data).map((v) => ({
+    videoId: v.videoId,
+    title: typeof v.title === "string" && v.title.trim() ? v.title : v.videoId,
+    description: typeof v.description === "string" ? v.description : "",
+    status: typeof v.status === "string" ? v.status : "",
+    publishedAt: v.publishedAt ?? null,
+    createdAt: v.createdAt ?? null,
+    thumbnailUrl: v.thumbnailUrl ?? null,
+  }));
+}
+
+function MoreVideoRow({ video, href }: { video: VideoListItem; href?: string }) {
   return (
     <Link
-      href={`/watch/${encodeURIComponent(video.videoId)}`}
+      href={href ?? `/watch/${encodeURIComponent(video.videoId)}`}
       className="group flex gap-2 rounded-xl border border-border bg-surface p-2 transition hover:border-muted-foreground/40 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="w-28 shrink-0 overflow-hidden rounded-lg border border-border bg-surface-2 sm:w-32">
@@ -71,9 +113,26 @@ function MoreVideoRow({ video }: { video: VideoListItem }) {
   );
 }
 
-export default function WatchClient({ videoId }: { videoId: string }) {
+export default function WatchClient({
+  videoId,
+  groupId,
+}: {
+  videoId: string;
+  groupId?: string;
+}) {
   const router = useRouter();
   const { toast } = useToast();
+
+  const normalizedGroupId = useMemo(() => {
+    const trimmed = (groupId ?? "").trim();
+    return trimmed ? trimmed : null;
+  }, [groupId]);
+
+  const watchPath = useMemo(() => {
+    const base = `/watch/${encodeURIComponent(videoId)}`;
+    if (!normalizedGroupId) return base;
+    return `${base}?groupId=${encodeURIComponent(normalizedGroupId)}`;
+  }, [normalizedGroupId, videoId]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +161,25 @@ export default function WatchClient({ videoId }: { videoId: string }) {
   const [watchLater, setWatchLater] = useState<boolean | null>(null);
   const [watchLaterBusy, setWatchLaterBusy] = useState(false);
 
+  const [myGroups, setMyGroups] = useState<GroupListItem[]>([]);
+  const [myGroupsLoading, setMyGroupsLoading] = useState(false);
+  const [myGroupsError, setMyGroupsError] = useState<string | null>(null);
+
+  const [videoGroupIds, setVideoGroupIds] = useState<string[]>([]);
+  const [videoGroupNamesById, setVideoGroupNamesById] = useState<Record<string, string>>(
+    {},
+  );
+  const [videoGroupsLoading, setVideoGroupsLoading] = useState(false);
+  const [videoGroupsForbidden, setVideoGroupsForbidden] = useState(false);
+
+  const [groupBusyById, setGroupBusyById] = useState<Record<string, boolean>>({});
+  const [groupEditBlocked, setGroupEditBlocked] = useState(false);
+
+  const [contextGroupName, setContextGroupName] = useState<string | null>(null);
+  const [contextVideos, setContextVideos] = useState<VideoListItem[]>([]);
+  const [contextLoading, setContextLoading] = useState(false);
+  const [contextError, setContextError] = useState<string | null>(null);
+
   const [autoplayNextEnabled, setAutoplayNextEnabled] = useState(true);
   const [upNextVisible, setUpNextVisible] = useState(false);
   const [upNextCountdownSeconds, setUpNextCountdownSeconds] = useState<number | null>(
@@ -123,12 +201,59 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     return filtered.slice(0, 10);
   }, [moreVideos.items, videoId]);
 
-  const nextVideo = useMemo(() => moreVideoItems[0] ?? null, [moreVideoItems]);
+  const moreNextVideo = useMemo(() => moreVideoItems[0] ?? null, [moreVideoItems]);
+
+  const contextItems = useMemo(() => {
+    if (!normalizedGroupId) return [];
+    if (contextVideos.length === 0) return [];
+    const idx = contextVideos.findIndex((v) => v.videoId === videoId);
+    if (idx < 0) return [];
+    return contextVideos.slice(idx + 1).filter((v) => v.videoId !== videoId).slice(0, 10);
+  }, [contextVideos, normalizedGroupId, videoId]);
+
+  const contextNextVideo = useMemo(() => contextItems[0] ?? null, [contextItems]);
+
+  const nextVideo = useMemo(
+    () => contextNextVideo ?? moreNextVideo,
+    [contextNextVideo, moreNextVideo],
+  );
 
   const showMoreRail = useMemo(
     () => !moreVideos.error && (moreVideos.loading || moreVideoItems.length > 0),
     [moreVideoItems.length, moreVideos.error, moreVideos.loading],
   );
+
+  const groupNameById = useMemo(() => {
+    const next: Record<string, string> = { ...videoGroupNamesById };
+    for (const g of myGroups) {
+      next[g.groupId] = g.name;
+    }
+    return next;
+  }, [myGroups, videoGroupNamesById]);
+
+  const selectedGroupIds = useMemo(() => new Set(videoGroupIds), [videoGroupIds]);
+
+  const groupBadges = useMemo(
+    () =>
+      videoGroupIds.map((groupId) => ({
+        groupId,
+        name: groupNameById[groupId] ?? groupId,
+      })),
+    [groupNameById, videoGroupIds],
+  );
+
+  const canEditGroups = useMemo(
+    () => Boolean(authHeader && !videoGroupsForbidden && !groupEditBlocked),
+    [authHeader, groupEditBlocked, videoGroupsForbidden],
+  );
+
+  const nextVideoPath = useMemo(() => {
+    if (!nextVideo) return null;
+    const base = `/watch/${encodeURIComponent(nextVideo.videoId)}`;
+    if (!normalizedGroupId || !contextNextVideo) return base;
+    if (nextVideo.videoId !== contextNextVideo.videoId) return base;
+    return `${base}?groupId=${encodeURIComponent(normalizedGroupId)}`;
+  }, [contextNextVideo, nextVideo, normalizedGroupId]);
 
   useEffect(() => {
     setUpNextVisible(false);
@@ -190,6 +315,158 @@ export default function WatchClient({ videoId }: { videoId: string }) {
 
     return () => ac.abort();
   }, [authHeader]);
+
+  useEffect(() => {
+    setMyGroups([]);
+    setMyGroupsError(null);
+    setMyGroupsLoading(false);
+
+    if (!authHeader) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setMyGroupsLoading(true);
+        const res = await fetch(apiPath("/v1/me/groups?limit=100"), {
+          signal: ac.signal,
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          return;
+        }
+
+        if (!res.ok) {
+          setMyGroupsError(`Groups failed: ${res.status}`);
+          return;
+        }
+
+        const data = (await res.json()) as unknown;
+        setMyGroups(extractGroupItems(data));
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setMyGroupsError((e as Error).message || "Failed to load groups");
+        }
+      } finally {
+        setMyGroupsLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader]);
+
+  useEffect(() => {
+    setVideoGroupIds([]);
+    setVideoGroupNamesById({});
+    setVideoGroupsForbidden(false);
+    setVideoGroupsLoading(false);
+    setGroupEditBlocked(false);
+    setGroupBusyById({});
+
+    if (!authHeader) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setVideoGroupsLoading(true);
+        const res = await fetch(
+          apiPath(`/v1/me/videos/${encodeURIComponent(videoId)}/groups`),
+          {
+            signal: ac.signal,
+            headers: { accept: "application/json", Authorization: authHeader },
+          },
+        );
+
+        if (res.status === 401) {
+          clearStoredAuthToken();
+          setToken(null);
+          return;
+        }
+
+        if (res.status === 403) {
+          setVideoGroupsForbidden(true);
+          return;
+        }
+
+        if (!res.ok) return;
+        const data = (await res.json()) as unknown;
+        const extracted = extractVideoGroupMap(data);
+        setVideoGroupIds(extracted.ids);
+        setVideoGroupNamesById(extracted.namesById);
+      } catch {
+        // ignore
+      } finally {
+        setVideoGroupsLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, videoId]);
+
+  useEffect(() => {
+    setContextError(null);
+    setContextGroupName(null);
+    setContextVideos([]);
+    setContextLoading(false);
+
+    if (!normalizedGroupId) return;
+
+    const ac = new AbortController();
+    (async () => {
+      setContextLoading(true);
+      try {
+        let res: Response | null = null;
+
+        if (authHeader) {
+          const ownerRes = await fetch(
+            apiPath(`/v1/me/groups/${encodeURIComponent(normalizedGroupId)}/videos?limit=100`),
+            {
+              signal: ac.signal,
+              headers: { accept: "application/json", Authorization: authHeader },
+            },
+          );
+
+          if (ownerRes.status === 401) {
+            clearStoredAuthToken();
+            setToken(null);
+          } else if (ownerRes.ok) {
+            res = ownerRes;
+          }
+        }
+
+        if (!res) {
+          res = await fetch(
+            apiPath(`/v1/groups/${encodeURIComponent(normalizedGroupId)}?limit=100`),
+            {
+              signal: ac.signal,
+              headers: { accept: "application/json" },
+            },
+          );
+        }
+
+        if (!res.ok) throw new Error(`Group context failed: ${res.status}`);
+
+        const data = (await res.json()) as unknown;
+        if (data && typeof data === "object") {
+          const raw = data as Record<string, unknown>;
+          const name =
+            typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : null;
+          setContextGroupName(name);
+        }
+        setContextVideos(safeVideoItems(data));
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setContextError((e as Error).message || "Failed to load group context");
+        }
+      } finally {
+        setContextLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, normalizedGroupId]);
 
   useEffect(() => {
     try {
@@ -510,11 +787,19 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     if (!nextVideo) return;
     if (!autoplayNextEnabled) return;
     if (upNextCountdownSeconds !== 0) return;
+    if (!nextVideoPath) return;
 
     setUpNextVisible(false);
     setUpNextCountdownSeconds(null);
-    router.push(`/watch/${encodeURIComponent(nextVideo.videoId)}`);
-  }, [autoplayNextEnabled, nextVideo, router, upNextCountdownSeconds, upNextVisible]);
+    router.push(nextVideoPath);
+  }, [
+    autoplayNextEnabled,
+    nextVideo,
+    nextVideoPath,
+    router,
+    upNextCountdownSeconds,
+    upNextVisible,
+  ]);
 
   useEffect(() => {
     if (!upNextVisible) return;
@@ -525,14 +810,93 @@ export default function WatchClient({ videoId }: { videoId: string }) {
 
   const playNextNow = useCallback(() => {
     if (!nextVideo) return;
+    if (!nextVideoPath) return;
     setUpNextVisible(false);
     setUpNextCountdownSeconds(null);
-    router.push(`/watch/${encodeURIComponent(nextVideo.videoId)}`);
-  }, [nextVideo, router]);
+    router.push(nextVideoPath);
+  }, [nextVideo, nextVideoPath, router]);
 
   const cancelUpNext = useCallback(() => {
     setUpNextCountdownSeconds(null);
   }, []);
+
+  const toggleGroupMembership = useCallback(
+    async (groupId: string, checked: boolean) => {
+      if (!authHeader) return;
+      if (videoGroupsForbidden) return;
+      if (groupEditBlocked) return;
+      if (groupBusyById[groupId]) return;
+
+      const prevIds = videoGroupIds;
+      const nextIds = checked
+        ? prevIds.includes(groupId)
+          ? prevIds
+          : [...prevIds, groupId]
+        : prevIds.filter((id) => id !== groupId);
+
+      setVideoGroupIds(nextIds);
+      setGroupBusyById((prev) => ({ ...prev, [groupId]: true }));
+
+      try {
+        const res = await fetch(
+          apiPath(
+            `/v1/me/groups/${encodeURIComponent(groupId)}/videos/${encodeURIComponent(videoId)}`,
+          ),
+          {
+            method: checked ? "PUT" : "DELETE",
+            headers: { accept: "application/json", Authorization: authHeader },
+          },
+        );
+
+        if (res.status === 401) {
+          clearStoredAuthToken();
+          setToken(null);
+          setVideoGroupIds(prevIds);
+          return;
+        }
+
+        if (res.status === 403) {
+          setGroupEditBlocked(true);
+          setVideoGroupIds(prevIds);
+          toast({
+            variant: "error",
+            title: "Group update blocked.",
+            description: "You can only manage groups for videos you uploaded.",
+          });
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+        toast({
+          variant: checked ? "success" : "info",
+          title: checked ? "Added to group." : "Removed from group.",
+        });
+      } catch (e) {
+        setVideoGroupIds(prevIds);
+        toast({
+          variant: "error",
+          title: "Group update failed.",
+          description: (e as Error).message || "Action failed",
+        });
+      } finally {
+        setGroupBusyById((prev) => {
+          const next = { ...prev };
+          delete next[groupId];
+          return next;
+        });
+      }
+    },
+    [
+      authHeader,
+      groupBusyById,
+      groupEditBlocked,
+      toast,
+      videoGroupIds,
+      videoGroupsForbidden,
+      videoId,
+    ],
+  );
 
   const toggleWatchLater = useCallback(async () => {
     if (!authHeader) return;
@@ -645,6 +1009,20 @@ export default function WatchClient({ videoId }: { videoId: string }) {
                 <span className="text-foreground">{formatSeconds(resumeAt)}</span>.
               </div>
             ) : null}
+            {authHeader && groupBadges.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="text-xs text-muted-foreground">In groups:</div>
+                {groupBadges.map((g) => (
+                  <Link
+                    key={g.groupId}
+                    href={`/groups/${encodeURIComponent(g.groupId)}`}
+                    className="rounded-full border border-border bg-surface px-2 py-1 text-[11px] font-medium text-muted-foreground transition hover:border-muted-foreground/40 hover:text-foreground"
+                  >
+                    {g.name}
+                  </Link>
+                ))}
+              </div>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -659,7 +1037,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
               </button>
             ) : (
               <Link
-                href={`/login?next=${encodeURIComponent(`/watch/${encodeURIComponent(videoId)}`)}`}
+                href={loginHref(watchPath)}
                 className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
               >
                 Log in to save
@@ -742,6 +1120,13 @@ export default function WatchClient({ videoId }: { videoId: string }) {
               <div className="w-full max-w-sm rounded-2xl border border-border bg-surface/95 p-4 text-foreground shadow-sm backdrop-blur">
                 <div className="text-xs font-semibold text-muted-foreground">
                   Up next
+                  {contextNextVideo &&
+                  normalizedGroupId &&
+                  nextVideo.videoId === contextNextVideo.videoId ? (
+                    <span className="font-normal">
+                      {contextGroupName ? ` in ${contextGroupName}` : " in this group"}
+                    </span>
+                  ) : null}
                 </div>
 
                 <div className="mt-3 flex gap-3">
@@ -833,6 +1218,123 @@ export default function WatchClient({ videoId }: { videoId: string }) {
           </div>
         ) : null}
 
+        <div
+          id="groups"
+          className="scroll-mt-24 rounded-2xl border border-border bg-surface p-5"
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <div className="text-sm font-semibold">Groups</div>
+              <div className="mt-1 text-xs text-muted-foreground">
+                Add or remove this video from your groups.
+              </div>
+            </div>
+            <Link
+              href="/groups"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+            >
+              My groups
+            </Link>
+          </div>
+
+          {!authHeader ? (
+            <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
+              <div className="text-sm font-medium">Log in to manage groups</div>
+              <div className="mt-1 text-sm text-muted-foreground">
+                Only the uploader can edit group membership.
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Link
+                  href={loginHref(watchPath)}
+                  className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                >
+                  Log in
+                </Link>
+                <Link
+                  href="/"
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  Back to Browse
+                </Link>
+              </div>
+            </div>
+          ) : videoGroupsForbidden ? (
+            <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+              Group membership is available for videos you uploaded.
+            </div>
+          ) : myGroupsLoading || videoGroupsLoading ? (
+            <div className="mt-4 space-y-2">
+              <div className={cx("h-10", ui.skeleton)} />
+              <div className={cx("h-10", ui.skeleton)} />
+              <div className={cx("h-10", ui.skeleton)} />
+            </div>
+          ) : myGroupsError ? (
+            <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+              Couldn’t load your groups. {myGroupsError}
+            </div>
+          ) : myGroups.length === 0 ? (
+            <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
+              <div className="text-sm font-medium">No groups yet</div>
+              <div className="mt-1 text-sm text-muted-foreground">
+                Create a group to organize your uploads.
+              </div>
+              <div className="mt-4">
+                <Link
+                  href="/groups"
+                  className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                >
+                  Create a group
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-4 space-y-3">
+              {groupEditBlocked ? (
+                <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                  Group editing is blocked for this video.
+                </div>
+              ) : null}
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                {myGroups.map((g) => {
+                  const checked = selectedGroupIds.has(g.groupId);
+                  const busy = Boolean(groupBusyById[g.groupId]);
+                  const disabled = !canEditGroups || busy;
+                  return (
+                    <label
+                      key={g.groupId}
+                      className={cx(
+                        "flex items-start gap-3 rounded-xl border border-border bg-surface-2 p-3",
+                        disabled ? "opacity-70" : "hover:border-muted-foreground/40",
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={disabled}
+                        className={ui.control.checkbox}
+                        onChange={(e) =>
+                          void toggleGroupMembership(g.groupId, e.target.checked)
+                        }
+                      />
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium">
+                          {g.name}
+                        </span>
+                        {typeof g.videoCount === "number" ? (
+                          <span className="block text-xs text-muted-foreground">
+                            {g.videoCount} videos
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className="flex flex-col gap-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <div>
             Playback URL expires at{" "}
@@ -855,38 +1357,96 @@ export default function WatchClient({ videoId }: { videoId: string }) {
         </div>
       </div>
 
-      {showMoreRail ? (
+      {normalizedGroupId || showMoreRail ? (
         <aside className="space-y-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-auto lg:pr-1">
-          <div className="flex items-baseline justify-between gap-3">
-            <div className="text-sm font-semibold">More videos</div>
-            <div className="text-xs text-muted-foreground">Latest</div>
-          </div>
-          {moreVideos.loading ? (
+          {normalizedGroupId ? (
             <div className="space-y-3">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div
-                  key={i}
-                  className={cx("h-20", ui.skeleton)}
-                />
-              ))}
-            </div>
-          ) : moreVideoItems.length === 0 ? null : (
-            <div className="space-y-2">
-              {moreVideoItems.map((v) => (
-                <MoreVideoRow key={v.videoId} video={v} />
-              ))}
-              {moreVideos.hasMore ? (
-                <button
-                  type="button"
-                  onClick={moreVideos.loadMore}
-                  disabled={moreVideos.loadingMore}
-                  className={cx("w-full", ui.button.base, ui.button.secondary, ui.button.md)}
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="text-sm font-semibold">
+                  Up next{contextGroupName ? ` in ${contextGroupName}` : ""}
+                </div>
+                <Link
+                  href={`/groups/${encodeURIComponent(normalizedGroupId)}`}
+                  className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
                 >
-                  {moreVideos.loadingMore ? "Loading…" : "Load more"}
-                </button>
-              ) : null}
+                  Open group
+                </Link>
+              </div>
+
+              {contextLoading ? (
+                <div className="space-y-3">
+                  {Array.from({ length: 3 }).map((_, i) => (
+                    <div key={i} className={cx("h-20", ui.skeleton)} />
+                  ))}
+                </div>
+              ) : contextError ? (
+                <div className={cx(ui.banner.base, ui.banner.error)}>
+                  <div className="font-medium">Couldn’t load group context</div>
+                  <div className="mt-1 text-muted-foreground">{contextError}</div>
+                </div>
+              ) : contextVideos.length === 0 ? (
+                <div className="rounded-2xl border border-border bg-surface p-4 text-xs text-muted-foreground">
+                  This group has no videos yet.
+                </div>
+              ) : contextItems.length === 0 ? (
+                <div className="rounded-2xl border border-border bg-surface p-4 text-xs text-muted-foreground">
+                  {contextVideos.some((v) => v.videoId === videoId)
+                    ? "You’re at the end of this group."
+                    : "This video isn’t part of the selected group."}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {contextItems.map((v) => (
+                    <MoreVideoRow
+                      key={v.videoId}
+                      video={v}
+                      href={`/watch/${encodeURIComponent(v.videoId)}?groupId=${encodeURIComponent(normalizedGroupId)}`}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
-          )}
+          ) : null}
+
+          {showMoreRail ? (
+            <div className="space-y-4">
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="text-sm font-semibold">More videos</div>
+                <div className="text-xs text-muted-foreground">Latest</div>
+              </div>
+              {moreVideos.loading ? (
+                <div className="space-y-3">
+                  {Array.from({ length: 4 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className={cx("h-20", ui.skeleton)}
+                    />
+                  ))}
+                </div>
+              ) : moreVideoItems.length === 0 ? null : (
+                <div className="space-y-2">
+                  {moreVideoItems.map((v) => (
+                    <MoreVideoRow key={v.videoId} video={v} />
+                  ))}
+                  {moreVideos.hasMore ? (
+                    <button
+                      type="button"
+                      onClick={moreVideos.loadMore}
+                      disabled={moreVideos.loadingMore}
+                      className={cx(
+                        "w-full",
+                        ui.button.base,
+                        ui.button.secondary,
+                        ui.button.md,
+                      )}
+                    >
+                      {moreVideos.loadingMore ? "Loading…" : "Load more"}
+                    </button>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          ) : null}
         </aside>
       ) : null}
     </div>

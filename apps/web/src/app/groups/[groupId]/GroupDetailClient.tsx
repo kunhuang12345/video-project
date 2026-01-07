@@ -56,6 +56,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const router = useRouter();
   const { toast } = useToast();
   const groupPath = `/groups/${encodeURIComponent(groupId)}`;
+  const groupWatchBase = `/watch`;
 
   const [token, setToken] = useState<string | null>(() => getStoredAuthToken());
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
@@ -68,6 +69,8 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [removeBusyId, setRemoveBusyId] = useState<string | null>(null);
+  const [copyBusyId, setCopyBusyId] = useState<string | null>(null);
 
   const [renameValue, setRenameValue] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -151,6 +154,46 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     extractItems: safeVideoItems,
   });
 
+  const playAllVideoId = useMemo(() => {
+    const ownerFirst = ownerVideos.items[0]?.videoId ?? null;
+    const publicFirst = publicVideos.items[0]?.videoId ?? null;
+    return ownerFirst ?? publicFirst;
+  }, [ownerVideos.items, publicVideos.items]);
+
+  const playAllHref = useMemo(() => {
+    if (!playAllVideoId) return null;
+    const params = new URLSearchParams();
+    params.set("groupId", groupId);
+    return `${groupWatchBase}/${encodeURIComponent(playAllVideoId)}?${params.toString()}`;
+  }, [groupId, groupWatchBase, playAllVideoId]);
+
+  const onCopyVideoLink = useCallback(
+    async (videoId: string) => {
+      if (typeof window === "undefined") return;
+      if (copyBusyId) return;
+
+      const params = new URLSearchParams();
+      params.set("groupId", groupId);
+      const path = `${groupWatchBase}/${encodeURIComponent(videoId)}?${params.toString()}`;
+      const url = `${window.location.origin}${path}`;
+
+      try {
+        setCopyBusyId(videoId);
+        await navigator.clipboard.writeText(url);
+        toast({ variant: "success", title: "Link copied.", description: url });
+      } catch {
+        toast({
+          variant: "error",
+          title: "Copy failed.",
+          description: "Your browser blocked clipboard access. You can copy the link from the address bar.",
+        });
+      } finally {
+        setCopyBusyId(null);
+      }
+    },
+    [copyBusyId, groupId, groupWatchBase, toast],
+  );
+
   const onAdd = useCallback(
     async (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
@@ -202,8 +245,10 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
         router.push(loginHref(groupPath));
         return;
       }
+      if (removeBusyId) return;
       setError(null);
       setNotice(null);
+      setRemoveBusyId(videoId);
       try {
         const res = await fetch(
           apiPath(
@@ -224,9 +269,11 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
         setReloadNonce((n) => n + 1);
       } catch (e2) {
         setError((e2 as Error).message || "Failed to remove");
+      } finally {
+        setRemoveBusyId(null);
       }
     },
-    [authHeader, groupId, groupPath, router],
+    [authHeader, groupId, groupPath, removeBusyId, router],
   );
 
   const onRename = useCallback(
@@ -344,12 +391,22 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
             Public view shows published videos only.
           </p>
         </div>
-        <Link
-          href="/groups"
-          className="inline-flex items-center justify-center rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Back to My groups
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          {playAllHref ? (
+            <Link
+              href={playAllHref}
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+            >
+              Play all
+            </Link>
+          ) : null}
+          <Link
+            href="/groups"
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+          >
+            Back to My groups
+          </Link>
+        </div>
       </div>
 
       {error ? (
@@ -386,7 +443,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
                 <VideoCard
                   key={v.videoId}
                   video={v}
-                  href={`/watch/${encodeURIComponent(v.videoId)}`}
+                  href={`${groupWatchBase}/${encodeURIComponent(v.videoId)}?groupId=${encodeURIComponent(groupId)}`}
                   showStatus={false}
                 />
               ))}
@@ -520,16 +577,27 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
                   <div key={v.videoId} className="space-y-2">
                     <VideoCard
                       video={v}
-                      href={`/watch/${encodeURIComponent(v.videoId)}`}
+                      href={`${groupWatchBase}/${encodeURIComponent(v.videoId)}?groupId=${encodeURIComponent(groupId)}`}
                       showStatus
                     />
-                    <button
-                      type="button"
-                      onClick={() => onRemove(v.videoId)}
-                      className="w-full rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      Remove from group
-                    </button>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void onCopyVideoLink(v.videoId)}
+                        disabled={copyBusyId === v.videoId}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs, "flex-1")}
+                      >
+                        {copyBusyId === v.videoId ? "Copying…" : "Copy link"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemove(v.videoId)}
+                        disabled={removeBusyId === v.videoId}
+                        className={cx(ui.button.base, ui.button.destructive, ui.button.xs, "flex-1")}
+                      >
+                        {removeBusyId === v.videoId ? "Removing…" : "Remove"}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
