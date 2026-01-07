@@ -1,4 +1,4 @@
-# Vedio 合同（P0–P7 一次性交付）
+# ReelNook 合同（P0–P7 一次性交付）
 
 本仓库以 **`master` + `ops/qa/acceptance.sh`** 的验收结果为准；实现以“可复现验收”为第一优先级。
 

@@ -1,4 +1,4 @@
-# Video User Guide (local, UI-first)
+# ReelNook User Guide (local, UI-first)
 
 This repo ships a local-only “YouTube-like” MVP (P0–P7). You do not need to call APIs manually: the core flows are in the Web UI.
 

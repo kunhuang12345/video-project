@@ -1,4 +1,4 @@
-# Vedio 实现状态（面向用户的“已实现/待完善”清单）
+# ReelNook 实现状态（面向用户的“已实现/待完善”清单）
 
 本清单用于回答“到底做了什么 / 还缺什么”。项目以 **`master` + `bash ops/qa/acceptance.sh --p0-p7`** 为最终验收口径（PASS 即 Done）。
 

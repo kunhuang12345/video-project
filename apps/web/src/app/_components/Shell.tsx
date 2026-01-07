@@ -155,7 +155,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
               <VedioMark className="size-5" />
             </div>
             <div className="hidden leading-tight sm:block">
-              <div className="text-sm font-semibold tracking-tight">Video</div>
+              <div className="text-sm font-semibold tracking-tight">ReelNook</div>
             </div>
           </Link>
 

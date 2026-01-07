@@ -1,4 +1,4 @@
-# Vedio 验证/验收（P0–P7 一次性交付）
+# ReelNook 验证/验收（P0–P7 一次性交付）
 
 用户不需要阅读内部设计文档；以 `master` + `ops/qa/acceptance.sh` 的验收结果为准。
 
