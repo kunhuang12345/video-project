@@ -3,17 +3,26 @@ import Link from "next/link";
 import { formatWhen } from "@/lib/formatWhen";
 import type { VideoListItem } from "@/lib/videoModels";
 import VideoCover from "./VideoCover";
+import { highlightText } from "./ui/highlight";
 
 export default function VideoCard({
   video,
   href,
   showStatus = false,
+  highlightQuery,
 }: {
   video: VideoListItem;
   href: string;
   showStatus?: boolean;
+  highlightQuery?: string;
 }) {
   const when = formatWhen(video.publishedAt) ?? formatWhen(video.createdAt) ?? "—";
+  const title = highlightQuery ? highlightText(video.title, highlightQuery) : video.title;
+  const description = video.description
+    ? highlightQuery
+      ? highlightText(video.description, highlightQuery)
+      : video.description
+    : "—";
 
   return (
     <Link
@@ -29,9 +38,9 @@ export default function VideoCard({
       <div className="space-y-2 p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold">{video.title}</div>
+            <div className="truncate text-sm font-semibold">{title}</div>
             <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-              {video.description || "—"}
+              {description}
             </div>
           </div>
         </div>

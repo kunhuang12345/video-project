@@ -7,19 +7,61 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 
 import GroupCard from "@/app/_components/GroupCard";
 import VideoCard from "@/app/_components/VideoCard";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { apiPath } from "@/lib/apiBasePath";
 import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
+import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 type ViewMode = "videos" | "groups";
 
 const PAGE_SIZE = 24;
 const MAX_LIMIT = 100;
+
+type ContinueWatchingItem = VideoListItem & {
+  positionSeconds: number;
+  durationSeconds: number;
+  updatedAt: string;
+};
+
+type VideoApiItem = {
+  videoId: string;
+  title?: string;
+  description?: string;
+  status?: string;
+  createdAt?: string;
+  publishedAt?: string | null;
+  thumbnailUrl?: string | null;
+};
+
+type WatchLaterListResponse = { items?: VideoApiItem[] };
+type ContinueWatchingListResponse = { items?: (VideoApiItem & { positionSeconds?: number; durationSeconds?: number; updatedAt?: string })[] };
+
+function normalizeVideoListItem(raw: VideoApiItem): VideoListItem {
+  return {
+    videoId: raw.videoId,
+    title: raw.title ?? "Untitled",
+    description: raw.description ?? "",
+    status: raw.status ?? "unknown",
+    createdAt: raw.createdAt,
+    publishedAt: raw.publishedAt ?? null,
+    thumbnailUrl: raw.thumbnailUrl ?? null,
+  };
+}
+
+function formatSeconds(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const rounded = Math.floor(seconds);
+  const m = Math.floor(rounded / 60);
+  const s = rounded % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 function buildQueryString(params: Record<string, string | null | undefined>) {
   const sp = new URLSearchParams();
@@ -39,6 +81,15 @@ export default function HomeSearchClient() {
   const q = (searchParams.get("q") ?? "").trim();
   const viewParam = (searchParams.get("view") ?? "videos").toLowerCase();
   const view: ViewMode = viewParam === "groups" ? "groups" : "videos";
+
+  const [token, setToken] = useState<string | null>(null);
+  const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setToken(getStoredAuthToken());
+    });
+  }, []);
 
   const setUrlState = useCallback(
     (next: { q: string; view: ViewMode }) => {
@@ -122,6 +173,87 @@ export default function HomeSearchClient() {
     return "Groups are curated collections of published videos.";
   }, [q, view]);
 
+  const railsEnabled = Boolean(authHeader) && view === "videos" && !q;
+  const [watchLaterRail, setWatchLaterRail] = useState<VideoListItem[] | null>(null);
+  const [continueRail, setContinueRail] = useState<ContinueWatchingItem[] | null>(null);
+  const [railsLoading, setRailsLoading] = useState(false);
+  const [railsError, setRailsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!railsEnabled) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setRailsLoading(true);
+        setRailsError(null);
+
+        const [wlRes, cwRes] = await Promise.all([
+          fetch(apiPath("/v1/me/watch-later?limit=10"), {
+            signal: ac.signal,
+            headers: { accept: "application/json", Authorization: authHeader as string },
+          }),
+          fetch(apiPath("/v1/me/continue-watching?limit=10"), {
+            signal: ac.signal,
+            headers: { accept: "application/json", Authorization: authHeader as string },
+          }),
+        ]);
+
+        if (wlRes.status === 401 || wlRes.status === 403 || cwRes.status === 401 || cwRes.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          setWatchLaterRail(null);
+          setContinueRail(null);
+          return;
+        }
+
+        const errors: string[] = [];
+
+        if (wlRes.ok) {
+          const wl = (await wlRes.json()) as WatchLaterListResponse;
+          const items = Array.isArray(wl.items) ? wl.items : [];
+          setWatchLaterRail(items.filter((it) => Boolean(it?.videoId)).map(normalizeVideoListItem));
+        } else {
+          setWatchLaterRail([]);
+          errors.push(`Watch Later (${wlRes.status})`);
+        }
+
+        if (cwRes.ok) {
+          const cw = (await cwRes.json()) as ContinueWatchingListResponse;
+          const items = Array.isArray(cw.items) ? cw.items : [];
+          const next = items.flatMap((raw) => {
+            const pos = Number(raw.positionSeconds);
+            const dur = Number(raw.durationSeconds);
+            if (!Number.isFinite(pos) || pos <= 0) return [];
+            if (!Number.isFinite(dur) || dur <= 0) return [];
+            return [
+              {
+                ...normalizeVideoListItem(raw),
+                positionSeconds: Math.floor(pos),
+                durationSeconds: Math.max(1, Math.floor(dur)),
+                updatedAt: raw.updatedAt ?? new Date().toISOString(),
+              },
+            ];
+          });
+          setContinueRail(next);
+        } else {
+          setContinueRail([]);
+          errors.push(`Continue Watching (${cwRes.status})`);
+        }
+
+        if (errors.length > 0) setRailsError(errors.join(" · "));
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setRailsError((e as Error).message || "Rails failed");
+        }
+      } finally {
+        setRailsLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, railsEnabled]);
+
   const content = useMemo(() => {
     if (active.loading) {
       return (
@@ -201,6 +333,7 @@ export default function HomeSearchClient() {
                 video={v}
                 href={`/watch/${encodeURIComponent(v.videoId)}`}
                 showStatus={false}
+                highlightQuery={q || undefined}
               />
             ))}
           </div>
@@ -245,6 +378,7 @@ export default function HomeSearchClient() {
               key={g.groupId}
               group={g}
               href={`/groups/${encodeURIComponent(g.groupId)}`}
+              highlightQuery={q || undefined}
             />
           ))}
         </div>
@@ -275,17 +409,22 @@ export default function HomeSearchClient() {
               {(["videos", "groups"] as const).map((mode) => {
                 const isActive = view === mode;
                 return (
-	                  <button
-	                    key={mode}
-	                    type="button"
-	                    onClick={() => setUrlState({ q, view: mode })}
-	                    className={
-	                      isActive
-	                        ? cx(ui.button.base, ui.button.secondary, ui.button.sm, "bg-background shadow-sm")
-	                        : cx(ui.button.base, ui.button.ghost, ui.button.sm)
-	                    }
-	                    aria-pressed={isActive}
-	                  >
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setUrlState({ q, view: mode })}
+                    className={
+                      isActive
+                        ? cx(
+                            ui.button.base,
+                            ui.button.secondary,
+                            ui.button.sm,
+                            "bg-background shadow-sm",
+                          )
+                        : cx(ui.button.base, ui.button.ghost, ui.button.sm)
+                    }
+                    aria-pressed={isActive}
+                  >
                     {mode === "videos" ? "Videos" : "Groups"}
                   </button>
                 );
@@ -295,6 +434,86 @@ export default function HomeSearchClient() {
           <p className="text-sm text-muted-foreground">{helper}</p>
         </div>
       </div>
+
+      {railsEnabled && (railsLoading || railsError || (continueRail && continueRail.length > 0) || (watchLaterRail && watchLaterRail.length > 0)) ? (
+        <div className="space-y-6">
+          {railsError ? (
+            <div className={cx(ui.banner.base, ui.banner.error)}>
+              <div className="font-medium">Personal rails unavailable</div>
+              <div className="mt-1 text-muted-foreground">{railsError}</div>
+            </div>
+          ) : null}
+
+          {railsLoading && !continueRail && !watchLaterRail ? (
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className={cx("h-40", ui.skeleton)} />
+              <div className={cx("h-40", ui.skeleton)} />
+            </div>
+          ) : null}
+
+          {continueRail && continueRail.length > 0 ? (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold">Continue watching</h2>
+                <Link
+                  href="/library?tab=continue"
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  View all
+                </Link>
+              </div>
+              <div className="flex gap-4 overflow-x-auto pb-2">
+                {continueRail.map((item) => (
+                  <div key={item.videoId} className="w-72 shrink-0 space-y-2">
+                    <VideoCard video={item} href={`/watch/${item.videoId}`} />
+                    <div className="space-y-1 text-xs text-muted-foreground">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Resume at {formatSeconds(item.positionSeconds)}</span>
+                        <span>{new Date(item.updatedAt).toLocaleDateString()}</span>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full bg-accent"
+                          style={{
+                            width: `${Math.max(
+                              0,
+                              Math.min(
+                                100,
+                                Math.round((item.positionSeconds / item.durationSeconds) * 100),
+                              ),
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {watchLaterRail && watchLaterRail.length > 0 ? (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold">Watch later</h2>
+                <Link
+                  href="/library?tab=later"
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  View all
+                </Link>
+              </div>
+              <div className="flex gap-4 overflow-x-auto pb-2">
+                {watchLaterRail.map((item) => (
+                  <div key={item.videoId} className="w-72 shrink-0">
+                    <VideoCard video={item} href={`/watch/${item.videoId}`} />
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
+      ) : null}
 
       {content}
       <div ref={sentinelRef} className="h-px" aria-hidden="true" />

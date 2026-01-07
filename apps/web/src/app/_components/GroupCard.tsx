@@ -2,18 +2,22 @@ import Link from "next/link";
 
 import type { GroupListItem } from "@/lib/groupModels";
 import VideoCover from "./VideoCover";
+import { highlightText } from "./ui/highlight";
 
 export default function GroupCard({
   group,
   href,
+  highlightQuery,
 }: {
   group: GroupListItem;
   href: string;
+  highlightQuery?: string;
 }) {
   const countLabel =
     typeof group.videoCount === "number"
       ? `${group.videoCount} video${group.videoCount === 1 ? "" : "s"}`
       : "—";
+  const name = highlightQuery ? highlightText(group.name, highlightQuery) : group.name;
 
   return (
     <Link
@@ -24,7 +28,7 @@ export default function GroupCard({
 
       <div className="space-y-2 p-4">
         <div className="min-w-0">
-          <div className="truncate text-sm font-semibold">{group.name}</div>
+          <div className="truncate text-sm font-semibold">{name}</div>
           <div className="mt-1 text-xs text-muted-foreground">{countLabel}</div>
         </div>
 
@@ -37,4 +41,3 @@ export default function GroupCard({
     </Link>
   );
 }
-
