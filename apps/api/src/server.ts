@@ -798,6 +798,42 @@ export function buildServer(deps: AppDeps) {
     return { items, videos: items, nextCursor };
   });
 
+  // P2 (Watch): reverse-lookup group memberships for a video (owner-only; admin override optional).
+  app.get("/v1/me/videos/:videoId/groups", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { videoId } = videoIdParamsSchema.parse(req.params);
+
+    const { rows: videoRows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+      [videoId]
+    );
+    const video = videoRows[0];
+    if (!video) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    const ownerUserId = video.created_by_user_id;
+    const canRead = user.isAdmin || ownerUserId === user.userId;
+    if (!canRead) return reply.code(403).send({ error: "FORBIDDEN" });
+
+    // Always scope results to the video's owner (admin override reads on behalf of owner).
+    if (!ownerUserId) return reply.code(200).send({ items: [] });
+
+    const { rows } = await deps.pool.query<{ group_id: string; name: string }>(
+      `
+        SELECT g.id AS group_id, g.name
+        FROM group_videos gv
+        JOIN groups g ON g.id = gv.group_id
+        WHERE gv.video_id = $1 AND g.owner_user_id = $2
+        ORDER BY g.created_at DESC, g.id DESC
+      `,
+      [videoId, ownerUserId]
+    );
+
+    const items = rows.map((r) => ({ groupId: r.group_id, name: r.name }));
+    return reply.code(200).send({ items });
+  });
+
   app.get("/v1/videos", async (req, reply) => {
     const query = listVideosQuerySchema.parse(req.query ?? {});
     const q = query.q?.trim();
