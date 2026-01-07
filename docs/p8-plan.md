@@ -2,6 +2,14 @@
 
 This is a UX/product replan to address “it feels unfinished” feedback without asking the user for design input.
 
+## Status (user directive)
+
+The user explicitly **froze feature work at Iter14**.
+
+- ✅ Allowed: **critical maintenance only** to keep the current stack usable (keep gates green).
+- ⛔ Not allowed: starting/driving **Iter15+ feature merges** until the user re-enables.
+- QA manual UX regression checklist is now part of the baseline verification doc: `docs/verification.md`.
+
 **Constraints**
 - Keep `master` green: `bash ops/qa/acceptance.sh --p0-p7` must continue to PASS.
 - No breaking API/DB changes required for P8; prioritize web-only changes.
@@ -54,3 +62,36 @@ This is a UX/product replan to address “it feels unfinished” feedback withou
 ## Verification
 - Always run `bash ops/qa/acceptance.sh --p0-p7` on merge candidates.
 - Manual UX smoke (browser): login → upload → watch → publish in admin → browse/search → watch resume → library.
+
+## Roadmap (post-freeze, feature packs)
+
+This section is a backlog/plan only. Do not execute until the user unfreezes feature work.
+
+### Iter15: Creator + Groups Pack (≥10 user-visible capabilities)
+
+Source checklist: `.codex/skills/ai-team-workflow/share/design/prod-p8-creator-groups-pack.md`.
+
+Core capabilities (counted as iteration items):
+1) Upload completion actions: `Copy link` + `Add to group` + `View video`.
+2) Add-to-group from upload + inline `Create group` if none exist.
+3) Recent uploads (device-local) list on `/upload` or `/profile` (last 5).
+4) Watch: add/remove to groups (multi-select) with toasts.
+5) Watch: group badges (“In groups: …”) for authed owner context.
+6) Group-context up-next rail when opened from a group.
+7) Public group `Play all` to start from first published video.
+8) My groups card quick actions: `Copy link` / `Rename` / `Delete` (confirm).
+9) Group page share actions: `Copy group link` + `Open public view` (when available).
+10) Per-video quick actions inside group: `Copy watch link` + `Remove` (no full refetch; toast).
+
+### Iter16: Custom Player + Playback Pack (≥10 user-visible capabilities)
+
+1) Replace native controls with a custom control bar (play/pause/seek/volume/mute/fullscreen).
+2) Playback speed selector inside player (persist preference).
+3) Keyboard shortcuts (space/k, arrows seek, f fullscreen, m mute).
+4) Double-click/tap seek (10s) and quick-scrub on the progress bar.
+5) Buffering / error overlay (retry; explain why playback may fail).
+6) Theatre mode layout toggle on watch page.
+7) Autoplay “Up next” with countdown + cancel.
+8) Resume banner + “Start over” (persistent; can clear progress).
+9) Watch Later toggle in player actions (with toast).
+10) Share actions in player: Copy link (and Copy group link when in group-context).
