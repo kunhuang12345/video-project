@@ -706,6 +706,93 @@ export function buildServer(deps: AppDeps) {
     })
     .passthrough();
 
+  app.get("/v1/me/videos", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const query = listVideosQuerySchema.parse(req.query ?? {});
+    const q = query.q?.trim();
+    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+
+    let cursorCreatedAt: string | null = null;
+    let cursorId: string | null = null;
+    if (query.cursor) {
+      const decoded = (() => {
+        try {
+          return decodeCursor(query.cursor);
+        } catch {
+          return null;
+        }
+      })();
+      if (!decoded || decoded.t !== "videos_me" || decoded.q !== (q ?? undefined)) {
+        badCursor(reply);
+        return;
+      }
+      cursorCreatedAt = decoded.createdAt;
+      cursorId = decoded.id;
+    }
+
+    const params: Array<string | number> = [user.userId];
+    let where = `WHERE v.created_by_user_id = $1`;
+    if (q) {
+      params.push(`%${q}%`);
+      where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+    }
+    if (cursorCreatedAt && cursorId) {
+      params.push(cursorCreatedAt, cursorId);
+      where += ` AND (v.created_at, v.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+    }
+    params.push(limit);
+
+    const { rows } = await deps.pool.query<VideoWithThumbRow>(
+      `
+        SELECT v.id, v.title, v.description, v.status, v.created_at,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type
+        FROM videos v
+        LEFT JOIN video_thumbnails t ON t.video_id = v.id
+        ${where}
+        ORDER BY v.created_at DESC, v.id DESC
+        LIMIT $${params.length} + 1
+      `,
+      params
+    );
+
+    const page = rows.slice(0, limit);
+    const next = rows.length > limit ? rows[limit] : null;
+    const nextCursor = next
+      ? encodeCursor({ v: 1, t: "videos_me", createdAt: next.created_at.toISOString(), id: next.id, q: q ?? undefined })
+      : null;
+
+    const items = await Promise.all(
+      page.map(async (r) => {
+        let thumbnailUrl: string | null = null;
+        if (r.thumb_bucket && r.thumb_object_key) {
+          const exists = await objectExists(deps.s3.internal, r.thumb_bucket, r.thumb_object_key);
+          if (exists) {
+            const signed = await presignGet(deps.s3.public, {
+              bucket: r.thumb_bucket,
+              key: r.thumb_object_key,
+              responseContentType: r.thumb_content_type || "image/jpeg",
+              expiresInSeconds: 60 * 60
+            });
+            thumbnailUrl = signed.url;
+          }
+        }
+
+        return {
+          videoId: r.id,
+          title: r.title,
+          description: r.description,
+          status: r.status,
+          createdAt: r.created_at,
+          thumbnailUrl
+        };
+      })
+    );
+
+    return { items, videos: items, nextCursor };
+  });
+
   app.get("/v1/videos", async (req, reply) => {
     const query = listVideosQuerySchema.parse(req.query ?? {});
     const q = query.q?.trim();
