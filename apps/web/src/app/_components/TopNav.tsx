@@ -28,7 +28,9 @@ export default function TopNav() {
   useEffect(() => {
     const token = getStoredAuthToken();
     if (!token) {
-      setIsAdmin(false);
+      queueMicrotask(() => {
+        setIsAdmin(false);
+      });
       return;
     }
 

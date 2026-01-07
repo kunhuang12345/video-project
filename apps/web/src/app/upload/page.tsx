@@ -6,6 +6,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
+import { apiPath } from "@/lib/apiBasePath";
+import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
+import { addRecentUpload, readRecentUploads, type RecentUpload } from "@/lib/recentUploads";
 import {
   bearerToken,
   clearStoredAuthToken,
@@ -25,6 +28,11 @@ type UploadUrlResponse = {
   url: string;
   expiresAt: string;
   headers?: Record<string, string>;
+};
+
+type CreateGroupResponse = {
+  groupId: string;
+  name: string;
 };
 
 type AuthMeResponse = {
@@ -78,6 +86,16 @@ export default function UploadPage() {
   const [error, setError] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
 
+  const [groups, setGroups] = useState<GroupListItem[]>([]);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupsError, setGroupsError] = useState<string | null>(null);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+
+  const [createGroupName, setCreateGroupName] = useState("");
+  const [createGroupBusy, setCreateGroupBusy] = useState(false);
+
+  const [recentUploads, setRecentUploads] = useState<RecentUpload[]>([]);
+
   useEffect(() => {
     const stored = getStoredAuthToken();
     if (!stored) {
@@ -86,6 +104,10 @@ export default function UploadPage() {
     }
     setToken(stored);
     setAuthChecked(true);
+  }, []);
+
+  useEffect(() => {
+    setRecentUploads(readRecentUploads());
   }, []);
 
   const authHeader = useMemo(
@@ -123,6 +145,111 @@ export default function UploadPage() {
 
     return () => ac.abort();
   }, [authHeader]);
+
+  useEffect(() => {
+    if (!authHeader) {
+      setGroups([]);
+      setGroupsError(null);
+      setGroupsLoading(false);
+      return;
+    }
+
+    const ac = new AbortController();
+    setGroupsLoading(true);
+    setGroupsError(null);
+
+    (async () => {
+      try {
+        const res = await fetch(apiPath("/v1/me/groups?limit=100"), {
+          signal: ac.signal,
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          setGroups([]);
+          return;
+        }
+        if (!res.ok) {
+          setGroups([]);
+          setGroupsError(`Failed to load groups (${res.status})`);
+          return;
+        }
+        const data = (await res.json()) as unknown;
+        setGroups(extractGroupItems(data));
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        setGroups([]);
+        setGroupsError((e as Error).message || "Failed to load groups");
+      } finally {
+        setGroupsLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader]);
+
+  const toggleGroupId = useCallback((groupId: string) => {
+    setSelectedGroupIds((prev) => {
+      if (prev.includes(groupId)) return prev.filter((id) => id !== groupId);
+      return [...prev, groupId];
+    });
+  }, []);
+
+  const onCreateGroup = useCallback(async () => {
+    if (!authHeader) {
+      router.push(loginHref("/upload"));
+      return;
+    }
+
+    const name = createGroupName.trim();
+    if (!name) {
+      toast({ variant: "error", title: "Group name is required." });
+      return;
+    }
+    if (name.length > 200) {
+      toast({ variant: "error", title: "Group name is too long." });
+      return;
+    }
+
+    setCreateGroupBusy(true);
+    try {
+      const res = await fetch(apiPath("/v1/me/groups"), {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({ name }),
+      });
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref("/upload"));
+        router.refresh();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(`Create failed: ${res.status}`);
+      }
+
+      const created = (await res.json()) as CreateGroupResponse;
+      if (!created.groupId) throw new Error("Create failed: missing groupId");
+
+      const next: GroupListItem = { groupId: created.groupId, name: created.name || name };
+      setGroups((prev) => [next, ...prev.filter((g) => g.groupId !== next.groupId)]);
+      setSelectedGroupIds((prev) => (prev.includes(next.groupId) ? prev : [...prev, next.groupId]));
+      setCreateGroupName("");
+      toast({ variant: "success", title: "Group created." });
+    } catch (e) {
+      const message = (e as Error).message || "Failed to create group";
+      setGroupsError(message);
+      toast({ variant: "error", title: "Create group failed.", description: message });
+    } finally {
+      setCreateGroupBusy(false);
+    }
+  }, [authHeader, createGroupName, router, toast]);
 
   const canSubmit = useMemo(() => {
     if (busy) return false;
@@ -235,13 +362,54 @@ export default function UploadPage() {
       }
       if (!completeRes.ok) throw new Error(`Finalize failed: ${completeRes.status}`);
 
+      setRecentUploads(addRecentUpload({ videoId, title: safeTitle }));
+
+      // 5) optionally add to groups (best-effort; can be edited later)
+      if (selectedGroupIds.length > 0) {
+        const ops = await Promise.allSettled(
+          selectedGroupIds.map(async (groupId) => {
+            const res = await fetch(
+              apiPath(
+                `/v1/me/groups/${encodeURIComponent(groupId)}/videos/${encodeURIComponent(videoId)}`,
+              ),
+              {
+                method: "PUT",
+                headers: { accept: "application/json", Authorization: authHeader },
+              },
+            );
+            return { groupId, status: res.status, ok: res.ok };
+          }),
+        );
+
+        const unauthorized = ops.some(
+          (r) =>
+            r.status === "fulfilled" && (r.value.status === 401 || r.value.status === 403),
+        );
+        if (unauthorized) {
+          clearStoredAuthToken();
+          setToken(null);
+          router.replace(loginHref("/upload"));
+          router.refresh();
+          return;
+        }
+
+        const failed = ops.filter((r) => r.status === "rejected" || (r.status === "fulfilled" && !r.value.ok)).length;
+        if (failed > 0) {
+          toast({
+            variant: "error",
+            title: "Some groups failed to update.",
+            description: "You can manage group membership later from My groups or Watch.",
+          });
+        }
+      }
+
       // 5) go watch
       toast({
         variant: "success",
         title: "Upload complete.",
         description: "Your video is unlisted by default until an admin publishes it.",
       });
-      router.push(`/watch/${encodeURIComponent(videoId)}`);
+      router.push(`/upload/complete?videoId=${encodeURIComponent(videoId)}`);
       router.refresh();
     } catch (e) {
       const message = (e as Error).message || "Upload failed";
@@ -250,7 +418,7 @@ export default function UploadPage() {
       setBusy(false);
       return;
     }
-  }, [authHeader, description, file, router, title, toast, validateFile]);
+  }, [authHeader, description, file, router, selectedGroupIds, title, toast, validateFile]);
 
   if (!authChecked) {
     return (
@@ -293,7 +461,7 @@ export default function UploadPage() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="mx-auto max-w-5xl space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Upload</h1>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -308,111 +476,207 @@ export default function UploadPage() {
         </div>
       ) : null}
 
-      <div className="rounded-2xl border border-border bg-surface p-5">
-        <div className="grid gap-4">
-          <label className="grid gap-2">
-            <span className="text-sm font-medium">Title</span>
-            <input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="My first upload"
-              className={ui.control.base}
-              disabled={busy}
-            />
-          </label>
-
-          <label className="grid gap-2">
-            <span className="text-sm font-medium">Description</span>
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Optional"
-              className={cx(ui.control.base, "min-h-24 resize-y")}
-              disabled={busy}
-            />
-          </label>
-
-          <label className="grid gap-2">
-            <span className="text-sm font-medium">MP4 file</span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="video/mp4"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              disabled={busy}
-              className="sr-only"
-            />
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
+      <div className="grid gap-6 lg:grid-cols-[2fr,1fr] lg:items-start">
+        <div className="rounded-2xl border border-border bg-surface p-5">
+          <div className="grid gap-4">
+            <label className="grid gap-2">
+              <span className="text-sm font-medium">Title</span>
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="My first upload"
+                className={ui.control.base}
                 disabled={busy}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              >
-                {file ? "Change file" : "Choose MP4"}
-              </button>
-              <div className="text-xs text-muted-foreground">
-                {file ? (
-                  <>
-                    Selected: <span className="text-foreground">{file.name}</span> (
-                    {Math.round(file.size / 1024)} KB)
-                  </>
-                ) : (
-                  <>No file selected.</>
-                )}
-              </div>
-            </div>
-            {file ? (
-              <div className="text-xs text-muted-foreground">
-                Tip: if upload stalls, keep this tab open and avoid switching networks.
-              </div>
-            ) : null}
-          </label>
+              />
+            </label>
 
-          <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
-            <div className="font-medium text-foreground">Unlisted by default</div>
-            <div className="mt-1">
-              Your upload stays <span className="text-foreground">unlisted</span> until an admin publishes it.
-              You can always share the direct watch URL.
-            </div>
-            {isAdmin ? (
-              <div className="mt-3">
-                <Link
-                  href="/admin?mode=videos"
+            <label className="grid gap-2">
+              <span className="text-sm font-medium">Description</span>
+              <textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Optional"
+                className={cx(ui.control.base, "min-h-24 resize-y")}
+                disabled={busy}
+              />
+            </label>
+
+            <label className="grid gap-2">
+              <span className="text-sm font-medium">MP4 file</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/mp4"
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                disabled={busy}
+                className="sr-only"
+              />
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={busy}
                   className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
                 >
-                  Publish in Admin
-                </Link>
+                  {file ? "Change file" : "Choose MP4"}
+                </button>
+                <div className="text-xs text-muted-foreground">
+                  {file ? (
+                    <>
+                      Selected: <span className="text-foreground">{file.name}</span> (
+                      {Math.round(file.size / 1024)} KB)
+                    </>
+                  ) : (
+                    <>No file selected.</>
+                  )}
+                </div>
+              </div>
+              {file ? (
+                <div className="text-xs text-muted-foreground">
+                  Tip: if upload stalls, keep this tab open and avoid switching networks.
+                </div>
+              ) : null}
+            </label>
+
+            <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+              <div className="font-medium text-foreground">Unlisted by default</div>
+              <div className="mt-1">
+                Your upload stays <span className="text-foreground">unlisted</span> until an admin publishes it.
+                You can always share the direct watch URL.
+              </div>
+              {isAdmin ? (
+                <div className="mt-3">
+                  <Link
+                    href="/admin?mode=videos"
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  >
+                    Publish in Admin
+                  </Link>
+                </div>
+              ) : null}
+            </div>
+
+            {busy ? (
+              <div className="grid gap-2">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>Uploading…</span>
+                  <span>{progress ?? 0}%</span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full bg-accent"
+                    style={{ width: `${progress ?? 0}%` }}
+                  />
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  Keep this tab open until completion.
+                </div>
               </div>
             ) : null}
-          </div>
 
-          {busy ? (
-            <div className="grid gap-2">
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>Uploading…</span>
-                <span>{progress ?? 0}%</span>
-              </div>
-              <div className="h-2 overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full bg-accent"
-                  style={{ width: `${progress ?? 0}%` }}
-                />
-              </div>
-              <div className="text-xs text-muted-foreground">
-                Keep this tab open until completion.
+            <button
+              type="button"
+              disabled={!canSubmit}
+              onClick={() => onSubmit().catch((e) => setError(String(e)))}
+              className={cx(ui.button.base, ui.button.primary, ui.button.md)}
+            >
+              Upload
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-border bg-surface p-5">
+            <div>
+              <div className="text-sm font-medium">Add to group (optional)</div>
+              <div className="mt-1 text-xs text-muted-foreground">
+                Select groups to add this upload after completion.
               </div>
             </div>
-          ) : null}
 
-          <button
-            type="button"
-            disabled={!canSubmit}
-            onClick={() => onSubmit().catch((e) => setError(String(e)))}
-            className={cx(ui.button.base, ui.button.primary, ui.button.md)}
-          >
-            Upload
-          </button>
+            {groupsLoading ? (
+              <div className={cx("mt-4 h-24", ui.skeleton)} />
+            ) : groupsError ? (
+              <div className={cx(ui.banner.base, ui.banner.error, "mt-4")}>
+                <div className="font-medium">Couldn’t load groups</div>
+                <div className="mt-1 text-muted-foreground">{groupsError}</div>
+              </div>
+            ) : null}
+
+            {!groupsLoading && groups.length > 0 ? (
+              <div className="mt-4 max-h-60 space-y-2 overflow-auto pr-2">
+                {groups.map((g) => (
+                  <label key={g.groupId} className="flex cursor-pointer items-center gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
+                    <input
+                      type="checkbox"
+                      className={ui.control.checkbox}
+                      checked={selectedGroupIds.includes(g.groupId)}
+                      onChange={() => toggleGroupId(g.groupId)}
+                      disabled={busy}
+                    />
+                    <span className="text-sm text-foreground">{g.name}</span>
+                  </label>
+                ))}
+              </div>
+            ) : !groupsLoading ? (
+              <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                No groups yet. Create one to start organizing uploads.
+              </div>
+            ) : null}
+
+            <div className="mt-4 grid gap-2">
+              <label className="grid gap-2">
+                <span className="text-xs font-medium text-muted-foreground">
+                  Create group
+                </span>
+                <input
+                  value={createGroupName}
+                  onChange={(e) => setCreateGroupName(e.target.value)}
+                  placeholder="New group name…"
+                  className={ui.control.base}
+                  disabled={busy || createGroupBusy}
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => onCreateGroup().catch(() => {})}
+                disabled={busy || createGroupBusy}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                {createGroupBusy ? "Creating…" : "Create"}
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-border bg-surface p-5">
+            <div>
+              <div className="text-sm font-medium">Recent uploads (this device)</div>
+              <div className="mt-1 text-xs text-muted-foreground">
+                Last 5 uploads saved locally for quick access.
+              </div>
+            </div>
+
+            {recentUploads.length === 0 ? (
+              <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                No recent uploads yet.
+              </div>
+            ) : (
+              <div className="mt-4 space-y-2">
+                {recentUploads.map((u) => (
+                  <Link
+                    key={u.videoId}
+                    href={`/watch/${encodeURIComponent(u.videoId)}`}
+                    className="block rounded-xl border border-border bg-surface-2 p-3 transition hover:bg-surface hover:text-foreground"
+                  >
+                    <div className="text-sm font-medium text-foreground">{u.title}</div>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      /watch/{u.videoId}
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -116,15 +116,19 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   useEffect(() => {
-    setMobileNavOpen(false);
+    queueMicrotask(() => {
+      setMobileNavOpen(false);
+    });
   }, [pathname]);
 
   useEffect(() => {
-    try {
-      setNextPath(`${window.location.pathname}${window.location.search}`);
-    } catch {
-      setNextPath(pathname);
-    }
+    queueMicrotask(() => {
+      try {
+        setNextPath(`${window.location.pathname}${window.location.search}`);
+      } catch {
+        setNextPath(pathname);
+      }
+    });
   }, [pathname]);
 
   const uploadHref = token ? "/upload" : `/login?next=${encodeURIComponent("/upload")}`;
