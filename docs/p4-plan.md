@@ -7,10 +7,12 @@
 - P4 对外口径：**新增功能 ≥ 15（bugfix/纯样式微调不计）**。
 - 不向用户追问；benchmark YouTube，内部决策并记录。
 - 禁止引入评论系统/个性化推荐（不做订阅 feed）。
+- 桌面端强约束：继续使用两侧空间（Watch 两列 + 右侧 rail/Queue 面板），避免回退为“居中窄单列”。
 
 验收口径：
 - 回归门禁（必跑）：`bash ops/qa/acceptance.sh --p0-p7`
 - UX 手动回归（必跑，5 分钟）：`docs/verification.md` 的 “手动 UX 回归检查” 清单
+- 合入 go/no-go：以 QA 的 `--p0-p7` PASS 日志输出为准（见 `docs/verification.md` 的“流程”）
 
 ## P4 Feature Pack（≥15）
 
@@ -79,6 +81,41 @@
      - URL 可复现（例如保留 `q=` + `play=1`）。
    - 验证：手动搜索→Play all→看到 queue + 顺序播放；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-15) **Queue 分享（可选，偏 power-user）**
+15) **Queue 分享链接（可复现深链）**
    - AC：提供 “Copy queue link”：生成包含 videoId 列表的 URL（需长度限制，超限提示）；打开该 URL 可恢复 queue（无需后端）。
    - 验证：手动复制链接→新开标签页→queue 恢复；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
+
+## QA：功能→验证矩阵（P4 1–15）
+
+> 用途：把 “>=15 新功能” 落到可执行的 PASS/FAIL 动作上，供 release/p4 go/no-go 直接复用。
+>
+> 约定：
+> - **回归门禁（必跑）**：`bash ops/qa/acceptance.sh --p0-p7`（P1 不回退）
+> - **通用 UX 回归（必跑，5 分钟）**：`docs/verification.md` “手动 UX 回归检查”（宽屏布局 + 无请求风暴 + 导航不 404 等）
+> - P4 大多是 **纯前端交互/本地状态**，因此不建议在 `ops/qa/smoke.sh` 增加大量新 gate（避免 flaky）；以 **手动 checklist** 为主。
+
+| # | 新功能（用户可感知） | 验证类型 | 自动 gate（命令/ENV） | 手动步骤（简版） | PASS 标准 |
+|---|----------------------|----------|------------------------|------------------|-----------|
+| 1 | 自定义控制条 + 显式回退原生 controls + 键盘可用 | 手动 UX | `bash ops/qa/acceptance.sh --p0-p7` | `/watch/:id`：确认自定义 controls；触发回退→原生 controls 生效；Tab/Space/Enter 可操作 | 可播放/可全屏/可调进度；回退可用；键盘可达主要控件 |
+| 2 | 进度条：已播/缓冲可视化 + 拖拽预览时间 | 手动 UX | 同上 | 拖拽进度条：显示 tooltip 时间；松手后跳转并继续同步进度 | tooltip 正确；跳转成功；无卡死/无请求风暴 |
+| 3 | 双击交互：双击全屏；左右区快退/快进 10s | 手动 UX | 同上 | 双击播放器区域切全屏；双击左右区触发 ±10s；不与单击播放冲突 | 行为符合 AC；有轻反馈；不误触 |
+| 4 | Stats for nerds 面板 | 手动 UX | 同上 | 设置菜单打开/关闭 Stats；查看字段（time/duration/rate/buffered/分辨率等） | 可打开/可关闭；字段显示合理；无 console error |
+| 5 | Loop 开关 + 本地记忆 | 手动 UX | 同上 | 开启 loop；拖到接近结尾验证会从头继续；刷新后 loop 状态仍在 | loop 生效；刷新后状态保持 |
+| 6 | Screenshot（导出当前帧） | 手动 UX | 同上 | 点击 Screenshot：下载 PNG 或复制剪贴板；失败有明确提示 | 得到截图或明确错误提示；不影响播放 |
+| 7 | 音量/静音状态持久化 | 手动 UX | 同上 | 调整音量/静音；刷新页面；再次进入 watch | 音量/静音保留；UI 不遮挡/不回退 |
+| 8 | 错误/缓冲 overlay（可恢复）+ Retry | 手动 UX | 同上 | 模拟失败（断网/过期 playback-url），应出现 overlay；点 Retry 恢复；按 `docs/verification.md` 观察无请求风暴 | overlay 文案明确；Retry 可恢复；无无限刷新 |
+| 9 | 全局 Queue（localStorage 持久化） | 手动 UX | 同上 | 添加 2+ 视频到 queue；刷新/切页；queue 仍存在 | queue 可追加/移除/清空；跨页持久 |
+|10 | 卡片操作：Add to queue / Play next | 手动 UX | 同上 | Browse/Search 视频卡片（⋯/hover）添加到 queue；Play next 插入到下一条 | toast 明确；不破坏主点击路径 |
+|11 | Watch 右侧 Queue 面板（桌面）+ 移动端 drawer | 手动 UX | 同上 | queue 非空时 `/watch/:id` 右侧显示队列；排序/移除；当前项高亮；移动端可折叠 | 面板出现且可操作；当前项高亮；布局为两列 |
+|12 | Up next 优先用 queue；空则回退默认 More videos | 手动 UX | 同上 | queue 有/无两种分支：验证下一条选择来源；暂停时不强制续播 | 选择逻辑符合 AC；不强制续播 |
+|13 | `/queue` 管理页（深链） | 手动 UX | 同上 | 打开 `/queue`：排序/移除/清空；Play from start 进入 watch；未登录可用 | 页面可用且可深链；操作生效 |
+|14 | Search “Play all results”（构建 queue） | 手动 UX | 同上 | 搜索 → Play all：以结果集前 N 条构建 queue；从第一条播放；URL 可复现 | queue 构建正确；可复现；顺序播放 |
+|15 | Queue 分享链接（URL 恢复 queue） | 手动 UX | 同上 | Copy queue link → 新标签页打开 → queue 恢复；超长提示 | 恢复成功；超限提示明确且不崩溃 |
+
+### P4（建议）可选自动化：仅做“稳定、不 flake”的 UI smoke
+
+P4 交互类能力不建议用 `curl` smoke 断言（很容易 flaky）。如果需要把 release/p4 的“无请求风暴/宽屏布局”做成半自动证据，建议仅做：
+- Headless Chrome 截图（用于 PR/报告证据）
+- NetLog 统计（用于判定“同一路径无限循环请求”）
+
+其余 Queue/播放器交互仍建议以手动 checklist 判定 PASS/FAIL（并在 QA report-up 记录结论与截图路径）。
