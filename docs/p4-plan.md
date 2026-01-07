@@ -112,6 +112,26 @@
 |14 | Search “Play all results”（构建 queue） | 手动 UX | 同上 | 搜索 → Play all：以结果集前 N 条构建 queue；从第一条播放；URL 可复现（保留 `q=` + `play=1`） | queue 构建正确；可复现；顺序播放 |
 |15 | Queue 分享链接（URL 恢复 queue） | 手动 UX | 同上 | Copy queue link → 新标签页打开 → queue 恢复；超长提示 | 恢复成功；超限提示明确且不崩溃 |
 
+## QA：P4 手动 UX Checklist（release/p4 go/no-go）
+
+> 目标：在不引入 flaky 自动化的前提下，把 P4 的“播放器 + Queue”关键交互压缩成一次 5–8 分钟的 PASS/FAIL 结论。
+>
+> 前置：
+> - 桌面宽屏（≥1280，推荐 1440/1920）
+> - 至少 2 个已发布视频（方便验证 watch 右侧 rail/queue）
+
+- [ ] **宽屏布局**：App shell 有左侧侧栏；`/watch/:id` 为两列布局，右侧可容纳 rail/queue（不回退居中窄单列）
+- [ ] **控制条 + 回退**：默认自定义 controls 可用；可一键切回原生 `controls`（fallback toggle）且可恢复
+- [ ] **键盘可用**：Tab 可遍历主要控件；Space/Enter 可触发关键按钮（播放/暂停、全屏等）
+- [ ] **Scrub + tooltip**：拖动进度条时显示目标时间 tooltip；松手后跳转成功且继续同步进度
+- [ ] **双击交互**：双击全屏；双击左右区快退/快进 10s（不与单击播放冲突）
+- [ ] **Loop + 音量持久化**：loop toggle 生效且刷新后保持；音量/静音状态刷新后保持
+- [ ] **Screenshot**：可下载 PNG（或复制剪贴板其一）；失败有明确提示且不影响播放
+- [ ] **错误 overlay + Retry**：模拟失败（过期 playback-url/断网）出现 overlay；点击 Retry 可恢复；不会触发无限刷新/请求风暴
+- [ ] **Queue 基本能力**：从卡片 Add to queue / Play next；watch 右侧 queue 面板显示、当前项高亮；可移除/清空/拖拽排序
+- [ ] **Queue 深链/复现**：`/queue` 可管理并 “Play from start”；Copy queue link 可恢复 queue；Search Play all results 生成可复现 URL（`q=` + `play=1`）
+- [ ] **无请求风暴**：页面静置 10s，Network 无同一路径反复循环请求（按 `docs/verification.md` 标准判定）
+
 ### P4（建议）可选自动化：仅做“稳定、不 flake”的 UI smoke
 
 P4 交互类能力不建议用 `curl` smoke 断言（很容易 flaky）。如果需要把 release/p4 的“无请求风暴/宽屏布局”做成半自动证据，建议仅做：
