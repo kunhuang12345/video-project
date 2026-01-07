@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
@@ -63,6 +63,8 @@ async function putWithProgress(params: {
 export default function UploadPage() {
   const router = useRouter();
   const { toast } = useToast();
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -333,16 +335,36 @@ export default function UploadPage() {
           <label className="grid gap-2">
             <span className="text-sm font-medium">MP4 file</span>
             <input
+              ref={fileInputRef}
               type="file"
               accept="video/mp4"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
               disabled={busy}
-              className="block w-full text-sm text-muted-foreground file:mr-4 file:rounded-lg file:border-0 file:bg-accent file:px-3 file:py-2 file:text-sm file:font-medium file:text-accent-foreground hover:file:bg-accent/90"
+              className="sr-only"
             />
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={busy}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                {file ? "Change file" : "Choose MP4"}
+              </button>
+              <div className="text-xs text-muted-foreground">
+                {file ? (
+                  <>
+                    Selected: <span className="text-foreground">{file.name}</span> (
+                    {Math.round(file.size / 1024)} KB)
+                  </>
+                ) : (
+                  <>No file selected.</>
+                )}
+              </div>
+            </div>
             {file ? (
               <div className="text-xs text-muted-foreground">
-                Selected: <span className="text-foreground">{file.name}</span> (
-                {Math.round(file.size / 1024)} KB)
+                Tip: if upload stalls, keep this tab open and avoid switching networks.
               </div>
             ) : null}
           </label>
@@ -387,7 +409,7 @@ export default function UploadPage() {
             type="button"
             disabled={!canSubmit}
             onClick={() => onSubmit().catch((e) => setError(String(e)))}
-            className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition enabled:hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+            className={cx(ui.button.base, ui.button.primary, ui.button.md)}
           >
             Upload
           </button>

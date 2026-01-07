@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
+import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
@@ -52,6 +54,7 @@ function parseVideoId(value: string): string | null {
 
 export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const router = useRouter();
+  const { toast } = useToast();
   const groupPath = `/groups/${encodeURIComponent(groupId)}`;
 
   const [token, setToken] = useState<string | null>(() => getStoredAuthToken());
@@ -65,6 +68,12 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  const [renameValue, setRenameValue] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+
+  const [deleteArmed, setDeleteArmed] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const ownerListHeaders = useMemo(
     () => (authHeader ? { Authorization: authHeader } : undefined),
@@ -113,13 +122,22 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
         const data = (await res.json()) as unknown;
         const mine = extractGroupItems(data).find((g) => g.groupId === groupId) ?? null;
         setOwnerGroup(mine);
-        if (mine?.name) setGroupName(mine.name);
+        if (mine?.name) {
+          setGroupName(mine.name);
+          setRenameValue((prev) => (prev ? prev : mine.name));
+        }
       } catch {
         // ignore
       }
     })();
     return () => ac.abort();
   }, [authHeader, groupId]);
+
+  useEffect(() => {
+    if (!renameValue.trim() && groupName) {
+      setRenameValue(groupName);
+    }
+  }, [groupName, renameValue]);
 
   const ownerVideos = useHybridList<VideoListItem>({
     enabled: Boolean(authHeader && ownerGroup),
@@ -211,6 +229,110 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     [authHeader, groupId, groupPath, router],
   );
 
+  const onRename = useCallback(
+    async (e: FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      if (!authHeader) {
+        router.push(loginHref(groupPath));
+        return;
+      }
+
+      const nextName = renameValue.trim();
+      if (!nextName) {
+        setError("Group name is required.");
+        toast({ variant: "error", title: "Group name is required." });
+        return;
+      }
+      if (nextName.length > 120) {
+        setError("Group name is too long.");
+        toast({ variant: "error", title: "Group name is too long." });
+        return;
+      }
+
+      setRenameBusy(true);
+      setError(null);
+      setNotice(null);
+      setDeleteArmed(false);
+
+      try {
+        const res = await fetch(apiPath(`/v1/me/groups/${encodeURIComponent(groupId)}`), {
+          method: "PATCH",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({ name: nextName }),
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          router.replace(loginHref(groupPath));
+          return;
+        }
+
+        if (!res.ok) {
+          throw new Error(`Rename failed: ${res.status}`);
+        }
+
+        setGroupName(nextName);
+        setOwnerGroup((prev) => (prev ? { ...prev, name: nextName } : prev));
+        setNotice("Renamed.");
+        toast({ variant: "success", title: "Group renamed." });
+      } catch (e2) {
+        const msg = (e2 as Error).message || "Rename failed";
+        setError(msg);
+        toast({ variant: "error", title: "Rename failed.", description: msg });
+      } finally {
+        setRenameBusy(false);
+      }
+    },
+    [authHeader, groupId, groupPath, renameValue, router, toast],
+  );
+
+  const onDelete = useCallback(async () => {
+    if (!authHeader) {
+      router.push(loginHref(groupPath));
+      return;
+    }
+
+    setDeleteBusy(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const res = await fetch(apiPath(`/v1/me/groups/${encodeURIComponent(groupId)}`), {
+        method: "DELETE",
+        headers: { accept: "application/json", Authorization: authHeader },
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref(groupPath));
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error(`Delete failed: ${res.status}`);
+      }
+
+      toast({ variant: "success", title: "Group deleted." });
+      router.push("/groups");
+      router.refresh();
+    } catch (e2) {
+      const msg = (e2 as Error).message || "Delete failed";
+      setError(msg);
+      toast({ variant: "error", title: "Delete failed.", description: msg });
+      setDeleteBusy(false);
+      return;
+    } finally {
+      setDeleteArmed(false);
+      setDeleteBusy(false);
+    }
+  }, [authHeader, groupId, groupPath, router, toast]);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
@@ -291,7 +413,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
             <div>
               <h2 className="text-lg font-semibold">Manage (owner)</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                Add/remove videos by ID. Unpublished videos stay private.
+                Rename/delete your group, and manage which videos are inside.
               </p>
             </div>
             <Link
@@ -302,17 +424,74 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
             </Link>
           </div>
 
+          <div className="grid gap-4 rounded-2xl border border-border bg-surface p-5">
+            <form onSubmit={onRename} className="flex flex-col gap-2 sm:flex-row">
+              <input
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                placeholder="Group name…"
+                className={ui.control.base}
+                disabled={renameBusy || deleteBusy}
+              />
+              <button
+                type="submit"
+                disabled={renameBusy || deleteBusy || renameValue.trim() === (groupName ?? "").trim()}
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+              >
+                {renameBusy ? "Saving…" : "Save name"}
+              </button>
+            </form>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-sm text-muted-foreground">
+                Deleting removes this group but does not delete videos.
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {deleteArmed ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteArmed(false)}
+                      disabled={deleteBusy || renameBusy}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onDelete()}
+                      disabled={deleteBusy || renameBusy}
+                      className={cx(ui.button.base, ui.button.destructive, ui.button.sm)}
+                    >
+                      {deleteBusy ? "Deleting…" : "Confirm delete"}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setDeleteArmed(true)}
+                    disabled={deleteBusy || renameBusy}
+                    className={cx(ui.button.base, ui.button.destructive, ui.button.sm)}
+                  >
+                    Delete group
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
           <form onSubmit={onAdd} className="flex flex-col gap-2 sm:flex-row">
             <input
               value={addValue}
               onChange={(e) => setAddValue(e.target.value)}
               placeholder="Paste /watch/<id> or videoId…"
-              className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ui.control.base}
+              disabled={addBusy}
             />
             <button
               type="submit"
               disabled={addBusy}
-              className="shrink-0 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm, "shrink-0")}
             >
               {addBusy ? "Adding…" : "Add"}
             </button>

@@ -9,6 +9,7 @@ export const ui = {
     base: cx(
       "inline-flex items-center justify-center gap-2 rounded-xl",
       "text-sm font-medium transition",
+      "cursor-pointer",
       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       "disabled:cursor-not-allowed disabled:opacity-50",
     ),
@@ -40,7 +41,7 @@ export const ui = {
       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       "disabled:cursor-not-allowed disabled:opacity-50",
     ),
-    checkbox: cx("size-4 rounded border border-border bg-surface-2"),
+    checkbox: cx("size-4 cursor-pointer rounded border border-border bg-surface-2"),
   },
   banner: {
     base: cx("rounded-2xl border p-4 text-sm text-foreground"),
