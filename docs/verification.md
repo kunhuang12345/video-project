@@ -14,6 +14,19 @@
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-group-cover`
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-pagination`
 
+## 手动 UX 回归检查（建议：每个合入候选做一次）
+
+`ops/qa/acceptance.sh` 主要覆盖 API 合同 + smoke；对 web-only / UX 改动，建议额外做一次 5 分钟手动回归，并在 QA report-up 中注明结果：
+
+- **请求风暴 / 反复刷新**：打开页面后静置 10s，DevTools Network 不应出现同一路径反复 GET 循环（除非明确设计为轮询）。
+  - `/groups/<groupId>`（owner 视角）：不应出现详情/列表反复 GET 循环或页面闪烁。
+  - `/watch/<videoId>`：不应出现进度/详情/列表请求无止境循环。
+  - `/admin?mode=videos|groups`：切换不应 404，不应反复重载/刷请求。
+- **导航不 404**：主要入口（Browse / Groups / Library / Upload / Admin）点击不应 404；`/login` 返回 200。
+- **文案语言一致**：UI 文案保持英文一致（避免中英文混用）。
+- **Console**：0 error（warning 可接受但需记录）。
+- **基本交互**：hover/focus/disabled 状态可见；键盘 Tab 可遍历主要按钮/输入框。
+
 ## 一键跑 P0–P7（推荐）
 
 当你只想“一条命令跑完 P0–P7 Done 门禁”时：
