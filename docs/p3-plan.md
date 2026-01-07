@@ -108,6 +108,48 @@
    - AC：搜索框支持 recent searches 下拉建议（本地存储，最多 5–10 条）；可一键清除；不影响匿名用户使用。
    - 验证：手动搜索 2–3 次→出现建议；清除后不再出现；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
+## P3 验证矩阵（功能 → 验证方式）
+
+> 目标：把“≥15 新功能”落到可执行的 QA 动作上（自动 gate 或明确手动步骤），避免口径争议。
+>
+> 自动 gate 设计原则：
+> - 只覆盖 **API 合同/稳定行为**（适合写到 `ops/qa/smoke.sh`）。
+> - UI/布局/交互依然以 `docs/verification.md` 的 5 分钟手动回归为准（可选 Playwright 另起 opt-in）。
+
+| # | 新功能（用户可感知） | 验证类型 | 自动 gate（命令/ENV） | 手动步骤（简版） | PASS 标准 |
+|---|----------------------|----------|------------------------|------------------|-----------|
+| 1 | Studio 入口（路由守卫 + 宽屏布局） | 手动 UX | — | 登录→访问 `/studio`；未登录访问应跳 `/login?next=...` | 布局不回退为窄居中单列；路由/重定向稳定 |
+| 2 | Studio 我的视频列表（`/v1/me/videos`） | 自动 + 手动 | `--p3-studio` → `EXPECT_P3_STUDIO=1` | 上传 1 个视频→`/studio` 可见 | `GET /v1/me/videos` 返回可渲染的 items（含 title/thumbnail/status/createdAt） |
+| 3 | Studio 搜索（q）+ URL 可复现 | 自动 + 手动 | `--p3-studio` → `EXPECT_P3_STUDIO=1` | `/studio?q=...` 刷新/复制 URL 复现 | `GET /v1/me/videos?q=...` 结果稳定，空结果有 empty state |
+| 4 | Studio 状态筛选（status） | 自动 + 手动 | `--p3-studio-status` → `EXPECT_P3_STUDIO_STATUS_FILTER=1` | 切换 All/Uploading/Ready/Published | `GET /v1/me/videos?status=...` 过滤正确（不会混入其他状态） |
+| 5 | Studio 单视频操作（Open/Copy/Delete） | 自动 + 手动 | `--p3-studio` → `EXPECT_P3_STUDIO=1` | Delete 二次确认后，`/watch/:id` 404 | `DELETE /v1/me/videos/:videoId` 204；删除后 video/playback-url 404 |
+| 6 | Studio 批量选择 + 批量删除 | 手动 UX | — | 选择 2–3 个视频批量删除 | 成功/失败/跳过有 summary；失败原因可读 |
+| 7 | Studio 编辑 title/description（bonus） | 自动 + 手动 | `--p3-studio-edit` → `EXPECT_P3_STUDIO_EDIT=1` | 编辑→刷新仍生效；watch 展示一致 | `PATCH /v1/me/videos/:videoId` 生效且权限/404/403 行为稳定 |
+| 8 | Upload 拖拽上传 | 手动 UX | — | `/upload` 拖拽 MP4 上传 | 非 mp4/空文件提示清晰；成功后可播放 |
+| 9 | Library Tabs + 深链（bonus） | 手动 UX | — | `/library?tab=continue|later` 刷新复现 | 深链稳定；默认仍可看到两块内容 |
+| 10 | Watch Later 返回元数据（真卡片） | 自动 + 手动 | `--p3-library-meta` → `EXPECT_P3_LIBRARY_META=1` | 加入 Watch Later→`/library` 展示真实标题/封面 | `GET /v1/me/watch-later` items 含 title/thumbnailUrl/status 等字段 |
+| 11 | Continue Watching 返回元数据（真卡片） | 自动 + 手动 | `--p3-library-meta` → `EXPECT_P3_LIBRARY_META=1` | 播放一段→`/library` 展示 Resume 卡片 | `GET /v1/me/continue-watching` items 含 progress + title/thumbnailUrl 等字段 |
+| 12 | Continue Watching 清除进度（Start over/Remove） | 手动 UX（API 已覆盖） | `--p0-p7`（含 P6） | 在 `/library` 清除后刷新仍清除 | UI 行为正确；无请求风暴；API 语义不回退 |
+| 13 | Watch Later 一键清空 | 自动 + 手动 | `--p3-library-clear` → `EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER=1` | 加入 2 个→清空→检查无请求风暴 | `DELETE /v1/me/watch-later` 清空稳定；前端不做 N 次删除 |
+| 14 | Library 进度条（bonus） | 手动 UX | — | 播放 10s→`/library` 看到进度条 | 进度条表达 position/duration，移动端可简化 |
+| 15 | Browse：Continue Watching rail | 手动 UX（API 已覆盖） | `--p0-p7`（含 P6） | 登录→首页顶部出现 rail | rail 可点进 `/watch/:id` 并从上次位置恢复 |
+| 16 | Browse：Watch Later rail | 手动 UX（API 已覆盖） | `--p0-p7`（含 P6） | 登录→首页出现 rail + “View all” 深链 | rail/深链稳定；不引入请求风暴 |
+| 17 | Search：命中词高亮 | 手动 UX | — | 搜索→标题/描述高亮 | 不注入 HTML；可访问性不破坏 |
+| 18 | Search：Recent searches（本地建议 + 清除） | 手动 UX | — | 搜索 2–3 次→建议→清除 | 本地存储 ≤10；清除后不再出现 |
+
+## 建议新增 opt-in QA gates（P3）
+
+> 供 QA 在 `release/p3` 上做最终 go/no-go 时叠加使用：
+>
+> - 基线回归：`bash ops/qa/acceptance.sh --p0-p7`
+> - P3 opt-ins：`bash ops/qa/acceptance.sh --p3-studio --p3-library-meta --p3-library-clear`
+
+- `--p3-studio`（`EXPECT_P3_STUDIO=1`）：覆盖 Studio 依赖的核心 API 合同（`GET /v1/me/videos` + `q`，`DELETE /v1/me/videos/:id`）。
+- `--p3-studio-status`（`EXPECT_P3_STUDIO_STATUS_FILTER=1`）：覆盖 `GET /v1/me/videos?status=...` 状态筛选语义。
+- `--p3-studio-edit`（`EXPECT_P3_STUDIO_EDIT=1`）：覆盖 `PATCH /v1/me/videos/:id`（title/description）权限与一致性。
+- `--p3-library-meta`（`EXPECT_P3_LIBRARY_META=1`）：覆盖 `GET /v1/me/watch-later` / `GET /v1/me/continue-watching` 返回元数据字段（真卡片所需）。
+- `--p3-library-clear`（`EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER=1`）：覆盖 `DELETE /v1/me/watch-later` 一键清空（避免前端 N 次删除导致请求风暴）。
+
 ## 交付策略（整包集成）
 
 - Dev 并行实现（避免互相阻塞），但对 `master` 的合入/上线必须按“整包”一次性集成：先汇总到 `release/p3`，再由 QA 进行一次性全量回归/验收，最后合入 `master`。

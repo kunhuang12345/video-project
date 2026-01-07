@@ -16,6 +16,11 @@ Optional:
   --p0-p7        One-shot integrated P0–P7 gate. Implies: --no-admin-key + --thumbnails + --p45-all + --p45-avatar + --p6-all + --p7-all.
   --p1           Alias of --p0-p7.
   --p2-watch-groups Enable P2 watch groups endpoint gate in smoke (GET /v1/me/videos/:videoId/groups).
+  --p3-studio    Enable P3 Studio API gate in smoke (GET /v1/me/videos + DELETE /v1/me/videos/:videoId).
+  --p3-studio-status Enable P3 Studio status filter gate in smoke (GET /v1/me/videos?status=...).
+  --p3-studio-edit Enable P3 Studio edit gate in smoke (PATCH /v1/me/videos/:videoId).
+  --p3-library-meta Enable P3 Library metadata gate in smoke (watch-later/continue-watching return video metadata).
+  --p3-library-clear Enable P3 Library clear-watch-later gate in smoke (DELETE /v1/me/watch-later).
   --p45-all      Enable P45 gates (register/profile/password/admin users). (Note: avatar is separate; use --p45-avatar.)
   --p6-all       Enable P6 gates (watch later / watch progress / continue watching).
   --p7-all       Enable P7 gates (groups cover + pagination invariants + admin bulk/publish-all).
@@ -43,6 +48,11 @@ USAGE
 THUMBNAILS=0
 NO_ADMIN_KEY=0
 P2_WATCH_GROUPS=0
+P3_STUDIO=0
+P3_STUDIO_STATUS_FILTER=0
+P3_STUDIO_EDIT=0
+P3_LIBRARY_META=0
+P3_LIBRARY_CLEAR_WATCH_LATER=0
 P45_AVATAR=0
 P45_ALL=0
 P6_ALL=0
@@ -77,6 +87,11 @@ while [[ $# -gt 0 ]]; do
     --p0-p7) P0_P7=1; shift ;;
     --p1) P0_P7=1; shift ;;
     --p2-watch-groups) P2_WATCH_GROUPS=1; shift ;;
+    --p3-studio) P3_STUDIO=1; shift ;;
+    --p3-studio-status) P3_STUDIO_STATUS_FILTER=1; shift ;;
+    --p3-studio-edit) P3_STUDIO_EDIT=1; shift ;;
+    --p3-library-meta) P3_LIBRARY_META=1; shift ;;
+    --p3-library-clear) P3_LIBRARY_CLEAR_WATCH_LATER=1; shift ;;
     --p45|--p45-all) P45_ALL=1; shift ;;
     --p6|--p6-all) P6_ALL=1; shift ;;
     --p7|--p7-all) P7_ALL=1; shift ;;
@@ -163,6 +178,11 @@ fi
 echo "API_PORT=$API_PORT WEB_PORT=$WEB_PORT MINIO_PORT=$MINIO_PORT"
 echo "THUMBNAILS=$THUMBNAILS"
 echo "P2_WATCH_GROUPS=$P2_WATCH_GROUPS"
+echo "P3_STUDIO=$P3_STUDIO"
+echo "P3_STUDIO_STATUS_FILTER=$P3_STUDIO_STATUS_FILTER"
+echo "P3_STUDIO_EDIT=$P3_STUDIO_EDIT"
+echo "P3_LIBRARY_META=$P3_LIBRARY_META"
+echo "P3_LIBRARY_CLEAR_WATCH_LATER=$P3_LIBRARY_CLEAR_WATCH_LATER"
 echo "P45_AVATAR=$P45_AVATAR"
 echo "P45_ALL=$P45_ALL"
 echo "P6_ALL=$P6_ALL"
@@ -224,6 +244,28 @@ if [[ "$P2_WATCH_GROUPS" == "1" ]]; then
     exit 1
   fi
   smoke_env_args+=(-e "EXPECT_P2_WATCH_VIDEO_GROUPS=1")
+fi
+
+if [[ "$P3_STUDIO" == "1" || "$P3_STUDIO_STATUS_FILTER" == "1" || "$P3_STUDIO_EDIT" == "1" || "$P3_LIBRARY_META" == "1" || "$P3_LIBRARY_CLEAR_WATCH_LATER" == "1" ]]; then
+  if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
+    echo "❌ P3 gates require AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
+    exit 1
+  fi
+fi
+if [[ "$P3_STUDIO" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_P3_STUDIO=1")
+fi
+if [[ "$P3_STUDIO_STATUS_FILTER" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_P3_STUDIO_STATUS_FILTER=1")
+fi
+if [[ "$P3_STUDIO_EDIT" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_P3_STUDIO_EDIT=1")
+fi
+if [[ "$P3_LIBRARY_META" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_P3_LIBRARY_META=1")
+fi
+if [[ "$P3_LIBRARY_CLEAR_WATCH_LATER" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER=1")
 fi
 
 if [[ "$P7_GROUP_COVER" == "1" ]]; then

@@ -52,6 +52,13 @@ EXPECT_P6_RESUME="${EXPECT_P6_RESUME:-0}"
 # Phase 2 (Watch) opt-in gate (disabled by default until promoted).
 EXPECT_P2_WATCH_VIDEO_GROUPS="${EXPECT_P2_WATCH_VIDEO_GROUPS:-0}"
 
+# P3 (post P0–P7): Studio + Library opt-in gates (disabled by default until promoted).
+EXPECT_P3_STUDIO="${EXPECT_P3_STUDIO:-0}"
+EXPECT_P3_STUDIO_STATUS_FILTER="${EXPECT_P3_STUDIO_STATUS_FILTER:-0}"
+EXPECT_P3_STUDIO_EDIT="${EXPECT_P3_STUDIO_EDIT:-0}"
+EXPECT_P3_LIBRARY_META="${EXPECT_P3_LIBRARY_META:-0}"
+EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER="${EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER:-0}"
+
 # Phase 7 (Groups + Unified Home/Search) opt-in gates (disabled by default until promoted).
 EXPECT_P7_GROUP_COVER="${EXPECT_P7_GROUP_COVER:-0}"
 EXPECT_P7_PAGINATION="${EXPECT_P7_PAGINATION:-0}"
@@ -308,6 +315,11 @@ echo "WEB_BASE_URL=${WEB_BASE_URL}"
 echo "MINIO_BASE_URL=${MINIO_BASE_URL}"
 echo "EXPECT_THUMBNAILS=${EXPECT_THUMBNAILS}"
 echo "EXPECT_P2_WATCH_VIDEO_GROUPS=${EXPECT_P2_WATCH_VIDEO_GROUPS}"
+echo "EXPECT_P3_STUDIO=${EXPECT_P3_STUDIO}"
+echo "EXPECT_P3_STUDIO_STATUS_FILTER=${EXPECT_P3_STUDIO_STATUS_FILTER}"
+echo "EXPECT_P3_STUDIO_EDIT=${EXPECT_P3_STUDIO_EDIT}"
+echo "EXPECT_P3_LIBRARY_META=${EXPECT_P3_LIBRARY_META}"
+echo "EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER=${EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER}"
 echo "EXPECT_P7_GROUP_COVER=${EXPECT_P7_GROUP_COVER}"
 echo "EXPECT_P7_PAGINATION=${EXPECT_P7_PAGINATION}"
 echo "EXPECT_P7_ADMIN=${EXPECT_P7_ADMIN}"
@@ -731,17 +743,17 @@ fi
 p6_user_header="$(p45_user_auth_header)"
 p6_seed_video_id="${SEED_DEMO_VIDEO_ID}"
 
-if [ "${EXPECT_P6_WATCH_LATER}" = "1" ] || [ "${EXPECT_P6_CONTINUE_WATCHING}" = "1" ] || [ "${EXPECT_P6_RESUME}" = "1" ]; then
+if [ "${EXPECT_P6_WATCH_LATER}" = "1" ] || [ "${EXPECT_P6_CONTINUE_WATCHING}" = "1" ] || [ "${EXPECT_P6_RESUME}" = "1" ] || [ "${EXPECT_P3_LIBRARY_META}" = "1" ] || [ "${EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER}" = "1" ]; then
   if [ "${auth_available}" != "true" ]; then
-    echo "❌ Phase 6 gates require auth endpoints" >&2
+    echo "❌ Phase 6 / P3 library gates require auth endpoints" >&2
     exit 1
   fi
   if [ -z "${p6_user_header}" ]; then
-    echo "❌ Phase 6 gates require a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    echo "❌ Phase 6 / P3 library gates require a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
     exit 1
   fi
   if [ "${SEED_DEMO}" != "true" ]; then
-    echo "❌ Phase 6 gates expect SEED_DEMO=true (need a stable videoId to test)" >&2
+    echo "❌ Phase 6 / P3 library gates expect SEED_DEMO=true (need a stable videoId to test)" >&2
     exit 1
   fi
 fi
@@ -793,6 +805,48 @@ if [ "${EXPECT_P6_CONTINUE_WATCHING}" = "1" ]; then
 
   prog_code="$(http_code -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-progress/${p6_seed_video_id}")"
   [ "${prog_code}" = "404" ] || { echo "❌ expected GET watch-progress to be 404 after completion, got ${prog_code}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_P3_LIBRARY_META}" = "1" ]; then
+  echo "▶ P3 library metadata (opt-in): watch-later/continue-watching return video metadata"
+
+  [ "$(http_code -X PUT -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later/${p6_seed_video_id}")" = "200" ] || exit 1
+  wl_meta_json="$(curl -fsS -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later?limit=100")"
+  printf '%s' "${wl_meta_json}" | grep -q "\"videoId\":\"${p6_seed_video_id}\"" || { echo "❌ expected seed video to appear in watch-later list (for P3 meta gate)" >&2; exit 1; }
+  printf '%s' "${wl_meta_json}" | grep -q "\"title\"" || { echo "❌ expected watch-later items to include title (P3 meta gate)" >&2; echo "${wl_meta_json}" >&2; exit 1; }
+  printf '%s' "${wl_meta_json}" | grep -q "\"thumbnailUrl\"" || { echo "❌ expected watch-later items to include thumbnailUrl (P3 meta gate)" >&2; echo "${wl_meta_json}" >&2; exit 1; }
+
+  [ "$(http_code -X PUT -H "${p6_user_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"positionSeconds":10,"durationSeconds":100}' \
+    "${API_BASE_URL}/v1/me/watch-progress/${p6_seed_video_id}")" = "200" ] || exit 1
+  cw_meta_json="$(curl -fsS -H "${p6_user_header}" "${API_BASE_URL}/v1/me/continue-watching?limit=100")"
+  printf '%s' "${cw_meta_json}" | grep -q "\"videoId\":\"${p6_seed_video_id}\"" || { echo "❌ expected seed video to appear in continue-watching list (for P3 meta gate)" >&2; exit 1; }
+  printf '%s' "${cw_meta_json}" | grep -q "\"title\"" || { echo "❌ expected continue-watching items to include title (P3 meta gate)" >&2; echo "${cw_meta_json}" >&2; exit 1; }
+  printf '%s' "${cw_meta_json}" | grep -q "\"thumbnailUrl\"" || { echo "❌ expected continue-watching items to include thumbnailUrl (P3 meta gate)" >&2; echo "${cw_meta_json}" >&2; exit 1; }
+
+  # Best-effort cleanup so repeated runs remain stable.
+  http_code -X DELETE -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later/${p6_seed_video_id}" >/dev/null || true
+  http_code -X PUT -H "${p6_user_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"positionSeconds":100,"durationSeconds":100}' \
+    "${API_BASE_URL}/v1/me/watch-progress/${p6_seed_video_id}" >/dev/null || true
+fi
+
+if [ "${EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER}" = "1" ]; then
+  echo "▶ P3 library clear watch-later (opt-in): DELETE /v1/me/watch-later clears all"
+
+  [ "$(http_code -X PUT -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later/${p6_seed_video_id}")" = "200" ] || exit 1
+  clear_code="$(http_code -X DELETE -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later")"
+  if [ "${clear_code}" != "200" ]; then
+    echo "❌ expected 200 for DELETE /v1/me/watch-later, got ${clear_code}" >&2
+    exit 1
+  fi
+
+  wl_after_json="$(curl -fsS -H "${p6_user_header}" "${API_BASE_URL}/v1/me/watch-later?limit=100")"
+  if printf '%s' "${wl_after_json}" | grep -q "\"videoId\":\"${p6_seed_video_id}\""; then
+    echo "❌ expected watch-later list to be cleared (seed video should not remain)" >&2
+    echo "${wl_after_json}" >&2
+    exit 1
+  fi
 fi
 
 if [ "${SEED_DEMO}" != "true" ]; then
@@ -879,6 +933,168 @@ echo "▶ unlisted by default (not in public list until published)"
 if curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}"; then
   echo "❌ uploaded video unexpectedly appears in public list before publish" >&2
   exit 1
+fi
+
+if [ "${EXPECT_P3_STUDIO}" = "1" ] || [ "${EXPECT_P3_STUDIO_STATUS_FILTER}" = "1" ] || [ "${EXPECT_P3_STUDIO_EDIT}" = "1" ]; then
+  if [ "${auth_available}" != "true" ]; then
+    echo "❌ P3 Studio gates require auth endpoints" >&2
+    exit 1
+  fi
+  if [ -z "${auth_header}" ]; then
+    echo "❌ P3 Studio gates require a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+fi
+
+if [ "${EXPECT_P3_STUDIO}" = "1" ]; then
+  echo "▶ P3 Studio (opt-in): me/videos list + search + delete"
+
+  p3_id="$(date +%s)"
+  p3_title="qa p3 studio ${p3_id}"
+  p3_create_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"${p3_title}\",\"description\":\"p3 studio gate\"}")"
+  p3_video_id="$(extract_json_string videoId "${p3_create_json}")"
+  if [ -z "${p3_video_id}" ]; then
+    echo "❌ P3 Studio: could not extract videoId from create response" >&2
+    echo "${p3_create_json}" >&2
+    exit 1
+  fi
+
+  me_list_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/videos?limit=50&q=${p3_id}")"
+  printf '%s' "${me_list_json}" | grep -q "\"videoId\":\"${p3_video_id}\"" || { echo "❌ P3 Studio: expected created video to appear in /v1/me/videos?q=${p3_id}" >&2; echo "${me_list_json}" >&2; exit 1; }
+  printf '%s' "${me_list_json}" | grep -q "\"title\":\"${p3_title}\"" || { echo "❌ P3 Studio: expected /v1/me/videos to include title" >&2; echo "${me_list_json}" >&2; exit 1; }
+  printf '%s' "${me_list_json}" | grep -q "\"createdAt\"" || { echo "❌ P3 Studio: expected /v1/me/videos items to include createdAt" >&2; echo "${me_list_json}" >&2; exit 1; }
+  printf '%s' "${me_list_json}" | grep -q "\"status\"" || { echo "❌ P3 Studio: expected /v1/me/videos items to include status" >&2; echo "${me_list_json}" >&2; exit 1; }
+  printf '%s' "${me_list_json}" | grep -q "\"thumbnailUrl\"" || { echo "❌ P3 Studio: expected /v1/me/videos items to include thumbnailUrl (string or null)" >&2; echo "${me_list_json}" >&2; exit 1; }
+
+  del_code="$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/videos/${p3_video_id}")"
+  [ "${del_code}" = "204" ] || { echo "❌ P3 Studio: expected 204 for DELETE /v1/me/videos/:id, got ${del_code}" >&2; exit 1; }
+  [ "$(http_code "${API_BASE_URL}/v1/videos/${p3_video_id}")" = "404" ] || { echo "❌ P3 Studio: expected GET /v1/videos/:id to be 404 after delete" >&2; exit 1; }
+  [ "$(http_code "${API_BASE_URL}/v1/videos/${p3_video_id}/playback-url")" = "404" ] || { echo "❌ P3 Studio: expected GET /v1/videos/:id/playback-url to be 404 after delete" >&2; exit 1; }
+
+  me_list_json2="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/videos?limit=50&q=${p3_id}")"
+  if printf '%s' "${me_list_json2}" | grep -q "\"videoId\":\"${p3_video_id}\""; then
+    echo "❌ P3 Studio: deleted video still appears in /v1/me/videos?q=${p3_id}" >&2
+    echo "${me_list_json2}" >&2
+    exit 1
+  fi
+fi
+
+if [ "${EXPECT_P3_STUDIO_STATUS_FILTER}" = "1" ]; then
+  echo "▶ P3 Studio status filter (opt-in): GET /v1/me/videos?status=..."
+
+  p3_status_id="$(date +%s)"
+
+  p3_upload_complete_video() {
+    vid="$1"
+
+    p3_upload_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${vid}/upload-url" \
+      -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+      -d '{}')"
+    p3_upload_id="$(extract_json_string uploadId "${p3_upload_json}")"
+    p3_put_url="$(extract_json_string url "${p3_upload_json}")"
+    if [ -z "${p3_upload_id}" ] || [ -z "${p3_put_url}" ]; then
+      return 1
+    fi
+
+    p3_put_without_scheme="${p3_put_url#http://}"
+    p3_put_without_scheme="${p3_put_without_scheme#https://}"
+    p3_put_signed_host="${p3_put_without_scheme%%/*}"
+    p3_put_rest="${p3_put_without_scheme#*/}"
+    if [ -z "${p3_put_signed_host}" ] || [ "${p3_put_rest}" = "${p3_put_without_scheme}" ]; then
+      return 1
+    fi
+    p3_put_path_query="/${p3_put_rest}"
+
+    curl -fsS -X PUT -H "Host: ${p3_put_signed_host}" -H 'Content-Type: video/mp4' --upload-file "${seed_tmp_mp4}" "${MINIO_BASE_URL}${p3_put_path_query}" >/dev/null
+
+    p3_complete_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${vid}/upload-complete" \
+      -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+      -d "{\"uploadId\":\"${p3_upload_id}\"}")"
+    p3_complete_status="$(extract_json_string status "${p3_complete_json}")"
+    [ "${p3_complete_status}" = "ready" ]
+  }
+
+  ready_title="qa p3 studio status ready ${p3_status_id}"
+  ready_create_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"${ready_title}\",\"description\":\"\"}")"
+  ready_vid="$(extract_json_string videoId "${ready_create_json}")"
+  if [ -z "${ready_vid}" ] || ! p3_upload_complete_video "${ready_vid}"; then
+    echo "❌ P3 Studio status gate: failed to create+upload ready video" >&2
+    echo "${ready_create_json}" >&2
+    exit 1
+  fi
+
+  pub_title="qa p3 studio status published ${p3_status_id}"
+  pub_create_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"${pub_title}\",\"description\":\"\"}")"
+  pub_vid="$(extract_json_string videoId "${pub_create_json}")"
+  if [ -z "${pub_vid}" ] || ! p3_upload_complete_video "${pub_vid}"; then
+    echo "❌ P3 Studio status gate: failed to create+upload publishable video" >&2
+    echo "${pub_create_json}" >&2
+    admin_curl -X DELETE "${API_BASE_URL}/v1/admin/videos/${ready_vid}" -o /dev/null -w '%{http_code}\n' >/dev/null 2>&1 || true
+    exit 1
+  fi
+  admin_curl -X POST "${API_BASE_URL}/v1/videos/${pub_vid}/publish" >/dev/null
+
+  published_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/videos?limit=50&q=${p3_status_id}&status=published")"
+  printf '%s' "${published_json}" | grep -q "\"videoId\":\"${pub_vid}\"" || { echo "❌ expected published video to appear in /v1/me/videos?status=published" >&2; echo "${published_json}" >&2; exit 1; }
+  if printf '%s' "${published_json}" | grep -q "\"videoId\":\"${ready_vid}\""; then
+    echo "❌ expected ready video to be excluded from /v1/me/videos?status=published" >&2
+    echo "${published_json}" >&2
+    exit 1
+  fi
+
+  ready_json2="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/videos?limit=50&q=${p3_status_id}&status=ready")"
+  printf '%s' "${ready_json2}" | grep -q "\"videoId\":\"${ready_vid}\"" || { echo "❌ expected ready video to appear in /v1/me/videos?status=ready" >&2; echo "${ready_json2}" >&2; exit 1; }
+  if printf '%s' "${ready_json2}" | grep -q "\"videoId\":\"${pub_vid}\""; then
+    echo "❌ expected published video to be excluded from /v1/me/videos?status=ready" >&2
+    echo "${ready_json2}" >&2
+    exit 1
+  fi
+
+  admin_curl -X DELETE "${API_BASE_URL}/v1/admin/videos/${ready_vid}" -o /dev/null -w '%{http_code}\n' | grep -q '^204$' || exit 1
+  admin_curl -X DELETE "${API_BASE_URL}/v1/admin/videos/${pub_vid}" -o /dev/null -w '%{http_code}\n' | grep -q '^204$' || exit 1
+fi
+
+if [ "${EXPECT_P3_STUDIO_EDIT}" = "1" ]; then
+  echo "▶ P3 Studio edit (opt-in): PATCH /v1/me/videos/:id updates title/description"
+
+  p3_edit_id="$(date +%s)"
+  edit_old_title="qa p3 studio edit old ${p3_edit_id}"
+  edit_new_title="qa p3 studio edit new ${p3_edit_id}"
+
+  edit_create_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"${edit_old_title}\",\"description\":\"old\"}")"
+  edit_vid="$(extract_json_string videoId "${edit_create_json}")"
+  if [ -z "${edit_vid}" ]; then
+    echo "❌ P3 Studio edit gate: could not extract videoId from create response" >&2
+    echo "${edit_create_json}" >&2
+    exit 1
+  fi
+
+  patch_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/videos/${edit_vid}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"${edit_new_title}\",\"description\":\"new\"}")"
+  case "${patch_code}" in
+    200|204) : ;;
+    *)
+      echo "❌ expected 200/204 for PATCH /v1/me/videos/:id, got ${patch_code}" >&2
+      admin_curl -X DELETE "${API_BASE_URL}/v1/admin/videos/${edit_vid}" -o /dev/null -w '%{http_code}\n' >/dev/null 2>&1 || true
+      exit 1
+      ;;
+  esac
+
+  edit_q="edit%20new%20${p3_edit_id}"
+  me_edit_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/videos?limit=50&q=${edit_q}")"
+  printf '%s' "${me_edit_json}" | grep -q "\"videoId\":\"${edit_vid}\"" || { echo "❌ expected edited video to appear in /v1/me/videos?q=${edit_q}" >&2; echo "${me_edit_json}" >&2; exit 1; }
+  printf '%s' "${me_edit_json}" | grep -q "\"title\":\"${edit_new_title}\"" || { echo "❌ expected /v1/me/videos to reflect updated title" >&2; echo "${me_edit_json}" >&2; exit 1; }
+
+  admin_curl -X DELETE "${API_BASE_URL}/v1/admin/videos/${edit_vid}" -o /dev/null -w '%{http_code}\n' | grep -q '^204$' || exit 1
 fi
 
 if [ "${EXPECT_P7_ADMIN}" = "1" ]; then
