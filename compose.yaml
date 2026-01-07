@@ -123,6 +123,7 @@ services:
         ]
       interval: 2s
       timeout: 5s
+      start_period: 60s
       retries: 30
     restart: unless-stopped
 

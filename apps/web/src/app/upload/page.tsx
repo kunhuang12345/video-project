@@ -26,6 +26,13 @@ type UploadUrlResponse = {
   headers?: Record<string, string>;
 };
 
+type AuthMeResponse = {
+  user?: {
+    isAdmin?: boolean;
+    is_admin?: boolean;
+  };
+};
+
 async function putWithProgress(params: {
   url: string;
   file: File;
@@ -65,6 +72,7 @@ export default function UploadPage() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
     const stored = getStoredAuthToken();
@@ -80,6 +88,37 @@ export default function UploadPage() {
     () => (token ? bearerToken(token) : null),
     [token],
   );
+
+  useEffect(() => {
+    if (!authHeader) return;
+    const ac = new AbortController();
+
+    (async () => {
+      try {
+        const res = await fetch("/api/v1/auth/me", {
+          signal: ac.signal,
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          setIsAdmin(false);
+          return;
+        }
+        if (!res.ok) {
+          setIsAdmin(false);
+          return;
+        }
+        const auth = (await res.json()) as AuthMeResponse;
+        const raw = auth?.user?.isAdmin ?? auth?.user?.is_admin;
+        setIsAdmin(Boolean(raw));
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") setIsAdmin(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader]);
 
   const canSubmit = useMemo(() => {
     if (busy) return false;
@@ -299,15 +338,21 @@ export default function UploadPage() {
           </label>
 
           <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
-            After upload, the video is <span className="text-foreground">unlisted</span> until you publish it.
-            Publish from{" "}
-            <Link
-              className="text-foreground underline underline-offset-4 hover:opacity-90"
-              href="/admin"
-            >
-              Admin
-            </Link>{" "}
-            (demo admin) or share the direct watch URL.
+            <div className="font-medium text-foreground">Unlisted by default</div>
+            <div className="mt-1">
+              Your upload stays <span className="text-foreground">unlisted</span> until an admin publishes it.
+              You can always share the direct watch URL.
+            </div>
+            {isAdmin ? (
+              <div className="mt-3">
+                <Link
+                  href="/admin?mode=videos"
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  Publish in Admin
+                </Link>
+              </div>
+            ) : null}
           </div>
 
           {busy ? (
