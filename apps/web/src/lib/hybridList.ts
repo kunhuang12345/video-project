@@ -48,6 +48,7 @@ export function useHybridList<T>({
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [cursorSupported, setCursorSupported] = useState<boolean | null>(null);
   const cursorSupportedRef = useRef<boolean | null>(null);
+  const onDataRef = useRef<typeof onData>(onData);
 
   const limit = Math.min(pageSize * page, maxLimit);
   const baseParams = useMemo(() => new URLSearchParams(baseQuery), [baseQuery]);
@@ -63,6 +64,10 @@ export function useHybridList<T>({
     setCursorSupported(null);
     cursorSupportedRef.current = null;
   }, [key]);
+
+  useEffect(() => {
+    onDataRef.current = onData;
+  }, [onData]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -121,7 +126,7 @@ export function useHybridList<T>({
         }
 
         const data = (await res.json()) as unknown;
-        onData?.(data);
+        onDataRef.current?.(data);
         const next = extractNextCursor(data);
         const parsed = extractItems(data);
 
@@ -159,7 +164,6 @@ export function useHybridList<T>({
     limit,
     notFoundMessage,
     onForbidden,
-    onData,
     onUnauthorized,
     page,
     pageSize,
