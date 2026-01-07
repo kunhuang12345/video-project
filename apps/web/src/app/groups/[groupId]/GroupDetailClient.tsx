@@ -430,13 +430,13 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
                 value={renameValue}
                 onChange={(e) => setRenameValue(e.target.value)}
                 placeholder="Group name…"
-                className={ui.control.base}
+                className={cx(ui.control.base, "sm:min-w-0 sm:flex-1")}
                 disabled={renameBusy || deleteBusy}
               />
               <button
                 type="submit"
                 disabled={renameBusy || deleteBusy || renameValue.trim() === (groupName ?? "").trim()}
-                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm, "shrink-0 whitespace-nowrap")}
               >
                 {renameBusy ? "Saving…" : "Save name"}
               </button>
