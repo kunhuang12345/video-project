@@ -55,7 +55,7 @@ function MoreVideoRow({ video }: { video: VideoListItem }) {
       href={`/watch/${encodeURIComponent(video.videoId)}`}
       className="group flex gap-3 rounded-2xl border border-border bg-surface p-3 transition hover:border-muted-foreground/40 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <div className="w-40 shrink-0 overflow-hidden rounded-xl border border-border bg-surface-2">
+      <div className="w-32 shrink-0 overflow-hidden rounded-xl border border-border bg-surface-2 sm:w-40">
         <VideoCover thumbnailUrl={video.thumbnailUrl} />
       </div>
       <div className="min-w-0">
@@ -569,6 +569,12 @@ export default function WatchClient({ videoId }: { videoId: string }) {
             {video.description ? (
               <div className="text-sm text-muted-foreground">{video.description}</div>
             ) : null}
+            {authHeader && resumeAt && resumeAt > 0 ? (
+              <div className="text-xs text-muted-foreground">
+                Resume available at{" "}
+                <span className="text-foreground">{formatSeconds(resumeAt)}</span>.
+              </div>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -579,7 +585,7 @@ export default function WatchClient({ videoId }: { videoId: string }) {
                 disabled={watchLaterBusy}
                 className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {watchLater === true ? "Saved" : "Watch later"}
+                {watchLater === true ? "★ Saved" : "☆ Watch later"}
               </button>
             ) : (
               <Link
@@ -712,8 +718,11 @@ export default function WatchClient({ videoId }: { videoId: string }) {
       </div>
 
       {showMoreRail ? (
-        <aside className="space-y-4">
-          <div className="text-sm font-semibold">More videos</div>
+        <aside className="space-y-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-auto lg:pr-1">
+          <div className="flex items-baseline justify-between gap-3">
+            <div className="text-sm font-semibold">More videos</div>
+            <div className="text-xs text-muted-foreground">Latest</div>
+          </div>
           {moreVideos.loading ? (
             <div className="space-y-3">
               {Array.from({ length: 4 }).map((_, i) => (
