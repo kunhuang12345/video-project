@@ -57,12 +57,14 @@ Updated directive (via Liaison):
 ## Milestones / ETA (best-effort)
 - **P8.1 (IA + shells)**: 1–2 days (web-only) + 0.5 day QA manual spot-check.
 - **P8.2 (watch two-column + list widths)**: 1 day + 0.5 day QA spot-check.
-- **P8.3 (components + toasts/empties)**: 2–3 days incremental; keep acceptance green on each merge.
-- Total: ~4–6 working days for a meaningful “product-grade” uplift, delivered as small PRs.
+- **P8.3 (components + toasts/empties)**: 2–3 days incremental; implemented in parallel branches and staged onto a short-lived integration branch (e.g. `release/p8`).
+- Total: ~4–6 working days for a meaningful “product-grade” uplift, delivered as one integrated pack per phase.
 
 ## Verification
-- Always run `bash ops/qa/acceptance.sh --p0-p7` on merge candidates.
-- Manual UX smoke (browser): login → upload → watch → publish in admin → browse/search → watch resume → library.
+- Per user process: stage changes onto an integration branch (e.g. `release/p8`), then run **one** final QA go/no-go:
+  - `bash ops/qa/acceptance.sh --p0-p7` (+ any phase opt-in gates)
+  - `docs/verification.md` manual UX checklist (wide desktop layout, no request storms, nav OK)
+- Only after QA PASS logs, merge integration branch → `master`.
 
 ## Roadmap (feature packs)
 

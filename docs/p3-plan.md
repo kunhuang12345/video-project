@@ -13,10 +13,15 @@
 验收口径：
 - 回归门禁（必跑）：`bash ops/qa/acceptance.sh --p0-p7`
 - UX 手动回归（必跑，5 分钟）：`docs/verification.md` 的 “手动 UX 回归检查” 清单
+- 合入 go/no-go：以 QA 的 `--p0-p7` PASS 日志输出为准（见 `docs/verification.md` 的“流程”）
+- 合入方式（整包）：先集成到短期分支 `release/p3`，QA **一次性**全量回归/验收 PASS 后再合入 `master`（避免把 ≥15 功能拆成多次小合入）
 
 ## P3 Feature Pack（≥15）
 
-> 计数口径：以下 1–18 均为用户可感知的“新能力”（非纯样式）。若对外需要严格口径，可优先按 1–6、8、10–13、15–18 计数（≥15）。
+> 计数口径：以下 1–18 均为用户可感知的“新能力”（非纯样式 / 非 bugfix）。
+>
+> 若用户坚持“严格只算非常明确的功能（不算偏 UI 小增强）”，建议按 **1–13 + 15–16 = 15 项** 作为严格口径。
+> - #14（进度条展示）、#17（高亮命中词）、#18（Recent searches）可能被争议为“UI 增强/偏样式”，可作为 bonus（不计入 15）以避免争议。
 
 ### P3-Studio（创作者管理）
 
@@ -103,3 +108,11 @@
    - AC：搜索框支持 recent searches 下拉建议（本地存储，最多 5–10 条）；可一键清除；不影响匿名用户使用。
    - 验证：手动搜索 2–3 次→出现建议；清除后不再出现；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
+## 交付策略（整包集成）
+
+- Dev 并行实现（避免互相阻塞），但对 `master` 的合入/上线必须按“整包”一次性集成：先汇总到 `release/p3`，再由 QA 进行一次性全量回归/验收，最后合入 `master`。
+- QA 最终 go/no-go（合入 `master` 的唯一依据）必须包含：
+  1) `bash ops/qa/acceptance.sh --p0-p7` PASS
+  2) 本 phase 新增的 opt-in gates（如有）PASS
+  3) `docs/verification.md` 的 UX 回归清单 PASS（在 QA report-up 中记录）
+- Dev 自测只做快速自检（lint/build/单点验证）以避免明显坏提交；不重复跑全量验收。
