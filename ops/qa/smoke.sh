@@ -49,9 +49,13 @@ EXPECT_P6_WATCH_LATER="${EXPECT_P6_WATCH_LATER:-0}"
 EXPECT_P6_CONTINUE_WATCHING="${EXPECT_P6_CONTINUE_WATCHING:-0}"
 EXPECT_P6_RESUME="${EXPECT_P6_RESUME:-0}"
 
+# Phase 2 (Watch) opt-in gate (disabled by default until promoted).
+EXPECT_P2_WATCH_VIDEO_GROUPS="${EXPECT_P2_WATCH_VIDEO_GROUPS:-0}"
+
 # Phase 7 (Groups + Unified Home/Search) opt-in gates (disabled by default until promoted).
 EXPECT_P7_GROUP_COVER="${EXPECT_P7_GROUP_COVER:-0}"
 EXPECT_P7_PAGINATION="${EXPECT_P7_PAGINATION:-0}"
+EXPECT_P7_ADMIN="${EXPECT_P7_ADMIN:-0}"
 P7_BAD_CURSOR="${P7_BAD_CURSOR:-not-base64}"
 P7_MAX_LIMIT="${P7_MAX_LIMIT:-200}"
 
@@ -303,8 +307,10 @@ echo "API_BASE_URL=${API_BASE_URL}"
 echo "WEB_BASE_URL=${WEB_BASE_URL}"
 echo "MINIO_BASE_URL=${MINIO_BASE_URL}"
 echo "EXPECT_THUMBNAILS=${EXPECT_THUMBNAILS}"
+echo "EXPECT_P2_WATCH_VIDEO_GROUPS=${EXPECT_P2_WATCH_VIDEO_GROUPS}"
 echo "EXPECT_P7_GROUP_COVER=${EXPECT_P7_GROUP_COVER}"
 echo "EXPECT_P7_PAGINATION=${EXPECT_P7_PAGINATION}"
+echo "EXPECT_P7_ADMIN=${EXPECT_P7_ADMIN}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -844,12 +850,135 @@ if curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}"; then
   exit 1
 fi
 
+if [ "${EXPECT_P7_ADMIN}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_P7_ADMIN=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  if [ -z "${admin_auth_header}" ] && ! ( [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ] ); then
+    echo "❌ EXPECT_P7_ADMIN=1 requires admin auth (set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN; legacy: ADMIN_KEY if allowed)" >&2
+    exit 1
+  fi
+
+  echo "▶ P7 admin publish-all-in-group (opt-in): ready videos become published"
+  p7_admin_group_name="qa-smoke-admin-publish-all-$(date +%s)"
+  p7_admin_group_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"${p7_admin_group_name}\"}")"
+  p7_admin_group_id="$(extract_json_string groupId "${p7_admin_group_json}")"
+  if [ -z "${p7_admin_group_id}" ]; then
+    echo "❌ could not extract groupId from create group response (P7 admin publish-all)" >&2
+    echo "${p7_admin_group_json}" >&2
+    exit 1
+  fi
+
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${p7_admin_group_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+
+  p7_publish_all_json="$(admin_curl -X POST "${API_BASE_URL}/v1/admin/groups/${p7_admin_group_id}/publish-all")"
+  p7_publish_all_one_line="$(printf '%s' "${p7_publish_all_json}" | tr -d '\n')"
+  printf '%s' "${p7_publish_all_one_line}" | grep -q '"ok":true' || {
+    echo "❌ publish-all-in-group expected ok=true" >&2
+    echo "${p7_publish_all_json}" >&2
+    exit 1
+  }
+  printf '%s' "${p7_publish_all_one_line}" | grep -q '"totalInGroup":1' || {
+    echo "❌ publish-all-in-group expected totalInGroup=1" >&2
+    echo "${p7_publish_all_json}" >&2
+    exit 1
+  }
+  printf '%s' "${p7_publish_all_one_line}" | grep -q '"publishedNow":1' || {
+    echo "❌ publish-all-in-group expected publishedNow=1 for a ready video" >&2
+    echo "${p7_publish_all_json}" >&2
+    exit 1
+  }
+
+  curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}" || {
+    echo "❌ publish-all-in-group expected video to be visible in public list" >&2
+    exit 1
+  }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${p7_admin_group_id}" -H "${auth_header}" >/dev/null
+fi
+
 echo "▶ publish -> visible on Home/Search"
 admin_curl -X POST "${API_BASE_URL}/v1/videos/${video_id}/publish" >/dev/null
 curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}" || exit 1
 curl -fsS "${API_BASE_URL}/v1/videos?limit=50&q=QA%20smoke%20upload" | grep -q "${video_id}" || exit 1
 
 thumbnail_wait "${video_id}"
+
+if [ "${EXPECT_P2_WATCH_VIDEO_GROUPS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_P2_WATCH_VIDEO_GROUPS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ P2 watch video groups (opt-in): /v1/me/videos/:videoId/groups returns membership"
+  unauth_groups_code="$(http_code "${API_BASE_URL}/v1/me/videos/${video_id}/groups")"
+  if [ "${unauth_groups_code}" != "401" ] && [ "${unauth_groups_code}" != "403" ]; then
+    echo "❌ expected 401/403 for unauth GET /v1/me/videos/:videoId/groups, got ${unauth_groups_code}" >&2
+    exit 1
+  fi
+
+  p2_group_a_name="qa-smoke-p2-video-groups-a-$(date +%s)"
+  p2_group_a_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"${p2_group_a_name}\"}")"
+  p2_group_a_id="$(extract_json_string groupId "${p2_group_a_json}")"
+  if [ -z "${p2_group_a_id}" ]; then
+    echo "❌ could not extract groupId from create group response (P2 video groups)" >&2
+    echo "${p2_group_a_json}" >&2
+    exit 1
+  fi
+
+  p2_group_b_name="qa-smoke-p2-video-groups-b-$(date +%s)"
+  p2_group_b_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"${p2_group_b_name}\"}")"
+  p2_group_b_id="$(extract_json_string groupId "${p2_group_b_json}")"
+  if [ -z "${p2_group_b_id}" ]; then
+    echo "❌ could not extract groupId from create group response (P2 video groups)" >&2
+    echo "${p2_group_b_json}" >&2
+    exit 1
+  fi
+
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${p2_group_a_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${p2_group_b_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+
+  p2_out="${tmpdir}/p2.video.groups.json"
+  p2_code="$(fetch_code_and_body "${p2_out}" -H "${auth_header}" "${API_BASE_URL}/v1/me/videos/${video_id}/groups")"
+  if [ "${p2_code}" != "200" ]; then
+    echo "❌ expected 200 for GET /v1/me/videos/:videoId/groups, got ${p2_code}" >&2
+    cat "${p2_out}" >&2 || true
+    exit 1
+  fi
+
+  p2_one_line="$(cat "${p2_out}" | tr -d '\n')"
+  printf '%s' "${p2_one_line}" | grep -q "\"groupId\":\"${p2_group_a_id}\"" || {
+    echo "❌ expected groups response to include groupId ${p2_group_a_id} (P2 video groups)" >&2
+    cat "${p2_out}" >&2 || true
+    exit 1
+  }
+  printf '%s' "${p2_one_line}" | grep -q "\"groupId\":\"${p2_group_b_id}\"" || {
+    echo "❌ expected groups response to include groupId ${p2_group_b_id} (P2 video groups)" >&2
+    cat "${p2_out}" >&2 || true
+    exit 1
+  }
+  printf '%s' "${p2_one_line}" | grep -q "\"name\":\"${p2_group_a_name}\"" || {
+    echo "❌ expected groups response to include group name ${p2_group_a_name} (P2 video groups)" >&2
+    cat "${p2_out}" >&2 || true
+    exit 1
+  }
+  printf '%s' "${p2_one_line}" | grep -q "\"name\":\"${p2_group_b_name}\"" || {
+    echo "❌ expected groups response to include group name ${p2_group_b_name} (P2 video groups)" >&2
+    cat "${p2_out}" >&2 || true
+    exit 1
+  }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${p2_group_a_id}" -H "${auth_header}" >/dev/null
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${p2_group_b_id}" -H "${auth_header}" >/dev/null
+  echo "✅ P2 watch video groups gate ok"
+fi
 
 if [ "${EXPECT_P7_GROUP_COVER}" = "1" ]; then
   if [ -z "${auth_header}" ]; then
@@ -971,6 +1100,67 @@ if [ "${EXPECT_P7_PAGINATION}" = "1" ]; then
   fi
 
   echo "✅ P7 pagination invariants ok"
+fi
+
+if [ "${EXPECT_P7_ADMIN}" = "1" ]; then
+  echo "▶ P7 admin bulk ops (opt-in): bulk publish/unpublish/delete"
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_P7_ADMIN=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  if [ -z "${admin_auth_header}" ] && ! ( [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ] ); then
+    echo "❌ EXPECT_P7_ADMIN=1 requires admin auth (set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN; legacy: ADMIN_KEY if allowed)" >&2
+    exit 1
+  fi
+
+  p7_bogus_video_id="11111111-1111-4111-8111-111111111111"
+
+  bulk_publish_json="$(admin_curl -X POST "${API_BASE_URL}/v1/admin/videos/bulk-publish" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"videoIds\":[\"${video_id}\",\"${p7_bogus_video_id}\"]}")"
+  bulk_publish_one_line="$(printf '%s' "${bulk_publish_json}" | tr -d '\n')"
+  printf '%s' "${bulk_publish_one_line}" | grep -q '"ok":true' || { echo "❌ bulk-publish expected ok=true" >&2; echo "${bulk_publish_json}" >&2; exit 1; }
+  printf '%s' "${bulk_publish_one_line}" | grep -q '"requested":2' || { echo "❌ bulk-publish expected requested=2" >&2; echo "${bulk_publish_json}" >&2; exit 1; }
+  printf '%s' "${bulk_publish_one_line}" | grep -q '"matched":1' || { echo "❌ bulk-publish expected matched=1" >&2; echo "${bulk_publish_json}" >&2; exit 1; }
+  printf '%s' "${bulk_publish_one_line}" | grep -q '"updated":1' || { echo "❌ bulk-publish expected updated=1" >&2; echo "${bulk_publish_json}" >&2; exit 1; }
+  printf '%s' "${bulk_publish_one_line}" | grep -q '"notFound":1' || { echo "❌ bulk-publish expected notFound=1" >&2; echo "${bulk_publish_json}" >&2; exit 1; }
+
+  bulk_del_create_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"title":"qa smoke bulk delete","description":""}')"
+  bulk_del_video_id="$(extract_json_string videoId "${bulk_del_create_json}")"
+  if [ -z "${bulk_del_video_id}" ]; then
+    echo "❌ could not extract videoId from create video response (bulk-delete)" >&2
+    echo "${bulk_del_create_json}" >&2
+    exit 1
+  fi
+
+  bulk_delete_json="$(admin_curl -X POST "${API_BASE_URL}/v1/admin/videos/bulk-delete" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"videoIds\":[\"${bulk_del_video_id}\",\"${p7_bogus_video_id}\"]}")"
+  bulk_delete_one_line="$(printf '%s' "${bulk_delete_json}" | tr -d '\n')"
+  printf '%s' "${bulk_delete_one_line}" | grep -q '"ok":true' || { echo "❌ bulk-delete expected ok=true" >&2; echo "${bulk_delete_json}" >&2; exit 1; }
+  printf '%s' "${bulk_delete_one_line}" | grep -q '"requested":2' || { echo "❌ bulk-delete expected requested=2" >&2; echo "${bulk_delete_json}" >&2; exit 1; }
+  printf '%s' "${bulk_delete_one_line}" | grep -q '"matched":1' || { echo "❌ bulk-delete expected matched=1" >&2; echo "${bulk_delete_json}" >&2; exit 1; }
+  printf '%s' "${bulk_delete_one_line}" | grep -q '"updated":1' || { echo "❌ bulk-delete expected updated=1" >&2; echo "${bulk_delete_json}" >&2; exit 1; }
+  printf '%s' "${bulk_delete_one_line}" | grep -q '"notFound":1' || { echo "❌ bulk-delete expected notFound=1" >&2; echo "${bulk_delete_json}" >&2; exit 1; }
+  [ "$(http_code "${API_BASE_URL}/v1/videos/${bulk_del_video_id}")" = "404" ] || { echo "❌ bulk-delete expected GET /v1/videos/:id to be 404" >&2; exit 1; }
+
+  bulk_unpublish_json="$(admin_curl -X POST "${API_BASE_URL}/v1/admin/videos/bulk-unpublish" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"videoIds\":[\"${video_id}\",\"${p7_bogus_video_id}\"]}")"
+  bulk_unpublish_one_line="$(printf '%s' "${bulk_unpublish_json}" | tr -d '\n')"
+  printf '%s' "${bulk_unpublish_one_line}" | grep -q '"ok":true' || { echo "❌ bulk-unpublish expected ok=true" >&2; echo "${bulk_unpublish_json}" >&2; exit 1; }
+  printf '%s' "${bulk_unpublish_one_line}" | grep -q '"requested":2' || { echo "❌ bulk-unpublish expected requested=2" >&2; echo "${bulk_unpublish_json}" >&2; exit 1; }
+  printf '%s' "${bulk_unpublish_one_line}" | grep -q '"matched":1' || { echo "❌ bulk-unpublish expected matched=1" >&2; echo "${bulk_unpublish_json}" >&2; exit 1; }
+  printf '%s' "${bulk_unpublish_one_line}" | grep -q '"updated":1' || { echo "❌ bulk-unpublish expected updated=1" >&2; echo "${bulk_unpublish_json}" >&2; exit 1; }
+  printf '%s' "${bulk_unpublish_one_line}" | grep -q '"notFound":1' || { echo "❌ bulk-unpublish expected notFound=1" >&2; echo "${bulk_unpublish_json}" >&2; exit 1; }
+
+  if curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}"; then
+    echo "❌ bulk-unpublish expected video to be hidden from public list" >&2
+    exit 1
+  fi
+  curl -fsS "${API_BASE_URL}/v1/videos/${video_id}/playback-url" >/dev/null
 fi
 
 echo "▶ unpublish -> hidden but playable"

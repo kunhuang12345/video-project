@@ -24,6 +24,7 @@
 
 一键跑 P0–P7（等价门禁；用于“是否 Done”的一次性验收）：
 - `bash ops/qa/acceptance.sh --p0-p7`
+- `bash ops/qa/acceptance.sh --p1`（`--p0-p7` 的别名）
 - `bash ops/qa/acceptance.sh --no-up --p0-p7`
 
 ## P45：账号体系（注册 / 资料 / 头像 / 密码 / Admin 用户管理）
@@ -33,8 +34,8 @@
 用户侧：
 - `POST /v1/auth/register`：邀请码注册（无效邀请码必须稳定 4xx，不能 500；成功返回 `{token,userId}` 且不能 `Set-Cookie`）。
 - `GET/PATCH /v1/profile/me`：读取/更新资料。
-- `POST /v1/profile/avatar/upload-url` + 完成流程：头像上传（校验大小/类型；使用预签名 URL）。
-- `POST /v1/profile/password`：修改密码，修改后可用新密码登录。
+- `POST /v1/profile/avatar-upload-url` + `PUT` + `POST /v1/profile/avatar-upload-complete`：头像上传（校验类型；使用预签名 URL）。
+- `POST /v1/auth/change-password`：修改密码（保留当前 session、吊销其它 session），修改后可用新密码登录。
 
 管理侧（bearer admin）：
 - `POST /v1/admin/invite-codes`：创建邀请码（用于注册 gate 自动获取邀请码）。
@@ -80,7 +81,8 @@
 - 支持 Videos ↔ Groups 的管理视图切换、搜索、分页。
 - 支持批量操作（bulk）与“发布某个分组内全部视频”（publish-all-in-group），且结果汇总应可重复/确定。
 
-（后续门禁会在实现后补齐为 `acceptance.sh` 的 opt-in flag。）
+对应门禁（推荐与 `--no-admin-key` 一起跑）：
+- `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-admin`
 
 ## P7：Web 体验（UX-first）
 

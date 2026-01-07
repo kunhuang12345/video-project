@@ -15,9 +15,10 @@ Optional:
   --project-name NAME Use `docker compose --project-name NAME` (helps avoid port/project collisions).
   --p0-p7        One-shot integrated P0–P7 gate. Implies: --no-admin-key + --thumbnails + --p45-all + --p45-avatar + --p6-all + --p7-all.
   --p1           Alias of --p0-p7.
+  --p2-watch-groups Enable P2 watch groups endpoint gate in smoke (GET /v1/me/videos/:videoId/groups).
   --p45-all      Enable P45 gates (register/profile/password/admin users). (Note: avatar is separate; use --p45-avatar.)
   --p6-all       Enable P6 gates (watch later / watch progress / continue watching).
-  --p7-all       Enable P7 gates (groups cover + pagination invariants).
+  --p7-all       Enable P7 gates (groups cover + pagination invariants + admin bulk/publish-all).
   --p45          Alias of --p45-all.
   --p6           Alias of --p6-all.
   --p7           Alias of --p7-all.
@@ -26,6 +27,7 @@ Optional:
   --p45-avatar   Enable P45 avatar upload gate in smoke (requires AUTH_BOOTSTRAP_* creds + /seed mount).
   --p7-group-cover Enable P7 group cover contract gate in smoke (requires auth + group endpoints).
   --p7-pagination Enable P7 pagination invariants gate in smoke (BAD_CURSOR + limit clamp/400).
+  --p7-admin     Enable P7 admin gates in smoke (publish-all-in-group + bulk ops).
   --no-build     Skip --build on bring-up.
   --no-up        Skip bring-up (assume stack already running).
 
@@ -33,17 +35,20 @@ Examples:
   bash ops/qa/acceptance.sh
   bash ops/qa/acceptance.sh --env-file .env.example --project-name vedioqa
   bash ops/qa/acceptance.sh --thumbnails
+  bash ops/qa/acceptance.sh --p2-watch-groups
   bash ops/qa/acceptance.sh --p45-avatar
 USAGE
 }
 
 THUMBNAILS=0
 NO_ADMIN_KEY=0
+P2_WATCH_GROUPS=0
 P45_AVATAR=0
 P45_ALL=0
 P6_ALL=0
 P7_GROUP_COVER=0
 P7_PAGINATION=0
+P7_ADMIN=0
 P7_ALL=0
 P0_P7=0
 NO_BUILD=0
@@ -71,6 +76,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --p0-p7) P0_P7=1; shift ;;
     --p1) P0_P7=1; shift ;;
+    --p2-watch-groups) P2_WATCH_GROUPS=1; shift ;;
     --p45|--p45-all) P45_ALL=1; shift ;;
     --p6|--p6-all) P6_ALL=1; shift ;;
     --p7|--p7-all) P7_ALL=1; shift ;;
@@ -79,6 +85,7 @@ while [[ $# -gt 0 ]]; do
     --p45-avatar) P45_AVATAR=1; shift ;;
     --p7-group-cover) P7_GROUP_COVER=1; shift ;;
     --p7-pagination) P7_PAGINATION=1; shift ;;
+    --p7-admin) P7_ADMIN=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --no-up) NO_UP=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -98,6 +105,7 @@ fi
 if [[ "$P7_ALL" == "1" ]]; then
   P7_GROUP_COVER=1
   P7_PAGINATION=1
+  P7_ADMIN=1
 fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -154,11 +162,13 @@ if [[ -n "${PROJECT_NAME}" ]]; then
 fi
 echo "API_PORT=$API_PORT WEB_PORT=$WEB_PORT MINIO_PORT=$MINIO_PORT"
 echo "THUMBNAILS=$THUMBNAILS"
+echo "P2_WATCH_GROUPS=$P2_WATCH_GROUPS"
 echo "P45_AVATAR=$P45_AVATAR"
 echo "P45_ALL=$P45_ALL"
 echo "P6_ALL=$P6_ALL"
 echo "P7_GROUP_COVER=$P7_GROUP_COVER"
 echo "P7_PAGINATION=$P7_PAGINATION"
+echo "P7_ADMIN=$P7_ADMIN"
 echo "P7_ALL=$P7_ALL"
 echo "P0_P7=$P0_P7"
 
@@ -208,6 +218,14 @@ if [[ "$P45_AVATAR" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_P45_AVATAR=1")
 fi
 
+if [[ "$P2_WATCH_GROUPS" == "1" ]]; then
+  if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
+    echo "❌ --p2-watch-groups requires AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
+    exit 1
+  fi
+  smoke_env_args+=(-e "EXPECT_P2_WATCH_VIDEO_GROUPS=1")
+fi
+
 if [[ "$P7_GROUP_COVER" == "1" ]]; then
   if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
     echo "❌ --p7-group-cover requires AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
@@ -224,7 +242,15 @@ if [[ "$P7_PAGINATION" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_P7_PAGINATION=1")
 fi
 
-if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" ) ]]; then
+if [[ "$P7_ADMIN" == "1" ]]; then
+  if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
+    echo "❌ --p7-admin requires AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
+    exit 1
+  fi
+  smoke_env_args+=(-e "EXPECT_P7_ADMIN=1")
+fi
+
+if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" || "$P7_ADMIN" == "1" ) ]]; then
   echo "⚠ recommended: run Phase 7 gates with --no-admin-key (promotion order is baseline -> --no-admin-key -> --p7-group-cover -> --p7-pagination)" >&2
 fi
 

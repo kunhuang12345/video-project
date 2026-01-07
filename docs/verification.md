@@ -13,6 +13,7 @@
 - **Phase 7 门禁（已实现，合入门禁已升级为 always-on；始终配合 `--no-admin-key`）**：
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-group-cover`
   - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-pagination`
+  - `bash ops/qa/acceptance.sh --no-up --no-admin-key --p7-admin`
 
 ## 手动 UX 回归检查（建议：每个合入候选做一次）
 
@@ -22,6 +23,7 @@
   - `/groups/<groupId>`（owner 视角）：不应出现详情/列表反复 GET 循环或页面闪烁。
   - `/watch/<videoId>`：不应出现进度/详情/列表请求无止境循环。
   - `/admin?mode=videos|groups`：切换不应 404，不应反复重载/刷请求。
+- **桌面端布局利用侧边空间（P2+ 强约束）**：桌面宽度下不应“过度居中单列”；优先采用 sidebar 导航 + 更宽的列表栅格；Watch 两列（播放器 + 右侧 rail）；Admin 使用独立 app-shell 布局。如本次改动触及布局/导航，这条必须检查并在 QA report-up 中记录结果。
 - **导航不 404**：主要入口（Browse / Groups / Library / Upload / Admin）点击不应 404；`/login` 返回 200。
 - **文案语言一致**：UI 文案保持英文一致（避免中英文混用）。
 - **Console**：0 error（warning 可接受但需记录）。
@@ -33,6 +35,7 @@
 
 ```bash
 bash ops/qa/acceptance.sh --p0-p7
+bash ops/qa/acceptance.sh --p1 # --p0-p7 的别名
 # 或（栈已在跑）
 bash ops/qa/acceptance.sh --no-up --p0-p7
 ```
@@ -45,7 +48,7 @@ bash ops/qa/acceptance.sh --no-up --p0-p7
 bash ops/qa/acceptance.sh --p0-p7
 ```
 
-说明：`--p0-p7` 等价于开启严格模式（`--no-admin-key`）并启用 P3/P45/P6/P7 的 opt-in 验证（包含 `--thumbnails`、P45 注册/资料/改密/头像/admin-users、P6 library、P7 group-cover+pagination）。
+说明：`--p0-p7` 等价于开启严格模式（`--no-admin-key`）并启用 P3/P45/P6/P7 的 opt-in 验证（包含 `--thumbnails`、P45 注册/资料/改密/头像/admin-users、P6 library、P7 group-cover+pagination、P7 admin publish-all-in-group + bulk ops）。
 
 ## 本地运行（推荐）
 

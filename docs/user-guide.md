@@ -99,4 +99,5 @@ Final DONE gate (PASS = P0–P7 delivered):
 
 ```bash
 bash ops/qa/acceptance.sh --p0-p7
+bash ops/qa/acceptance.sh --p1 # --p0-p7 alias
 ```
