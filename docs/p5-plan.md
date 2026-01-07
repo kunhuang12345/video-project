@@ -1,86 +1,87 @@
 # P5 Feature Pack（相对 P4）
 
-目标：把“上传后处理 + 播放质量”推进一阶（更接近 YouTube 的体验），同时保持可复现、可验收、可回归。
+目标：在不引入评论/个性化推荐的前提下，补齐 YouTube-like 的“频道（Channel）+ 标签（Tags）+ 基础统计（Views/Trending）”，让发现路径更清晰、信息更完整（卡片上能看到“谁上传/多少观看/标签是什么”）。
 
 硬约束：
-- 不允许停止：P4 完成后立刻进入 P5。
-- 每个 Phase **≥15 个新功能**（bugfix/纯样式不计）。
-- UX 强约束：桌面端要利用左右空间（避免过度居中单列）。
-- 不向用户追问；由 Product 自驱对标 YouTube 并写清 AC。
+- `bash ops/qa/acceptance.sh --p0-p7` 必须持续 PASS（P1 不回退）。
+- P5 对外口径：**新增功能 ≥ 15（bugfix/纯样式微调不计）**。
+- 不向用户追问；产品自驱（benchmark YouTube），内部写清 AC 与验证方式。
+- 仍然不做：评论系统、个性化推荐 feed（Trending/Most viewed 属于非个性化聚合，允许）。
+- 桌面端优先：频道/标签/列表都使用宽栅格与两侧空间（避免窄居中单列回退）。
 
 验收口径：
-- 必跑：`bash ops/qa/acceptance.sh --p0-p7`
-- 必跑：`docs/verification.md` 的 5 分钟 UX 回归清单（本 phase 相关页面必须覆盖）
-- 本 phase 预计新增 worker/profile：必须把环境改动与门禁一起交付（compose profile + opt-in acceptance）
+- 回归门禁（必跑）：`bash ops/qa/acceptance.sh --p0-p7`
+- UX 手动回归（必跑，5 分钟）：`docs/verification.md` 的 “手动 UX 回归检查” 清单
 
 ## P5 Feature Pack（≥15）
 
-### P5-Processing（异步处理能力）
+> 计数口径：以下 1–15 均为用户可感知的“新能力”（非纯样式 / 非 bugfix）。对外严格口径可直接按 1–15 计数（=15）。
 
-1) **转码 worker（compose profile）**
-   - AC：新增 `transcode-worker`（或等价）在 compose profile 下可选开启；不影响默认 P0–P7 一键验收。
-   - 验证：`bash ops/qa/acceptance.sh --p0-p7` 仍 PASS；开启 profile 的 opt-in 验收也 PASS。
+### P5-Channel（公开频道：非个性化）
 
-2) **HLS 生成（基础自适应）**
-   - AC：上传 MP4 后异步生成 HLS（至少 1 套清晰度）；播放端自动使用 HLS（失败回退原始 MP4）。
-   - 验证：新增 opt-in 门禁（例如 `--p5-hls`）验证生成与可播放；给出 PASS 输出。
+1) **公开 Channel 页面 `/channel/:userId`**
+   - AC：支持匿名访问 creator 的公开频道页：显示头像、displayName（缺省时展示短 ID）、“已发布视频”网格列表；仅展示 published 视频。
+   - 验证：用 admin 发布至少 1 个视频→打开 `/channel/:userId` 可见；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-3) **处理状态可见（UI + API）**
-   - AC：视频显示 processing 状态（queued/running/done/failed）；失败可重试；UI 有明确提示。
-   - 验证：手动上传并观察状态；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+2) **Video 卡片显示 creator（头像 + 名称）**
+   - AC：Browse/Search/Channel 列表的 video card 显示上传者（avatar + displayName），并可点击跳转对应 channel。
+   - 验证：手动在 `/` 与 `/channel/:id` 检查；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-4) **重试与幂等**
-   - AC：对同一视频重复触发处理不会重复生成脏数据；失败可重试；结果可复现。
-   - 验证：opt-in 门禁覆盖重复触发；给 PASS 输出。
+3) **Watch 页显示 creator 区块**
+   - AC：`/watch/:id` 在标题下方显示 creator（avatar + displayName + channel link）；不遮挡播放器；移动端可折叠为一行。
+   - 验证：手动打开 watch 页检查；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-5) **处理失败的可诊断错误**
-   - AC：失败原因可在 Admin/Studio 看到（简要 code + message）；不会把内部堆栈暴露给匿名用户。
-   - 验证：手动模拟失败（上传非 mp4/损坏文件）并观察；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+4) **Channel 内搜索 + 分页（URL 可复现）**
+   - AC：`/channel/:userId?q=...` 支持按标题/描述过滤；分页/cursor 行为稳定；刷新可复现；空结果有清晰提示。
+   - 验证：手动搜索并翻页；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-### P5-Playback（播放质量与体验）
+5) **Channel 统计：已发布视频数量**
+   - AC：Channel header 显示 published videos count（例如 “12 videos”）；与列表一致。
+   - 验证：手动发布/下架后刷新 channel；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-6) **清晰度选择器（当 HLS 可用）**
-   - AC：HLS 可用时出现 Quality 菜单；记忆用户选择（localStorage）；不可用时隐藏/禁用。
-   - 验证：手动切换 quality；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+### P5-Tags（标签：非个性化分类）
 
-7) **播放器缓冲与网络状态提示**
-   - AC：弱网下显示 buffering UI；不闪烁；可恢复播放。
-   - 验证：手动限速测试；记录 Console；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+6) **视频标签数据模型 + 读写 API（增量）**
+   - AC：支持为视频设置 tags（最多 10 个；单个 tag 1–24 字符；大小写归一化；去重）；owner/admin 可写，匿名只读（展示）。
+   - 实现提示：可用 `video_tags(video_id, tag)` 表或 `videos.tags text[]`；API 可增量扩展：
+     - `PATCH /v1/me/videos/:videoId { tags: string[] }`（owner）
+     - `PATCH /v1/admin/videos/:videoId { tags: string[] }`（admin，可选）
+   - 验证：手动给视频加 tags→刷新仍存在；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-8) **更稳的时间戳分享（HLS/MP4 一致）**
-   - AC：`?t=` 在 HLS 与 MP4 回退路径一致；seek 精度合理；不会卡死。
-   - 验证：手动复制带 `t=` 链接新开；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+7) **Watch 页展示 tags chips**
+   - AC：watch 页面展示 tags（可点击）；点击进入标签页 `/_/tags/:tag`（或 `/tags/:tag`），不影响播放与进度同步。
+   - 验证：手动点击 tag 跳转；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-### P5-Upload（上传体验增强）
+8) **Tag 页面：按标签浏览视频**
+   - AC：`/tags/:tag`（公开）展示带该 tag 的 published 视频；支持搜索框（在 tag 内过滤）与分页；空结果有解释。
+   - 验证：手动打开 tag 页并翻页；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-9) **分片上传（或断点续传）**
-   - AC：大文件上传支持分片/续传；失败可重试；不需要重新上传全部。
-   - 验证：opt-in 门禁（例如 `--p5-resumable-upload`）+ 手动断网续传验证。
+9) **Search 支持 “#tag” 快捷搜索**
+   - AC：在全局搜索框输入 `#travel`（或 `tag:travel`）时，切换到 tags 语义：展示 tag 结果/或直接跳 `/tags/travel`；提供提示与可清除。
+   - 验证：手动输入并回车；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-10) **上传前校验与友好提示**
-   - AC：对格式/大小做前置校验；错误提示可理解；不会 500。
-   - 验证：手动上传错误文件；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+10) **Admin/Studio 提供 tags 编辑入口**
+   - AC：在 `/admin`（或 `/studio`）的视频详情/列表提供 tags 编辑入口（chips + 编辑框）；保存有 toast；失败有可读错误。
+   - 验证：手动在 admin/studio 编辑 tags；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-11) **上传后自动进入处理队列 + 反馈**
-   - AC：上传完成后 UI 明确提示“正在处理”；可复制链接并看到处理状态。
-   - 验证：手动上传；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+### P5-Views/Trending（基础统计：非个性化）
 
-### P5-Admin（运营/修复工具）
+11) **记录 viewCount（去重策略明确）**
+   - AC：每次播放开始（play event）记录一次 view；同一用户会话/短窗口内重复播放不重复计数（例如 5 分钟内同视频只算一次）。
+   - 验证：手动刷新重复播放不应快速飙升；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-12) **Admin：重新处理/重新转码**
-   - AC：admin 可对视频触发重新处理；幂等；能看到状态变化。
-   - 验证：opt-in 门禁覆盖触发；给 PASS 输出。
+12) **API 返回 viewCount（列表 + 详情）**
+   - AC：`/v1/videos`、`/v1/videos/:id`、`/v1/me/videos`、`/v1/admin/videos` 返回 `viewCount` 字段（增量兼容）；值与 DB 一致。
+   - 验证：手动播放→刷新列表看到 viewCount 变化；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-13) **Admin：批量触发处理**
-   - AC：admin 批量选择视频触发处理；结果汇总可复现；失败项可定位。
-   - 验证：手动 + opt-in 门禁；给 PASS 输出。
+13) **UI 展示 viewCount（卡片 + watch）**
+   - AC：视频卡片与 watch 页展示 viewCount（例如 “1,234 views”）；格式化友好；未收集时显示 “—”。
+   - 验证：手动检查展示；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-### P5-Cost/Safety（资源与稳定性）
+14) **Trending（Most viewed）非个性化聚合区块**
+   - AC：在 `/` 提供 Trending 区块（例如 Top 12）；仅 published；排序按 viewCount；支持 “See all” 到列表页（可分页）。
+   - 验证：手动播放数次→Trending 顺序可解释；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-14) **处理并发与限流（默认保守）**
-   - AC：worker 并发有上限；不会压垮机子；默认值保守且可通过 env 调整（记录到 ops/env.md）。
-   - 验证：在文档记录 env；跑 `bash ops/qa/acceptance.sh --p0-p7`。
-
-15) **存储清理策略（最小可控）**
-   - AC：处理产物与原始文件的保留策略可控（默认保留原始）；提供清理脚本/管理入口（仅 admin）。
-   - 验证：记录到 docs/ops；手动触发并观察；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+15) **排序切换：Newest / Most viewed（Browse/Search/Tag/Channel 复用）**
+   - AC：列表页支持 sort 切换：Newest（按 publishedAt/createdAt）与 Most viewed（按 viewCount）；sort 写入 URL（可复现）；非法 sort 返回稳定 400（若走 API）。
+   - 验证：手动切换 sort 并刷新保持；再跑 `bash ops/qa/acceptance.sh --p0-p7`。

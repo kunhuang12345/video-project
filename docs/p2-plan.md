@@ -15,7 +15,9 @@
 
 > 说明：每项都给出 AC + 可复现验证方式（命令 + 手动步骤）。若后续增加 UI 自动化，将把关键点纳入 `ops/qa/acceptance.sh` 的新 opt-in gate。
 >
-> 计数口径：**bugfix/纯样式微调不计**。但“信息架构/布局/交互入口变化”属于用户可感知的能力变化，默认可计入；如用户坚持“layout/style 不算”，可把 1–8 视为 Maintenance，按 **9–23（刚好 15 项）** 作为 “≥15 新功能包” 对外口径。
+> 计数口径：**bugfix/纯样式微调不计**。但“信息架构/布局/交互入口变化”属于用户可感知的能力变化，默认可计入。
+>
+> 若用户坚持“layout/style 不算”，建议把 1–8 视为 Maintenance，并按 **9–15 + 17–24 = 15 项** 作为 “≥15 新功能包” 对外口径（其中 #16 品牌更名属于 bonus，可能被争议为 style，可不计入）。
 
 ### P2-UX（信息架构 / 版式 / 视觉系统）
 
@@ -92,6 +94,7 @@
 
 16) **Brand refresh：替换 “Vedio/Video” 文案 + favicon/icon + 页面标题**
    - AC：Header wordmark、favicon、`<title>`/metadata 统一为新品牌名（推荐：ReelNook，见 `.codex/skills/ai-team-workflow/share/design/prod-p8-brand.md`）；不改 URL，不影响验收脚本。
+   - 计数备注：如需严格排除“品牌/视觉更名”，将此项视为 bonus（不计入 15）。
    - 验证：手动打开 `/`、`/watch/:id`、`/upload`、`/admin` 检查标题与 favicon；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
 17) **Account 入口升级为菜单（不新增 TopNav “Log out”）**
@@ -137,6 +140,12 @@
 23) **Picture-in-Picture（PiP）按钮**
    - AC：在 `/watch/:id` 为支持 PiP 的浏览器提供 PiP 开关；不支持时隐藏/禁用或给出明确提示；进入/退出 PiP 不影响进度同步与 Up next 行为。
    - 验证：手动在支持 PiP 的浏览器触发 PiP；退出后播放与进度仍正常；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
+
+24) **全局搜索快捷键（YouTube-like）**
+   - AC：在任意页面：
+     - 按 `/` 或 `Ctrl+K` 聚焦到 Header 搜索框；
+     - `Esc` 关闭搜索建议/弹层并取消聚焦（不影响表单输入框的正常按键）。
+   - 验证：手动在 `/`、`/watch/:id`、`/groups` 测试快捷键；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
 ## 交付策略（避免“大爆炸”）
 

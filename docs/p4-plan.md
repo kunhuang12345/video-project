@@ -1,86 +1,84 @@
 # P4 Feature Pack（相对 P3）
 
-目标：在不做个性化推荐、不做评论的前提下，把“发现 + 搜索”做得更像 YouTube（更可发现、更可复现、更可验收）。
+目标：把 Watch 体验推进到更像 YouTube 的“可玩、可控、可管理”，重点是 **播放器体验** 与 **观看队列（Queue）**；保持桌面端充分利用左右空间（右侧 rail/队列面板），同时不破坏 P1 验收门禁。
 
 硬约束：
-- 不允许停止：P3 完成后立刻进入 P4。
-- 每个 Phase **≥15 个新功能**（bugfix/纯样式不计）。
-- UX 强约束：桌面端要利用左右空间（避免过度居中单列）。
-- 不向用户追问；由 Product 自驱对标 YouTube 并写清 AC。
+- `bash ops/qa/acceptance.sh --p0-p7` 必须持续 PASS（P1 不回退）。
+- P4 对外口径：**新增功能 ≥ 15（bugfix/纯样式微调不计）**。
+- 不向用户追问；benchmark YouTube，内部决策并记录。
+- 禁止引入评论系统/个性化推荐（不做订阅 feed）。
 
 验收口径：
-- 必跑：`bash ops/qa/acceptance.sh --p0-p7`
-- 必跑：`docs/verification.md` 的 5 分钟 UX 回归清单（本 phase 相关页面必须覆盖）
-- 本 phase 预计涉及 API 增量：必须新增 opt-in 门禁（例如 `--p4-discovery`），并给出 PASS 输出
+- 回归门禁（必跑）：`bash ops/qa/acceptance.sh --p0-p7`
+- UX 手动回归（必跑，5 分钟）：`docs/verification.md` 的 “手动 UX 回归检查” 清单
 
 ## P4 Feature Pack（≥15）
 
-### P4-Discovery（首页/发现）
+> 计数口径：以下 1–15 均为用户可感知的“新能力”（非纯样式 / 非 bugfix）。对外严格口径可直接按 1–15 计数（=15）。
 
-1) **首页 Tab：Latest / Popular / Featured（非个性化）**
-   - AC：首页提供三个 tab；切换不丢失滚动与 query 状态（URL 可复现）；每个 tab 有明确空态与加载态。
-   - 验证：手动切换 + 刷新复现；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+### P4-Player（自定义播放器：可访问 + 更可控）
 
-2) **排序（公开列表与搜索一致）**
-   - AC：支持 sort=latest|popular（或等价）；排序规则在 API 文档与 UI 一致；URL 可复现。
-   - 验证：手动切换 sort；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+1) **自定义控制条（替代原生 controls；显式回退）**
+   - AC：默认使用自定义控制条（play/pause、进度条、时间、音量、设置、全屏）；若浏览器不支持/发生错误，可一键切回原生 `controls`；键盘可用（Tab 可遍历、Enter/Space 触发）。
+   - 验证：手动打开 `/watch/:id` 测试；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-3) **筛选：时长 / 上传时间（轻量）**
-   - AC：提供基本筛选（例如 <4min / 4–20min / >20min；last 24h/7d/30d）；筛选可复现。
-   - 验证：手动筛选 + 刷新；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+2) **进度条增强：缓冲/已播可视化 + 拖拽预览时间**
+   - AC：进度条清晰展示已播/已缓冲；拖拽时显示目标时间（tooltip）；拖拽结束后跳转并继续同步进度。
+   - 验证：手动拖拽进度条，观察时间提示；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-4) **搜索建议（typeahead）**
-   - AC：输入时出现建议（基于已有标题/关键词聚合即可）；支持键盘上下选择；Enter 搜索。
-   - 验证：手动输入/选择；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+3) **双击/双击区快进快退（桌面）+ 双击全屏**
+   - AC：双击播放器区域切换全屏；双击左/右区域快退/快进 10s（不与点击播放冲突；有轻反馈）。
+   - 验证：手动双击操作；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-5) **搜索结果页：模式与筛选持久化**
-   - AC：视频/分组 mode 切换保持 query 与筛选；返回上一页不丢状态。
-   - 验证：手动切换 mode + back/forward；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+4) **“Stats for nerds”（播放信息面板）**
+   - AC：从设置菜单打开 Stats 面板，显示：当前时间、duration、playbackRate、buffered ranges、当前分辨率（若可取到）、是否 muted/autoplay 状态；可关闭。
+   - 验证：手动打开/关闭 Stats；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-### P4-Collections（非个性化聚合）
+5) **Loop（循环播放）开关**
+   - AC：提供 Loop toggle；开启后视频结束会从头播放；状态本地记忆（localStorage）。
+   - 验证：手动开启 loop 并拖到接近结尾验证循环；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-6) **专题合集（Collections）页面**
-   - AC：支持展示若干固定/可配置专题（例如 “Editor picks”）；专题内视频列表可分页；无推荐/个性化。
-   - 验证：手动打开专题并播放；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+6) **截图（保存当前帧）**
+   - AC：提供 “Screenshot” 动作：将当前帧导出为 PNG（下载或复制到剪贴板，至少一种）；失败有明确提示（例如跨域/权限）。
+   - 验证：手动截图→得到文件/剪贴板；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-7) **专题分享与 SEO metadata**
-   - AC：专题页包含正确标题/描述/OG tags；分享链接预览合理。
-   - 验证：手动查看页面标题/metadata；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+7) **音量与静音状态持久化**
+   - AC：音量 slider + mute 状态在本地记忆；刷新后保持；不会导致“静音提示遮挡视频”回归。
+   - 验证：手动调整音量→刷新→仍保持；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-### P4-UX（更强可发现性）
+8) **错误/缓冲 overlay（可恢复）**
+   - AC：播放失败/加载超时时展示 overlay：原因简述 + “Retry” 按钮（重刷 playback-url 并重试）；不出现无限刷新/请求风暴。
+   - 验证：手动断网/刷新链接模拟失败；按 `docs/verification.md` 检查无请求风暴；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-8) **视频卡片信息密度与可读性升级**
-   - AC：卡片展示更完整（时长/发布时间/观看量等如可得）；hover/focus 清晰；宽屏栅格合理。
-   - 验证：手动检查首页与搜索；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+### P4-Queue（观看队列：更像 YouTube 的“接下来播放”）
 
-9) **Watch 右侧 rail：Related（非个性化）**
-   - AC：Related 采用非个性化规则（同 tag/同专题/最新等）；不出现空白 rail；支持无限滚动或 load-more。
-   - 验证：手动打开 watch 并滚动 rail；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+9) **全局 Queue（本地持久化）**
+   - AC：新增本地 Queue（localStorage）：存储 videoId 列表；支持追加/移除/清空；跨页面保留。
+   - 验证：手动添加 2 个视频到 queue→刷新页面→queue 仍在；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-10) **Watch “From this collection/group” 上下文入口**
-   - AC：从专题/分组进入 watch 时，rail 优先展示该上下文；提供返回入口。
-   - 验证：从专题/分组进入 watch；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+10) **Video 卡片提供 “Add to queue / Play next”**
+   - AC：在 Browse/Search 的视频卡片提供操作入口（例如 hover 菜单/⋯）：Add to queue、Play next；有 toast；不影响点击进入播放的主路径。
+   - 验证：手动从 `/` 搜索结果添加；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-### P4-Search API（可验收的增量合同）
+11) **Watch 页面展示 Queue 面板（右侧 rail）**
+   - AC：桌面端 watch 两列布局右侧显示 Queue 面板（若非空）；可拖拽排序/移除；当前播放项高亮；移动端可折叠为 drawer。
+   - 验证：手动添加 queue→打开 `/watch/:id`，确认面板与操作；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-11) **统一 cursor 合同扩展（含 sort/filter）**
-   - AC：cursor 编码必须绑定 sort/filter；不匹配返回 `400 BAD_CURSOR`；limit 规则一致。
-   - 验证：新增 opt-in 门禁 `--p4-discovery` 覆盖 BAD_CURSOR/limit；跑 PASS 输出。
+12) **Queue 驱动 Up next（优先用 queue，其次回退默认推荐）**
+   - AC：当 queue 非空时，Up next/自动下一条优先使用 queue；queue 为空时回退现有 “More videos” 逻辑；用户暂停时不强行续播。
+   - 验证：手动验证 queue 有/无两种分支；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-12) **搜索 API 支持 sort/filter（并可复现）**
-   - AC：API 支持 sort/filter 参数；无效参数稳定 400；不 500。
-   - 验证：opt-in 门禁 + 手动 smoke；跑 PASS 输出。
+13) **Queue 管理页 `/queue`（可深链）**
+   - AC：新增 `/queue`：展示队列、排序、移除、清空；提供 “Play from start” 按钮进入 watch；未登录也可用（queue 为本地功能）。
+   - 验证：手动打开 `/queue` 并操作；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-13) **搜索建议 API（限流/上限）**
-   - AC：建议 API 有长度上限与结果数上限；无效输入 400；不会造成 DB 压力爆炸。
-   - 验证：opt-in 门禁对 bad input；跑 PASS 输出。
+14) **从 Search 结果 “Play all results”（构建 queue）**
+   - AC：在搜索结果页提供 “Play all”：
+     - 以当前结果集（前 N 条，例如 25）构建 queue；
+     - 从第一条开始播放；
+     - URL 可复现（例如保留 `q=` + `play=1`）。
+   - 验证：手动搜索→Play all→看到 queue + 顺序播放；再跑 `bash ops/qa/acceptance.sh --p0-p7`。
 
-### P4-Admin（内容运营工具）
-
-14) **Admin：专题/合集管理（最小集）**
-   - AC：admin 可创建/编辑专题并添加/移除视频；变更立即反映到公开专题页。
-   - 验证：admin 操作后刷新专题页；跑 `bash ops/qa/acceptance.sh --no-up --no-admin-key`。
-
-15) **Admin：曝光位编辑（非个性化）**
-   - AC：首页 Featured 可由 admin 配置（固定一组视频/专题）；不依赖推荐算法。
-   - 验证：admin 配置后访问首页；跑 `bash ops/qa/acceptance.sh --p0-p7`。
+15) **Queue 分享（可选，偏 power-user）**
+   - AC：提供 “Copy queue link”：生成包含 videoId 列表的 URL（需长度限制，超限提示）；打开该 URL 可恢复 queue（无需后端）。
+   - 验证：手动复制链接→新开标签页→queue 恢复；再跑 `bash ops/qa/acceptance.sh --p0-p7`。

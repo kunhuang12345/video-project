@@ -1,5 +1,11 @@
 # P4 Web UX Plan — Invite Registration + Profile + Admin Invites
 
+> Note: this is a **historical draft** from an older phase naming. For the current post-P1 phase packs (P2/P3/P4/…), use:
+> - `docs/p2-plan.md`
+> - `docs/p3-plan.md`
+> - `docs/p4-plan.md`
+> - `docs/p5-plan.md`
+
 Status: draft plan (web-only). Kept separate from active P3.
 
 ## Constraints / Assumptions
