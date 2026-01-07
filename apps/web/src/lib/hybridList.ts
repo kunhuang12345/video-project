@@ -49,12 +49,18 @@ export function useHybridList<T>({
   const [cursorSupported, setCursorSupported] = useState<boolean | null>(null);
   const cursorSupportedRef = useRef<boolean | null>(null);
   const onDataRef = useRef<typeof onData>(onData);
+  const headersRef = useRef<typeof headers>(headers);
+  const extractItemsRef = useRef(extractItems);
+  const onUnauthorizedRef = useRef<typeof onUnauthorized>(onUnauthorized);
+  const onForbiddenRef = useRef<typeof onForbidden>(onForbidden);
+  const itemsRef = useRef<T[]>([]);
 
   const limit = Math.min(pageSize * page, maxLimit);
   const baseParams = useMemo(() => new URLSearchParams(baseQuery), [baseQuery]);
 
   useEffect(() => {
     setItems([]);
+    itemsRef.current = [];
     setError(null);
     setLoading(false);
     setLoadingMore(false);
@@ -67,7 +73,15 @@ export function useHybridList<T>({
 
   useEffect(() => {
     onDataRef.current = onData;
-  }, [onData]);
+    headersRef.current = headers;
+    extractItemsRef.current = extractItems;
+    onUnauthorizedRef.current = onUnauthorized;
+    onForbiddenRef.current = onForbidden;
+  }, [extractItems, headers, onData, onForbidden, onUnauthorized]);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -77,9 +91,12 @@ export function useHybridList<T>({
 
     (async () => {
       try {
-        if ((isCursor && cursor) || (!isCursor && page > 1)) {
+        const isPaging = (isCursor && cursor) || (!isCursor && page > 1);
+        const hasItems = itemsRef.current.length > 0;
+
+        if (isPaging) {
           setLoadingMore(true);
-        } else {
+        } else if (!hasItems) {
           setLoading(true);
         }
         setError(null);
@@ -90,26 +107,28 @@ export function useHybridList<T>({
 
         const res = await fetch(apiPath(`${endpoint}?${params.toString()}`), {
           signal: ac.signal,
-          headers: { accept: "application/json", ...(headers ?? {}) },
+          headers: { accept: "application/json", ...(headersRef.current ?? {}) },
         });
 
-        if (res.status === 401 && onUnauthorized) {
+        if (res.status === 401 && onUnauthorizedRef.current) {
           setItems([]);
+          itemsRef.current = [];
           setNextCursor(null);
           setCursorSupported(false);
           cursorSupportedRef.current = false;
           setError(null);
-          onUnauthorized();
+          onUnauthorizedRef.current();
           return;
         }
 
-        if (res.status === 403 && onForbidden) {
+        if (res.status === 403 && onForbiddenRef.current) {
           setItems([]);
+          itemsRef.current = [];
           setNextCursor(null);
           setCursorSupported(false);
           cursorSupportedRef.current = false;
           setError(null);
-          onForbidden();
+          onForbiddenRef.current();
           return;
         }
 
@@ -128,7 +147,7 @@ export function useHybridList<T>({
         const data = (await res.json()) as unknown;
         onDataRef.current?.(data);
         const next = extractNextCursor(data);
-        const parsed = extractItems(data);
+        const parsed = extractItemsRef.current(data);
 
         if (cursorSupportedRef.current === null) {
           const supported = next !== undefined;
@@ -159,12 +178,8 @@ export function useHybridList<T>({
     cursor,
     enabled,
     endpoint,
-    extractItems,
-    headers,
     limit,
     notFoundMessage,
-    onForbidden,
-    onUnauthorized,
     page,
     pageSize,
   ]);
