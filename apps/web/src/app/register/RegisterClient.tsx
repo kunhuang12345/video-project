@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useMemo, useState } from "react";
 
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import { storeAuthToken } from "@/lib/uploadAuth";
 
@@ -24,6 +25,7 @@ type RegisterResponse = {
 
 export default function RegisterClient({ nextPath }: { nextPath: string }) {
   const router = useRouter();
+  const { toast } = useToast();
   const safeNext = useMemo(() => safeNextPath(nextPath), [nextPath]);
 
   const [inviteCode, setInviteCode] = useState("");
@@ -32,7 +34,6 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
   const [remember, setRemember] = useState(false);
 
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const onSubmit = useCallback(
     async (e: FormEvent<HTMLFormElement>) => {
@@ -44,10 +45,9 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
       const normalizedPassword = password;
 
       setBusy(true);
-      setError(null);
       try {
         if (!normalizedInviteCode || !normalizedEmail || !normalizedPassword) {
-          setError("Enter your invite code, email, and password.");
+          toast({ variant: "error", title: "Enter your invite code, email, and password." });
           return;
         }
 
@@ -63,29 +63,34 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
 
         if (!res.ok) {
           if (res.status >= 400 && res.status < 500) {
-            setError("Registration failed. Check your invite code and try again.");
+            toast({
+              variant: "error",
+              title: "Registration failed.",
+              description: "Check your invite code and try again.",
+            });
             return;
           }
-          setError(`Registration failed: ${res.status}`);
+          toast({ variant: "error", title: "Registration failed.", description: `Status: ${res.status}` });
           return;
         }
 
         const data = (await res.json()) as RegisterResponse;
         if (!data?.token?.trim()) {
-          setError("Registration failed. Please try again.");
+          toast({ variant: "error", title: "Registration failed. Please try again." });
           return;
         }
 
         storeAuthToken(data.token, remember);
+        toast({ variant: "success", title: "Account created." });
         router.replace(safeNext);
         router.refresh();
       } catch (e) {
-        setError((e as Error).message || "Registration failed");
+        toast({ variant: "error", title: (e as Error).message || "Registration failed" });
       } finally {
         setBusy(false);
       }
     },
-    [busy, email, inviteCode, password, remember, router, safeNext],
+    [busy, email, inviteCode, password, remember, router, safeNext, toast],
   );
 
   return (
@@ -100,10 +105,6 @@ export default function RegisterClient({ nextPath }: { nextPath: string }) {
           .
         </p>
       </div>
-
-      {error ? (
-        <div className={cx(ui.banner.base, ui.banner.error)}>{error}</div>
-      ) : null}
 
       <form
         onSubmit={onSubmit}

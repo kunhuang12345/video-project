@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import {
   AUTH_TOKEN_STORAGE_KEY,
@@ -26,6 +27,7 @@ const DEMO_PASSWORD = "demo_password";
 
 export default function LoginClient({ nextPath }: { nextPath: string }) {
   const router = useRouter();
+  const { toast } = useToast();
 
   const safeNext = useMemo(() => safeNextPath(nextPath), [nextPath]);
 
@@ -33,8 +35,6 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const [storedToken, setStoredToken] = useState<string | null>(null);
 
@@ -73,8 +73,6 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
     setPassword("");
     setRemember(false);
     setStoredToken(null);
-    setError(null);
-    setNotice(null);
     router.replace("/");
     router.refresh();
 
@@ -96,12 +94,10 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
       const normalizedPassword = password;
 
       setBusy(true);
-      setError(null);
-      setNotice(null);
 
       try {
         if (!normalizedEmail || !normalizedPassword) {
-          setError("Enter your email and password.");
+          toast({ variant: "error", title: "Enter your email and password." });
           return;
         }
 
@@ -115,15 +111,23 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
         });
 
         if (res.status === 401) {
-          setError("Login failed. Check your credentials and try again.");
+          toast({
+            variant: "error",
+            title: "Login failed.",
+            description: "Check your credentials and try again.",
+          });
           return;
         }
         if (res.status === 404) {
-          setError("Login is not available yet. Update the API and retry.");
+          toast({
+            variant: "error",
+            title: "Login isn’t available yet.",
+            description: "Update the API and retry.",
+          });
           return;
         }
         if (!res.ok) {
-          setError("Login failed. Please try again.");
+          toast({ variant: "error", title: "Login failed. Please try again." });
           return;
         }
 
@@ -133,26 +137,26 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
             ? String((data as { token?: unknown }).token ?? "")
             : "";
         if (!token.trim()) {
-          setError("Login failed. Please try again.");
+          toast({ variant: "error", title: "Login failed. Please try again." });
           return;
         }
 
         storeAuthToken(token, remember);
+        toast({ variant: "success", title: "Logged in." });
         router.replace(safeNext);
         router.refresh();
       } finally {
         setBusy(false);
       }
     },
-    [busy, email, password, remember, router, safeNext],
+    [busy, email, password, remember, router, safeNext, toast],
   );
 
   const onUseDemo = useCallback(() => {
     setEmail(DEMO_EMAIL);
     setPassword(DEMO_PASSWORD);
-    setNotice("Filled demo credentials (local dev).");
-    setError(null);
-  }, []);
+    toast({ variant: "info", title: "Filled demo credentials (local dev)." });
+  }, [toast]);
 
   return (
     <div className="mx-auto max-w-md space-y-6">
@@ -190,14 +194,6 @@ export default function LoginClient({ nextPath }: { nextPath: string }) {
             </button>
           </div>
         </div>
-      ) : null}
-
-      {error ? (
-        <div className={cx(ui.banner.base, ui.banner.error)}>{error}</div>
-      ) : null}
-
-      {notice ? (
-        <div className={cx(ui.banner.base, ui.banner.info)}>{notice}</div>
       ) : null}
 
       <form

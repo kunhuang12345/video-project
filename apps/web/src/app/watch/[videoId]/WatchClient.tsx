@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import VideoCover from "@/app/_components/VideoCover";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import { useHybridList } from "@/lib/hybridList";
 import {
@@ -75,6 +76,7 @@ function MoreVideoRow({ video }: { video: VideoListItem }) {
 
 export default function WatchClient({ videoId }: { videoId: string }) {
   const router = useRouter();
+  const { toast } = useToast();
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -102,7 +104,6 @@ export default function WatchClient({ videoId }: { videoId: string }) {
 
   const [watchLater, setWatchLater] = useState<boolean | null>(null);
   const [watchLaterBusy, setWatchLaterBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const [autoplayNextEnabled, setAutoplayNextEnabled] = useState(true);
   const [upNextVisible, setUpNextVisible] = useState(false);
@@ -320,7 +321,6 @@ export default function WatchClient({ videoId }: { videoId: string }) {
   }, [authHeader, videoId]);
 
   useEffect(() => {
-    setNotice(null);
     resumeAppliedRef.current = false;
     setResumeAt(null);
     setWatchLater(null);
@@ -463,11 +463,11 @@ export default function WatchClient({ videoId }: { videoId: string }) {
       const safe = Math.max(0, Math.min(resumeAt, Math.max(0, el.duration - 2)));
       if (Number.isFinite(safe) && safe > 0) {
         el.currentTime = safe;
-        setNotice(`Resumed at ${formatSeconds(safe)}.`);
+        toast({ variant: "info", title: `Resumed at ${formatSeconds(safe)}.` });
       }
       resumeAppliedRef.current = true;
     }
-  }, [resumeAt]);
+  }, [resumeAt, toast]);
 
   const onPlay = useCallback(() => {
     setAutoplay((prev) => (prev === "idle" ? "playing" : prev));
@@ -543,7 +543,6 @@ export default function WatchClient({ videoId }: { videoId: string }) {
 
     const next = !(watchLater === true);
     setWatchLaterBusy(true);
-    setNotice(null);
 
     try {
       const res = await fetch(apiPath(`/v1/me/watch-later/${encodeURIComponent(videoId)}`), {
@@ -558,13 +557,20 @@ export default function WatchClient({ videoId }: { videoId: string }) {
       }
       if (!res.ok) throw new Error(`Request failed: ${res.status}`);
       setWatchLater(next);
-      setNotice(next ? "Added to Watch Later." : "Removed from Watch Later.");
+      toast({
+        variant: next ? "success" : "info",
+        title: next ? "Added to Watch Later." : "Removed from Watch Later.",
+      });
     } catch (e) {
-      setNotice((e as Error).message || "Action failed");
+      toast({
+        variant: "error",
+        title: "Watch Later failed.",
+        description: (e as Error).message || "Action failed",
+      });
     } finally {
       setWatchLaterBusy(false);
     }
-  }, [authHeader, videoId, watchLater, watchLaterBusy]);
+  }, [authHeader, toast, videoId, watchLater, watchLaterBusy]);
 
   const startOver = useCallback(() => {
     if (!authHeader) return;
@@ -575,9 +581,9 @@ export default function WatchClient({ videoId }: { videoId: string }) {
     el.currentTime = 0;
     setResumeAt(null);
     resumeAppliedRef.current = true;
-    setNotice("Restarted from the beginning.");
+    toast({ variant: "info", title: "Restarted from the beginning." });
     void sendProgress(0, el.duration);
-  }, [authHeader, sendProgress]);
+  }, [authHeader, sendProgress, toast]);
 
   if (loading) {
     return (
@@ -695,10 +701,6 @@ export default function WatchClient({ videoId }: { videoId: string }) {
             </button>
           </div>
         </div>
-
-        {notice ? (
-          <div className={cx(ui.banner.base, ui.banner.info)}>{notice}</div>
-        ) : null}
 
         {video.status !== "published" ? (
           <div className={cx(ui.banner.base, ui.banner.info)}>

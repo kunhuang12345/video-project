@@ -5,6 +5,7 @@ import { useEffect, useMemo } from "react";
 
 import AdminShell from "./AdminShell";
 import Shell from "./Shell";
+import { ToastProvider } from "./ui/toast";
 
 const LAST_NON_ADMIN_PATH_KEY = "vedio.lastNonAdminPath";
 
@@ -27,10 +28,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   if (isAdmin) {
     return (
-      <AdminShell lastNonAdminPathKey={LAST_NON_ADMIN_PATH_KEY}>{children}</AdminShell>
+      <ToastProvider>
+        <AdminShell lastNonAdminPathKey={LAST_NON_ADMIN_PATH_KEY}>{children}</AdminShell>
+      </ToastProvider>
     );
   }
 
-  return <Shell>{children}</Shell>;
+  return (
+    <ToastProvider>
+      <Shell>{children}</Shell>
+    </ToastProvider>
+  );
 }
-

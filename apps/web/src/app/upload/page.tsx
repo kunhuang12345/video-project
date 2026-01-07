@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { useToast } from "@/app/_components/ui/toast";
 import {
   bearerToken,
   clearStoredAuthToken,
@@ -61,6 +62,7 @@ async function putWithProgress(params: {
 
 export default function UploadPage() {
   const router = useRouter();
+  const { toast } = useToast();
 
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -145,6 +147,7 @@ export default function UploadPage() {
     const fileError = validateFile(file);
     if (fileError) {
       setError(fileError);
+      toast({ variant: "error", title: fileError });
       return;
     }
 
@@ -231,14 +234,21 @@ export default function UploadPage() {
       if (!completeRes.ok) throw new Error(`Finalize failed: ${completeRes.status}`);
 
       // 5) go watch
+      toast({
+        variant: "success",
+        title: "Upload complete.",
+        description: "Your video is unlisted by default until an admin publishes it.",
+      });
       router.push(`/watch/${encodeURIComponent(videoId)}`);
       router.refresh();
     } catch (e) {
-      setError((e as Error).message || "Upload failed");
+      const message = (e as Error).message || "Upload failed";
+      setError(message);
+      toast({ variant: "error", title: "Upload failed.", description: message });
       setBusy(false);
       return;
     }
-  }, [authHeader, description, file, router, title, validateFile]);
+  }, [authHeader, description, file, router, title, toast, validateFile]);
 
   if (!authChecked) {
     return (

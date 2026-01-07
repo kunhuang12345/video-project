@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import GroupCard from "@/app/_components/GroupCard";
+import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { EmptyState, ErrorState } from "@/app/_components/ui/states";
 import { apiPath } from "@/lib/apiBasePath";
 import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
@@ -135,7 +137,7 @@ export default function GroupsClient() {
         </div>
         <Link
           href="/upload"
-          className="inline-flex items-center justify-center rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
         >
           Upload MP4
         </Link>
@@ -146,12 +148,12 @@ export default function GroupsClient() {
           value={createName}
           onChange={(e) => setCreateName(e.target.value)}
           placeholder="New group name…"
-          className="w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={ui.control.base}
         />
         <button
           type="submit"
           disabled={createBusy}
-          className="shrink-0 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
         >
           {createBusy ? "Creating…" : "Create"}
         </button>
@@ -162,7 +164,7 @@ export default function GroupsClient() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Filter my groups…"
-          className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:max-w-sm"
+          className={cx(ui.control.base, "sm:max-w-sm")}
         />
         {notice ? (
           <div className="text-sm text-muted-foreground">{notice}</div>
@@ -170,10 +172,7 @@ export default function GroupsClient() {
       </div>
 
       {error ? (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-foreground">
-          <div className="text-sm font-medium">Action failed</div>
-          <div className="mt-1 text-sm text-muted-foreground">{error}</div>
-        </div>
+        <ErrorState title="Action failed" message={error} />
       ) : null}
 
       {list.loading ? (
@@ -186,17 +185,12 @@ export default function GroupsClient() {
           ))}
         </div>
       ) : list.error ? (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-foreground">
-          <div className="text-sm font-medium">Couldn’t load groups</div>
-          <div className="mt-1 text-sm text-muted-foreground">{list.error}</div>
-        </div>
+        <ErrorState title="Couldn’t load groups" message={list.error} />
       ) : list.items.length === 0 ? (
-        <div className="rounded-2xl border border-border bg-surface p-6">
-          <div className="text-sm font-medium">No groups yet</div>
-          <div className="mt-1 text-sm text-muted-foreground">
-            Create your first group to start organizing videos.
-          </div>
-        </div>
+        <EmptyState
+          title="No groups yet"
+          description="Create your first group to start organizing videos."
+        />
       ) : (
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -215,7 +209,7 @@ export default function GroupsClient() {
                 type="button"
                 onClick={list.loadMore}
                 disabled={list.loadingMore}
-                className="rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
               >
                 {list.loadingMore ? "Loading…" : "Load more"}
               </button>

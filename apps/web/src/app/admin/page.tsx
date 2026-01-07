@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCover from "@/app/_components/VideoCover";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { EmptyState, ErrorState } from "@/app/_components/ui/states";
 import { apiPath } from "@/lib/apiBasePath";
 import { formatWhen } from "@/lib/formatWhen";
 import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
@@ -72,6 +73,16 @@ function extractNextCursor(data: unknown): string | null | undefined {
   return typeof raw.nextCursor === "string" || raw.nextCursor === null
     ? (raw.nextCursor as string | null)
     : undefined;
+}
+
+function formatNumericSummary(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const entries = Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => {
+    const n = typeof v === "number" ? v : Number(v);
+    if (!Number.isFinite(n)) return [];
+    return [`${k}=${n}`];
+  });
+  return entries.length > 0 ? entries.join(", ") : null;
 }
 
 export default function AdminPage() {
@@ -429,11 +440,8 @@ export default function AdminPage() {
               data && typeof data === "object" && "counts" in data
                 ? ((data as { counts?: unknown }).counts as unknown)
                 : null;
-            const summary =
-              counts && typeof counts === "object"
-                ? JSON.stringify(counts)
-                : "ok";
-            setNotice(`Bulk ${action} complete (${summary}).`);
+            const summary = formatNumericSummary(counts);
+            setNotice(summary ? `Bulk ${action} complete (${summary}).` : `Bulk ${action} complete.`);
           }
         } catch (bulkErr) {
           if ((bulkErr as Error).message) throw bulkErr;
@@ -545,17 +553,18 @@ export default function AdminPage() {
           setForbidden(true);
           return;
         }
-	        if (!res.ok) throw new Error(`Publish-all failed: ${res.status}`);
-	        const data = (await res.json()) as unknown;
-	        setNotice(`Publish-all complete: ${JSON.stringify(data)}`);
-	        setPage(1);
-	        setGroupsCursor(null);
-	        setGroupsNextCursor(null);
-	        setGroupsCursorSupported(null);
-	        setReloadNonce((n) => n + 1);
-	      } catch (e) {
-	        setError((e as Error).message || "Publish-all failed");
-	      } finally {
+        if (!res.ok) throw new Error(`Publish-all failed: ${res.status}`);
+        const data = (await res.json()) as unknown;
+        const summary = formatNumericSummary(data);
+        setNotice(summary ? `Publish-all complete (${summary}).` : "Publish-all complete.");
+        setPage(1);
+        setGroupsCursor(null);
+        setGroupsNextCursor(null);
+        setGroupsCursorSupported(null);
+        setReloadNonce((n) => n + 1);
+      } catch (e) {
+        setError((e as Error).message || "Publish-all failed");
+      } finally {
         setGroupBusyById((prev) => ({ ...prev, [groupId]: false }));
       }
     },
@@ -851,54 +860,56 @@ export default function AdminPage() {
 
       if (groupsError) {
         return (
-          <div className={cx(ui.banner.base, ui.banner.error, "p-5")}>
-            <div className="text-sm font-medium">Admin groups error</div>
-            <div className="mt-1 text-sm text-muted-foreground">{groupsError}</div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setReloadNonce((n) => n + 1)}
-                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
-              >
-                Retry
-              </button>
-              <Link
-                href="/profile"
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              >
-                Profile
-              </Link>
-            </div>
-          </div>
+          <ErrorState
+            title="Admin groups error"
+            message={groupsError}
+            actions={
+              <>
+                <button
+                  type="button"
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                  className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                >
+                  Retry
+                </button>
+                <Link
+                  href="/profile"
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  Profile
+                </Link>
+              </>
+            }
+          />
         );
       }
 
       if (groupItems.length === 0) {
         return (
-          <div className="rounded-2xl border border-border bg-surface p-6">
-            <div className="text-sm font-medium">No groups</div>
-            <div className="mt-1 text-sm text-muted-foreground">
-              Try adjusting filters, or create a group in your account.
-            </div>
-            <div className="mt-5 flex flex-wrap gap-2">
-              <Link
-                href="/groups"
-                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
-              >
-                Open My Groups
-              </Link>
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery("");
-                  setOwnerEmail("");
-                }}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              >
-                Clear filters
-              </button>
-            </div>
-          </div>
+          <EmptyState
+            title="No groups"
+            description="Try adjusting filters, or create a group in your account."
+            actions={
+              <>
+                <Link
+                  href="/groups"
+                  className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                >
+                  Open My Groups
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setOwnerEmail("");
+                  }}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  Clear filters
+                </button>
+              </>
+            }
+          />
         );
       }
 
@@ -991,54 +1002,56 @@ export default function AdminPage() {
 
     if (error) {
       return (
-        <div className={cx(ui.banner.base, ui.banner.error, "p-5")}>
-          <div className="text-sm font-medium">Admin error</div>
-          <div className="mt-1 text-sm text-muted-foreground">{error}</div>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => location.reload()}
-              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
-            >
-              Reload
-            </button>
-            <Link
-              href="/profile"
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-            >
-              Profile
-            </Link>
-          </div>
-        </div>
+        <ErrorState
+          title="Admin error"
+          message={error}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => location.reload()}
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+              >
+                Reload
+              </button>
+              <Link
+                href="/profile"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                Profile
+              </Link>
+            </>
+          }
+        />
       );
     }
 
     if (items.length === 0) {
       return (
-        <div className="rounded-2xl border border-border bg-surface p-6">
-          <div className="text-sm font-medium">No videos</div>
-          <div className="mt-1 text-sm text-muted-foreground">
-            Try clearing filters or uploading a new video.
-          </div>
-          <div className="mt-5 flex flex-wrap gap-2">
-            <Link
-              href="/upload"
-              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
-            >
-              Upload
-            </Link>
-            <button
-              type="button"
-              onClick={() => {
-                setQuery("");
-                setStatus("");
-              }}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-            >
-              Clear filters
-            </button>
-          </div>
-        </div>
+        <EmptyState
+          title="No videos"
+          description="Try clearing filters or uploading a new video."
+          actions={
+            <>
+              <Link
+                href="/upload"
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+              >
+                Upload
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setStatus("");
+                }}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                Clear filters
+              </button>
+            </>
+          }
+        />
       );
     }
 
@@ -1460,8 +1473,8 @@ export default function AdminPage() {
                 onClick={() => setModeAndUrl("videos")}
                 className={
                   mode === "videos"
-                    ? "px-3 py-2 text-sm font-medium text-foreground"
-                    : "px-3 py-2 text-sm text-muted-foreground transition hover:text-foreground"
+                    ? "px-3 py-2 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    : "px-3 py-2 text-sm text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 }
               >
                 Videos
@@ -1471,8 +1484,8 @@ export default function AdminPage() {
                 onClick={() => setModeAndUrl("groups")}
                 className={
                   mode === "groups"
-                    ? "border-l border-border px-3 py-2 text-sm font-medium text-foreground"
-                    : "border-l border-border px-3 py-2 text-sm text-muted-foreground transition hover:text-foreground"
+                    ? "border-l border-border px-3 py-2 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    : "border-l border-border px-3 py-2 text-sm text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 }
               >
                 Groups

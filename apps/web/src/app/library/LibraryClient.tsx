@@ -13,6 +13,7 @@ import {
 } from "@/lib/uploadAuth";
 import VideoCard from "../_components/VideoCard";
 import { cx, ui } from "../_components/ui/uiClasses";
+import { EmptyState, ErrorState } from "../_components/ui/states";
 
 type ContinueWatchingItem = VideoListItem & {
   positionSeconds: number;
@@ -217,7 +218,7 @@ export default function LibraryClient() {
       </div>
 
       {error ? (
-        <div className={cx(ui.banner.base, ui.banner.error)}>{error}</div>
+        <ErrorState title="Library error" message={error} />
       ) : null}
 
       {loading ? (
@@ -247,9 +248,7 @@ export default function LibraryClient() {
                 ))}
               </div>
             ) : (
-              <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-muted-foreground">
-                Nothing to resume yet.
-              </div>
+              <EmptyState title="Nothing to resume yet" description="Watch a video to start tracking progress." />
             )}
           </section>
 
@@ -281,9 +280,7 @@ export default function LibraryClient() {
                 ))}
               </div>
             ) : (
-              <div className="rounded-2xl border border-border bg-surface p-4 text-sm text-muted-foreground">
-                Your Watch Later list is empty.
-              </div>
+              <EmptyState title="Your Watch Later list is empty" description="Save videos from a watch page to find them here later." />
             )}
           </section>
         </div>
