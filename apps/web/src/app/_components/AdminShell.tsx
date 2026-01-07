@@ -100,7 +100,7 @@ export default function AdminShell({
       // ignore
     }
     return "/";
-  }, [lastNonAdminPathKey, pathname]);
+  }, [lastNonAdminPathKey]);
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-background via-surface/40 to-surface-2">

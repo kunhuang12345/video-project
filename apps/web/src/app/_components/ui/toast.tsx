@@ -98,11 +98,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
+    const timers = timersRef.current;
     return () => {
-      for (const handle of timersRef.current.values()) {
+      for (const handle of timers.values()) {
         window.clearTimeout(handle);
       }
-      timersRef.current.clear();
+      timers.clear();
     };
   }, []);
 
@@ -175,4 +176,3 @@ function ToastViewport({
     </div>
   );
 }
-
