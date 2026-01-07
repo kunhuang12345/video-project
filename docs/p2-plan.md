@@ -10,6 +10,7 @@
 验收口径：
 - 回归门禁（必跑）：`bash ops/qa/acceptance.sh --p0-p7`
 - UX 手动回归（必跑，5 分钟）：`docs/verification.md` 的 “手动 UX 回归检查” 清单
+- 合入 go/no-go：以 QA 的 `--p0-p7` PASS 日志输出为准（见 `docs/verification.md` 的“流程”）
 
 ## P2 Feature Pack（≥15）
 
@@ -149,7 +150,8 @@
 
 ## 交付策略（避免“大爆炸”）
 
-- 允许分多次合入，但对外仍按 “P2 一次性交付（≥15 功能包）” 表述。
-- 每个合入候选都必须：
-  1) `bash ops/qa/acceptance.sh --p0-p7` PASS
+- 开发实现可以并行分支推进（避免互相阻塞），但**对 master 的合入/上线必须按“整包”一次性集成**：先把 P2 的全部功能汇总到短期集成分支（例如 `release/p2`），再由 QA **一次性**跑全量回归后合入 master。
+- QA 全量回归（合入 go/no-go）必须包含：
+  1) `bash ops/qa/acceptance.sh --p0-p7` PASS（如涉及本 phase 的 opt-in gate，也必须 PASS）
   2) `docs/verification.md` 的 UX 回归清单 PASS（在 QA report-up 中记录）
+- Dev 只做快速自检（lint/build/单点验证）以避免明显坏提交；不重复跑全量验收。
