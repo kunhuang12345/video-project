@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { apiPath } from "@/lib/apiBasePath";
@@ -14,9 +14,11 @@ import {
 import VideoCard from "../_components/VideoCard";
 import { cx, ui } from "../_components/ui/uiClasses";
 import { EmptyState, ErrorState } from "../_components/ui/states";
+import { useToast } from "../_components/ui/toast";
 
 type ContinueWatchingItem = VideoListItem & {
   positionSeconds: number;
+  durationSeconds: number;
   updatedAt: string;
 };
 
@@ -34,6 +36,7 @@ type WatchLaterApiItem = VideoApiItem;
 
 type ContinueWatchingApiItem = VideoApiItem & {
   positionSeconds?: number;
+  durationSeconds?: number;
   updatedAt?: string;
 };
 
@@ -68,6 +71,8 @@ function formatSeconds(seconds: number): string {
 
 export default function LibraryClient() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const { toast } = useToast();
 
   const [token, setToken] = useState<string | null>(null);
   const authHeader = useMemo(
@@ -82,6 +87,26 @@ export default function LibraryClient() {
   const [continueWatching, setContinueWatching] =
     useState<ContinueWatchingItem[] | null>(null);
   const [removingWatchLater, setRemovingWatchLater] = useState<string | null>(null);
+  const [clearingWatchLater, setClearingWatchLater] = useState(false);
+  const [clearingProgress, setClearingProgress] = useState<string | null>(null);
+
+  const tabParam = (searchParams.get("tab") ?? "").toLowerCase();
+  const tab = tabParam === "continue" ? "continue" : tabParam === "later" ? "later" : "all";
+
+  const setTabAndUrl = useCallback(
+    (next: "all" | "continue" | "later") => {
+      try {
+        const params = new URLSearchParams(searchParams.toString());
+        if (next === "all") params.delete("tab");
+        else params.set("tab", next);
+        const qs = params.toString();
+        router.replace(qs ? `/library?${qs}` : "/library");
+      } catch {
+        router.replace(next === "all" ? "/library" : `/library?tab=${next}`);
+      }
+    },
+    [router, searchParams],
+  );
 
   useEffect(() => {
     const stored = getStoredAuthToken();
@@ -128,11 +153,14 @@ export default function LibraryClient() {
         const items = Array.isArray(cw.items) ? cw.items : [];
         const nextContinueWatching: ContinueWatchingItem[] = items.flatMap((raw) => {
           const pos = Number(raw.positionSeconds);
+          const dur = Number(raw.durationSeconds);
           if (!Number.isFinite(pos) || pos <= 0) return [];
+          if (!Number.isFinite(dur) || dur <= 0) return [];
           return [
             {
               ...normalizeVideoListItem(raw),
               positionSeconds: pos,
+              durationSeconds: Math.max(1, Math.floor(dur)),
               updatedAt: raw.updatedAt ?? new Date().toISOString(),
             },
           ];
@@ -180,13 +208,96 @@ export default function LibraryClient() {
         }
 
         setWatchLater((prev) => (prev ? prev.filter((it) => it.videoId !== videoId) : prev));
+        toast({ variant: "info", title: "Removed from Watch Later." });
       } catch (e) {
         setError((e as Error).message || "Remove failed");
       } finally {
         setRemovingWatchLater(null);
       }
     },
-    [authHeader, removingWatchLater, router],
+    [authHeader, removingWatchLater, router, toast],
+  );
+
+  const clearAllWatchLater = useCallback(async () => {
+    if (!authHeader) return;
+    if (clearingWatchLater) return;
+    if (!confirm("Clear your entire Watch Later list?")) return;
+
+    setClearingWatchLater(true);
+    setError(null);
+
+    try {
+      const res = await fetch(apiPath("/v1/me/watch-later"), {
+        method: "DELETE",
+        headers: { accept: "application/json", Authorization: authHeader },
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref("/library"));
+        return;
+      }
+
+      if (!res.ok) {
+        setError(`Clear failed: ${res.status}`);
+        return;
+      }
+
+      setWatchLater([]);
+      toast({ variant: "success", title: "Cleared Watch Later." });
+    } catch (e) {
+      setError((e as Error).message || "Clear failed");
+    } finally {
+      setClearingWatchLater(false);
+    }
+  }, [authHeader, clearingWatchLater, router, toast]);
+
+  const clearProgress = useCallback(
+    async (videoId: string, durationSeconds: number) => {
+      if (!authHeader) return;
+      if (clearingProgress) return;
+
+      setClearingProgress(videoId);
+      setError(null);
+
+      try {
+        const res = await fetch(apiPath(`/v1/me/watch-progress/${encodeURIComponent(videoId)}`), {
+          method: "PUT",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({
+            positionSeconds: Math.max(0, Math.floor(durationSeconds)),
+            durationSeconds: Math.max(1, Math.floor(durationSeconds)),
+          }),
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          router.replace(loginHref("/library"));
+          return;
+        }
+
+        if (!res.ok) {
+          setError(`Clear progress failed: ${res.status}`);
+          return;
+        }
+
+        setContinueWatching((prev) =>
+          prev ? prev.filter((it) => it.videoId !== videoId) : prev,
+        );
+        toast({ variant: "success", title: "Progress cleared." });
+      } catch (e) {
+        setError((e as Error).message || "Clear progress failed");
+      } finally {
+        setClearingProgress(null);
+      }
+    },
+    [authHeader, clearingProgress, router, toast],
   );
 
   if (!authHeader) return null;
@@ -217,6 +328,31 @@ export default function LibraryClient() {
         </div>
       </div>
 
+      <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
+        {[
+          { key: "all", label: "All" },
+          { key: "continue", label: "Continue Watching" },
+          { key: "later", label: "Watch Later" },
+        ].map((t) => {
+          const active = tab === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setTabAndUrl(t.key as "all" | "continue" | "later")}
+              className={
+                active
+                  ? cx(ui.button.base, ui.button.secondary, ui.button.sm, "bg-background shadow-sm")
+                  : cx(ui.button.base, ui.button.ghost, ui.button.sm)
+              }
+              aria-pressed={active}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
       {error ? (
         <ErrorState title="Library error" message={error} />
       ) : null}
@@ -228,61 +364,138 @@ export default function LibraryClient() {
         </div>
       ) : (
         <div className="grid gap-6">
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">Continue Watching</h2>
-              <span className="text-xs text-muted-foreground">
-                {continueWatching?.length ?? 0} items
-              </span>
-            </div>
-            {continueWatching && continueWatching.length > 0 ? (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-                {continueWatching.map((item) => (
-                  <div key={item.videoId} className="space-y-2">
-                    <VideoCard video={item} href={`/watch/${item.videoId}`} />
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>Resume at {formatSeconds(item.positionSeconds)}</span>
-                      <span>{new Date(item.updatedAt).toLocaleString()}</span>
-                    </div>
-                  </div>
-                ))}
+          {tab === "all" || tab === "continue" ? (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold">Continue Watching</h2>
+                <span className="text-xs text-muted-foreground">
+                  {continueWatching?.length ?? 0} items
+                </span>
               </div>
-            ) : (
-              <EmptyState title="Nothing to resume yet" description="Watch a video to start tracking progress." />
-            )}
-          </section>
+              {continueWatching && continueWatching.length > 0 ? (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                  {continueWatching.map((item) => (
+                    <div key={item.videoId} className="space-y-2">
+                      <VideoCard video={item} href={`/watch/${item.videoId}`} />
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                          <span>
+                            Resume at {formatSeconds(item.positionSeconds)}
+                          </span>
+                          <span>{new Date(item.updatedAt).toLocaleString()}</span>
+                        </div>
+                        <div className="h-2 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full bg-accent"
+                            style={{
+                              width: `${Math.max(
+                                0,
+                                Math.min(
+                                  100,
+                                  Math.round(
+                                    (item.positionSeconds /
+                                      item.durationSeconds) *
+                                      100,
+                                  ),
+                                ),
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={clearingProgress === item.videoId}
+                            onClick={() =>
+                              clearProgress(
+                                item.videoId,
+                                item.durationSeconds,
+                              ).catch(() => setError("Clear progress failed"))
+                            }
+                            className={cx(
+                              ui.button.base,
+                              ui.button.secondary,
+                              ui.button.xs,
+                            )}
+                          >
+                            {clearingProgress === item.videoId
+                              ? "Clearing…"
+                              : "Start over"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  title="Nothing to resume yet"
+                  description="Watch a video to start tracking progress."
+                />
+              )}
+            </section>
+          ) : null}
 
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">Watch Later</h2>
-              <span className="text-xs text-muted-foreground">
-                {watchLater?.length ?? 0} items
-              </span>
-            </div>
-            {watchLater && watchLater.length > 0 ? (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-                {watchLater.map((item) => (
-                  <div key={item.videoId} className="space-y-2">
-                    <VideoCard video={item} href={`/watch/${item.videoId}`} />
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        disabled={removingWatchLater === item.videoId}
-                        onClick={() =>
-                          removeFromWatchLater(item.videoId).catch(() => setError("Remove failed"))
-                        }
-                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-                      >
-                        {removingWatchLater === item.videoId ? "Removing…" : "Remove"}
-                      </button>
-                    </div>
-                  </div>
-                ))}
+          {tab === "all" || tab === "later" ? (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold">Watch Later</h2>
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                  <span>{watchLater?.length ?? 0} items</span>
+                  <button
+                    type="button"
+                    onClick={() => void clearAllWatchLater()}
+                    disabled={
+                      !watchLater ||
+                      watchLater.length === 0 ||
+                      clearingWatchLater
+                    }
+                    className={cx(
+                      ui.button.base,
+                      ui.button.secondary,
+                      ui.button.xs,
+                    )}
+                  >
+                    {clearingWatchLater ? "Clearing…" : "Clear all"}
+                  </button>
+                </div>
               </div>
-            ) : (
-              <EmptyState title="Your Watch Later list is empty" description="Save videos from a watch page to find them here later." />
-            )}
-          </section>
+              {watchLater && watchLater.length > 0 ? (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                  {watchLater.map((item) => (
+                    <div key={item.videoId} className="space-y-2">
+                      <VideoCard video={item} href={`/watch/${item.videoId}`} />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={removingWatchLater === item.videoId}
+                          onClick={() =>
+                            removeFromWatchLater(item.videoId).catch(() =>
+                              setError("Remove failed"),
+                            )
+                          }
+                          className={cx(
+                            ui.button.base,
+                            ui.button.secondary,
+                            ui.button.xs,
+                          )}
+                        >
+                          {removingWatchLater === item.videoId
+                            ? "Removing…"
+                            : "Remove"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  title="Your Watch Later list is empty"
+                  description="Save videos from a watch page to find them here later."
+                />
+              )}
+            </section>
+          ) : null}
         </div>
       )}
     </div>
