@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo } from "react";
+import { Suspense, useEffect, useMemo } from "react";
 
 import AdminShell from "./AdminShell";
 import Shell from "./Shell";
@@ -29,7 +29,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   if (isAdmin) {
     return (
       <ToastProvider>
-        <AdminShell lastNonAdminPathKey={LAST_NON_ADMIN_PATH_KEY}>{children}</AdminShell>
+        <Suspense fallback={<div className="min-h-screen bg-background" />}>
+          <AdminShell lastNonAdminPathKey={LAST_NON_ADMIN_PATH_KEY}>
+            {children}
+          </AdminShell>
+        </Suspense>
       </ToastProvider>
     );
   }
