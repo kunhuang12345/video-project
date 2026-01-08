@@ -130,10 +130,13 @@ export async function migrate(pool: pg.Pool): Promise<void> {
       video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
       bucket text NOT NULL,
       object_key text NOT NULL,
+      content_type text NOT NULL DEFAULT 'video/mp4',
       created_at timestamptz NOT NULL DEFAULT now(),
       completed_at timestamptz NULL
     );
   `);
+
+  await pool.query(`ALTER TABLE video_uploads ADD COLUMN IF NOT EXISTS content_type text NOT NULL DEFAULT 'video/mp4';`);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS groups (

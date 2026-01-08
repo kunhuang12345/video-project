@@ -10,6 +10,8 @@ FROM node:20-alpine AS build
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@8.3.1 --activate
 ENV NEXT_TELEMETRY_DISABLED=1
+ARG NEXT_PUBLIC_VIDEO_UPLOAD_MAX_BYTES
+ENV NEXT_PUBLIC_VIDEO_UPLOAD_MAX_BYTES=$NEXT_PUBLIC_VIDEO_UPLOAD_MAX_BYTES
 
 COPY package.json pnpm-lock.yaml ./
 COPY .npmrc ./

@@ -106,6 +106,8 @@ services:
   web:
     build:
       context: ./apps/web
+      args:
+        NEXT_PUBLIC_VIDEO_UPLOAD_MAX_BYTES: ${NEXT_PUBLIC_VIDEO_UPLOAD_MAX_BYTES:-2000000000}
     environment:
       PORT: 3000
       API_PROXY_TARGET: ${API_PROXY_TARGET}

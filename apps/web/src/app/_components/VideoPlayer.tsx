@@ -758,7 +758,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
               <div className="text-xs text-muted-foreground">
                 {overlayReason === "stalled"
                   ? "Playback stalled. You can retry refreshing the playback link."
-                  : "Try refreshing the playback link."}{" "}
+                  : "Try refreshing the playback link. If it still fails, the format/codec may be unsupported in this browser — re-upload as MP4."}{" "}
                 No auto-retries.
               </div>
               <div className="flex flex-wrap gap-2">

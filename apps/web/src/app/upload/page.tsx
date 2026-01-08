@@ -15,6 +15,42 @@ import {
   getStoredAuthToken,
 } from "@/lib/uploadAuth";
 
+const DEFAULT_VIDEO_UPLOAD_MAX_BYTES = 2_000_000_000; // 2GB
+const VIDEO_UPLOAD_MAX_BYTES = (() => {
+  const raw = process.env.NEXT_PUBLIC_VIDEO_UPLOAD_MAX_BYTES;
+  const n = raw ? Number(raw) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_VIDEO_UPLOAD_MAX_BYTES;
+})();
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let n = bytes;
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i += 1;
+  }
+  const precision = i >= 2 ? 1 : 0;
+  return `${n.toFixed(precision)}${units[i]}`;
+}
+
+function pickVideoContentType(file: File): string | null {
+  const fromType = file.type?.trim().toLowerCase();
+  if (fromType && /^video\/[a-z0-9!#$&^_.+-]+$/i.test(fromType)) return fromType;
+
+  const name = file.name?.trim().toLowerCase();
+  const ext = name ? name.match(/\.([a-z0-9]+)$/i)?.[1] : null;
+  if (!ext) return null;
+  if (ext === "mp4") return "video/mp4";
+  if (ext === "webm") return "video/webm";
+  if (ext === "mov") return "video/quicktime";
+  if (ext === "mkv") return "video/x-matroska";
+  if (ext === "m4v") return "video/x-m4v";
+  if (ext === "avi") return "video/x-msvideo";
+  return null;
+}
+
 function loginHref(next: string): string {
   const params = new URLSearchParams();
   params.set("next", next);
@@ -259,12 +295,13 @@ export default function UploadPage() {
   }, [busy, file]);
 
   const validateFile = useCallback((f: File | null): string | null => {
-    if (!f) return "Choose an MP4 file.";
-    const looksLikeMp4 =
-      (f.type && f.type.toLowerCase() === "video/mp4") ||
-      f.name.toLowerCase().endsWith(".mp4");
-    if (!looksLikeMp4) return "Only MP4 is supported in Phase 0.";
+    if (!f) return "Please choose a video file.";
+    const contentType = pickVideoContentType(f);
+    if (!contentType) return "Please choose a video file. MP4 recommended.";
     if (f.size <= 0) return "File is empty.";
+    if (f.size > VIDEO_UPLOAD_MAX_BYTES) {
+      return `File too large (max ${formatBytes(VIDEO_UPLOAD_MAX_BYTES)}).`;
+    }
     return null;
   }, []);
 
@@ -305,6 +342,9 @@ export default function UploadPage() {
     }
 
     const safeTitle = title.trim() || (file?.name ? file.name : "Untitled");
+    const uploadFile = file as File;
+    const contentType = pickVideoContentType(uploadFile);
+    if (!contentType) throw new Error("Please choose a video file.");
 
     setBusy(true);
     setProgress(0);
@@ -341,7 +381,7 @@ export default function UploadPage() {
           accept: "application/json",
           Authorization: authHeader,
         },
-        body: "{}",
+        body: JSON.stringify({ contentType }),
       });
       if (upRes.status === 401 || upRes.status === 403) {
         clearStoredAuthToken();
@@ -356,10 +396,9 @@ export default function UploadPage() {
 
       // 3) PUT to MinIO (direct, CORS)
       setProgress(1);
-      const contentType = "video/mp4";
       await putWithProgress({
         url: upload.url,
-        file: file as File,
+        file: uploadFile,
         contentType,
         onProgress: (pct) => setProgress(pct),
       });
@@ -489,7 +528,7 @@ export default function UploadPage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Upload</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Upload an MP4 via a presigned MinIO URL.
+          Upload a video via a presigned URL.
         </p>
       </div>
 
@@ -526,11 +565,11 @@ export default function UploadPage() {
             </label>
 
             <label className="grid gap-2">
-              <span className="text-sm font-medium">MP4 file</span>
+              <span className="text-sm font-medium">Video file</span>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="video/mp4"
+                accept="video/*"
                 onChange={(e) => onPickFile(e.target.files?.[0] ?? null)}
                 disabled={busy}
                 className="sr-only"
@@ -572,24 +611,25 @@ export default function UploadPage() {
                     disabled={busy}
                     className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
                   >
-                    {file ? "Change file" : "Choose MP4"}
+                    {file ? "Change file" : "Choose video"}
                   </button>
                   <div className="text-xs text-muted-foreground">
                     {file ? (
                       <>
                         Selected:{" "}
                         <span className="text-foreground">{file.name}</span> (
-                        {Math.round(file.size / 1024)} KB)
+                        {formatBytes(file.size)})
                       </>
                     ) : (
-                      <>Drag & drop an MP4 here, or choose a file.</>
+                      <>Drag & drop a video here, or choose a file.</>
                     )}
                   </div>
                 </div>
               </div>
               {file ? (
                 <div className="text-xs text-muted-foreground">
-                  Tip: if upload stalls, keep this tab open and avoid switching networks.
+                  MP4 recommended for best playback compatibility. If upload stalls, keep
+                  this tab open and avoid switching networks.
                 </div>
               ) : null}
             </label>

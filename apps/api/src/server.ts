@@ -43,6 +43,7 @@ type VideoUploadRow = {
   id: string;
   bucket: string;
   object_key: string;
+  content_type: string;
 };
 
 export function buildServer(deps: AppDeps) {
@@ -401,6 +402,28 @@ export function buildServer(deps: AppDeps) {
   function avatarExtForContentType(contentType: string): string {
     if (contentType === "image/jpeg") return ".jpg";
     if (contentType === "image/webp") return ".webp";
+    return "";
+  }
+
+  const videoUploadUrlBodySchema = z.object({
+    contentType: z.string().trim().min(1).max(200).optional()
+  });
+
+  function normalizeVideoContentType(raw: string): string | null {
+    const contentType = raw.trim().toLowerCase();
+    if (!contentType) return null;
+    if (!contentType.startsWith("video/")) return null;
+    if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(contentType)) return null;
+    return contentType;
+  }
+
+  function videoExtForContentType(contentType: string): string {
+    if (contentType === "video/mp4") return ".mp4";
+    if (contentType === "video/webm") return ".webm";
+    if (contentType === "video/quicktime") return ".mov";
+    if (contentType === "video/x-matroska") return ".mkv";
+    if (contentType === "video/x-msvideo") return ".avi";
+    if (contentType === "video/x-m4v") return ".m4v";
     return "";
   }
 
@@ -1276,6 +1299,7 @@ export function buildServer(deps: AppDeps) {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
     if (!user) return;
     const { videoId } = videoIdParamsSchema.parse(req.params);
+    const body = videoUploadUrlBodySchema.parse(req.body ?? {});
 
     const { rows } = await deps.pool.query<{ id: string; created_by_user_id: string | null }>(
       `SELECT id, created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
@@ -1287,19 +1311,22 @@ export function buildServer(deps: AppDeps) {
       return reply.code(403).send({ error: "FORBIDDEN" });
     }
 
+    const contentType = body.contentType ? normalizeVideoContentType(body.contentType) : "video/mp4";
+    if (!contentType) return reply.code(415).send({ error: "UNSUPPORTED_MEDIA_TYPE" });
+
     const uploadId = randomUUID();
     const bucket = deps.config.s3BucketVideos;
-    const objectKey = `uploads/${videoId}/${uploadId}.mp4`;
+    const objectKey = `uploads/${videoId}/${uploadId}${videoExtForContentType(contentType)}`;
 
     await deps.pool.query(
-      `INSERT INTO video_uploads (id, video_id, bucket, object_key) VALUES ($1, $2, $3, $4)`,
-      [uploadId, videoId, bucket, objectKey]
+      `INSERT INTO video_uploads (id, video_id, bucket, object_key, content_type) VALUES ($1, $2, $3, $4, $5)`,
+      [uploadId, videoId, bucket, objectKey, contentType]
     );
 
     const signed = await presignPut(deps.s3.public, {
       bucket,
       key: objectKey,
-      contentType: "video/mp4",
+      contentType,
       expiresInSeconds: 15 * 60
     });
 
@@ -1330,7 +1357,7 @@ export function buildServer(deps: AppDeps) {
 
     const { rows } = await deps.pool.query<VideoUploadRow>(
       `
-        SELECT id, bucket, object_key
+        SELECT id, bucket, object_key, content_type
         FROM video_uploads
         WHERE id = $1 AND video_id = $2
         LIMIT 1
@@ -1347,13 +1374,14 @@ export function buildServer(deps: AppDeps) {
     await deps.pool.query(
       `
         INSERT INTO video_files (video_id, bucket, object_key, content_type)
-        VALUES ($1, $2, $3, 'video/mp4')
+        VALUES ($1, $2, $3, $4)
         ON CONFLICT (video_id) DO UPDATE
         SET bucket = EXCLUDED.bucket,
             object_key = EXCLUDED.object_key,
+            content_type = EXCLUDED.content_type,
             updated_at = now()
       `,
-      [videoId, upload.bucket, upload.object_key]
+      [videoId, upload.bucket, upload.object_key, upload.content_type]
     );
     await deps.pool.query(`UPDATE videos SET status = 'ready', updated_at = now() WHERE id = $1`, [videoId]);
 
