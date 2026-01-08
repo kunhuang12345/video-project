@@ -120,7 +120,7 @@ Web 顶部导航栏包含主要入口：Browse / My groups / Library /（Admin �
 ```bash
 tmp_env=/tmp/vedio_verify.env
 cp .env.example "$tmp_env"
-# 自行编辑端口/MINIO_API_CORS_ALLOW_ORIGIN（需匹配 WEB_PORT）
+# 自行编辑端口；MINIO_API_CORS_ALLOW_ORIGIN 需包含浏览器 Origin（可用逗号分隔多个；或 dev-only 用 `*`）。
 
 bash ops/qa/acceptance.sh --env-file "$tmp_env" --project-name vedio-verify
 docker compose --env-file "$tmp_env" --project-name vedio-verify down -v --remove-orphans
