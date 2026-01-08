@@ -11,7 +11,7 @@
 - 启动与健康：Web/API/MinIO/Postgres 可一键启动并健康
 - 登录/登出（Bearer token，无 Cookie）：`/login`、`/profile`、`/auth/*` 全流程可用
 - 邀请码注册（invite-only）：Admin 可创建邀请码，用户可在 `/register` 注册并登录
-- 上传：登录后在 `/upload` 上传 MP4（预签名 URL → MinIO PUT → 完成 → 可播放）
+- 上传：登录后在 `/upload` 上传视频（`video/*`，推荐 MP4；预签名 URL → MinIO PUT → 完成 → 可播放；edge/nginx 环境可将预签名 URL 指向 nginx 入口）
 - 播放：`/watch/:id` 播放链接可用（播放 URL 预签名）
 - 发布/下架/删除：Admin UI 可操作，且“发布后在首页/搜索可见”被 smoke 验证
 - 缩略图（P3）：上传后异步生成 cover，60 秒内出现 `thumbnailUrl`（WebP/JPEG）

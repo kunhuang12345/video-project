@@ -18,7 +18,7 @@ server {
   # paths unchanged.
   location /${MINIO_BUCKET_VIDEOS}/ {
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_request_buffering off;
@@ -28,7 +28,7 @@ server {
 
   location /${MINIO_BUCKET_THUMBS}/ {
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_request_buffering off;
@@ -38,7 +38,7 @@ server {
 
   location /${MINIO_BUCKET_AVATARS}/ {
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_request_buffering off;
@@ -49,7 +49,7 @@ server {
   # Frontend (Next.js server)
   location / {
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header Upgrade $http_upgrade;
@@ -60,7 +60,7 @@ server {
   # API: strip /api/ prefix
   location /api/ {
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_pass ${API_UPSTREAM}/;

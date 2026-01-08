@@ -15,6 +15,15 @@ Open:
 - Web: http://localhost:3000
 - API health: http://localhost:8080/healthz
 
+Optional (edge proxy profile):
+
+```bash
+docker compose --profile edge up -d --build
+```
+
+Open via nginx (default local bind):
+- http://localhost:80
+
 If the UI looks stale after updating `master`, rebuild the web container:
 
 ```bash
@@ -45,12 +54,17 @@ Direct URLs:
 ## 3) Upload a video (login required)
 
 1. Log in, then open http://localhost:3000/upload
-2. Choose an MP4 file and upload
+2. Choose a video file and upload (MP4 recommended for best browser compatibility)
 3. After completion, you’ll be redirected to `/watch/<videoId>` and playback should work
 
 Important note:
 - New uploads are **unlisted by default** and won’t show on Browse/Search until an admin publishes them.
 - You can still share the direct watch URL while unlisted.
+- Client-side max upload size is configurable via `NEXT_PUBLIC_VIDEO_UPLOAD_MAX_BYTES` (default: 2GB).
+
+Edge upload (nginx-only environments):
+- Set `S3_PUBLIC_ENDPOINT` to your public nginx base URL (for local edge: `http://localhost:80`).
+- Start with `docker compose --profile edge up -d --build` and use the nginx URL to access the UI.
 
 ## 4) Publish / Unpublish / Delete (Admin UI)
 
