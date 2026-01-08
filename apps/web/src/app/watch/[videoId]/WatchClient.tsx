@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import VideoCover from "@/app/_components/VideoCover";
@@ -16,7 +16,16 @@ import {
   clearStoredAuthToken,
   getStoredAuthToken,
 } from "@/lib/uploadAuth";
-import { clearQueue, moveQueueItem, removeFromQueue, type QueueItem, useQueue } from "@/lib/queue";
+import {
+  addToQueue,
+  clearQueue,
+  encodeQueueIds,
+  moveQueueItem,
+  playNext,
+  removeFromQueue,
+  type QueueItem,
+  useQueue,
+} from "@/lib/queue";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 type Video = {
@@ -46,6 +55,9 @@ type AutoplayState = "idle" | "playing" | "muted" | "blocked";
 
 const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const PLAYBACK_RATE_STORAGE_KEY = "vedio.playbackRate";
+
+const MAX_SHARE_ITEMS = 50;
+const MAX_SHARE_URL_LENGTH = 1800;
 
 function loginHref(next: string): string {
   const params = new URLSearchParams();
@@ -128,6 +140,7 @@ export default function WatchClient({
   groupId?: string;
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { toast } = useToast();
 
   const normalizedGroupId = useMemo(() => {
@@ -140,6 +153,14 @@ export default function WatchClient({
     if (!normalizedGroupId) return base;
     return `${base}?groupId=${encodeURIComponent(normalizedGroupId)}`;
   }, [normalizedGroupId, videoId]);
+
+  const startAtSeconds = useMemo(() => {
+    const raw = (searchParams.get("t") ?? "").trim();
+    if (!raw) return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return Math.floor(n);
+  }, [searchParams]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -805,7 +826,19 @@ export default function WatchClient({
     const el = videoRef.current;
     if (!el) return;
 
-    if (!resumeAppliedRef.current && resumeAt && resumeAt > 0) {
+    if (resumeAppliedRef.current) return;
+
+    if (startAtSeconds !== null) {
+      const safe = Math.max(0, Math.min(startAtSeconds, Math.max(0, el.duration - 2)));
+      if (Number.isFinite(safe) && safe > 0) {
+        el.currentTime = safe;
+        toast({ variant: "info", title: `Starting at ${formatSeconds(safe)}.` });
+      }
+      resumeAppliedRef.current = true;
+      return;
+    }
+
+    if (resumeAt && resumeAt > 0) {
       const safe = Math.max(0, Math.min(resumeAt, Math.max(0, el.duration - 2)));
       if (Number.isFinite(safe) && safe > 0) {
         el.currentTime = safe;
@@ -813,7 +846,7 @@ export default function WatchClient({
       }
       resumeAppliedRef.current = true;
     }
-  }, [resumeAt, toast]);
+  }, [resumeAt, startAtSeconds, toast]);
 
   const onPlay = useCallback(() => {
     setAutoplay((prev) => (prev === "idle" ? "playing" : prev));
@@ -1018,6 +1051,91 @@ export default function WatchClient({
     void sendProgress(0, el.duration);
   }, [authHeader, sendProgress, toast]);
 
+  const onAddToQueue = useCallback(() => {
+    if (!video) return;
+    addToQueue({ videoId, title: video.title });
+    toast({ variant: "success", title: "Added to queue." });
+  }, [toast, video, videoId]);
+
+  const onPlayNext = useCallback(() => {
+    if (!video) return;
+    playNext({ videoId, title: video.title }, videoId);
+    toast({ variant: "success", title: "Will play next." });
+  }, [toast, video, videoId]);
+
+  const onCopyWatchLink = useCallback(async () => {
+    const url =
+      typeof window !== "undefined"
+        ? `${window.location.origin}${watchPath}`
+        : watchPath;
+
+    try {
+      await navigator.clipboard.writeText(url);
+      toast({ variant: "success", title: "Link copied." });
+    } catch {
+      toast({
+        variant: "error",
+        title: "Clipboard blocked.",
+        description: "Copy the link from the address bar instead.",
+      });
+    }
+  }, [toast, watchPath]);
+
+  const onCopyTimestampLink = useCallback(async () => {
+    const seconds = Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0));
+    const params = new URLSearchParams();
+    if (normalizedGroupId) params.set("groupId", normalizedGroupId);
+    params.set("t", String(seconds));
+
+    const href = `/watch/${encodeURIComponent(videoId)}?${params.toString()}`;
+    const url =
+      typeof window !== "undefined"
+        ? `${window.location.origin}${href}`
+        : href;
+
+    try {
+      await navigator.clipboard.writeText(url);
+      toast({ variant: "success", title: "Timestamp link copied." });
+    } catch {
+      toast({
+        variant: "error",
+        title: "Clipboard blocked.",
+        description: url,
+      });
+    }
+  }, [normalizedGroupId, toast, videoId]);
+
+  const onCopyQueueLink = useCallback(async () => {
+    if (queueItems.length === 0) {
+      toast({ variant: "error", title: "Queue is empty." });
+      return;
+    }
+
+    const limited = queueItems.slice(0, MAX_SHARE_ITEMS);
+    const encodedIds = encodeQueueIds(limited);
+    const href = `/queue?ids=${encodedIds}`;
+    const url =
+      typeof window !== "undefined"
+        ? `${window.location.origin}${href}`
+        : href;
+
+    if (url.length > MAX_SHARE_URL_LENGTH) {
+      toast({
+        variant: "error",
+        title: "Queue link too long.",
+        description: `Try fewer items (max ${MAX_SHARE_ITEMS}).`,
+      });
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(url);
+      toast({ variant: "success", title: "Queue link copied." });
+    } catch {
+      toast({ variant: "error", title: "Clipboard blocked.", description: url });
+    }
+  }, [queueItems, toast]);
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -1075,7 +1193,7 @@ export default function WatchClient({
             {video.description ? (
               <div className="text-sm text-muted-foreground">{video.description}</div>
             ) : null}
-            {authHeader && resumeAt && resumeAt > 0 ? (
+            {authHeader && resumeAt && resumeAt > 0 && startAtSeconds === null ? (
               <div className="text-xs text-muted-foreground">
                 Resume available at{" "}
                 <span className="text-foreground">{formatSeconds(resumeAt)}</span>.
@@ -1115,6 +1233,35 @@ export default function WatchClient({
                 Log in to save
               </Link>
             )}
+            <button
+              type="button"
+              onClick={onAddToQueue}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Add to queue
+            </button>
+            <button
+              type="button"
+              onClick={onPlayNext}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Play next
+            </button>
+            <button
+              type="button"
+              onClick={() => void onCopyWatchLink()}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Share
+            </button>
+            <button
+              type="button"
+              onClick={() => void onCopyTimestampLink()}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="Copy link at current time"
+            >
+              Copy time
+            </button>
             <label className="sr-only" htmlFor="watch-playback-rate">
               Playback speed
             </label>
@@ -1130,7 +1277,7 @@ export default function WatchClient({
                 </option>
               ))}
             </select>
-            {authHeader && resumeAt && resumeAt > 0 ? (
+            {authHeader && resumeAt && resumeAt > 0 && startAtSeconds === null ? (
               <button
                 type="button"
                 onClick={startOver}
@@ -1458,6 +1605,14 @@ export default function WatchClient({
                   >
                     Open queue
                   </Link>
+                  <button
+                    type="button"
+                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                    onClick={() => void onCopyQueueLink()}
+                    title="Copy queue link"
+                  >
+                    Copy link
+                  </button>
                   <button
                     type="button"
                     className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
