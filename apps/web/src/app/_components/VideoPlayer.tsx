@@ -546,13 +546,6 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     readFromVideo();
   }, [readFromVideo]);
 
-  const toggleLoop = useCallback(() => {
-    const el = internalVideoRef.current;
-    if (!el) return;
-    el.loop = !el.loop;
-    readFromVideo();
-  }, [readFromVideo]);
-
   const toggleFullscreen = useCallback(async () => {
     const root = containerRef.current;
     if (!root) return;
@@ -671,6 +664,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
   }, [onRequestRetry, retryBusy, toast]);
 
   const stats = useMemo(() => {
+    void bufferedSeconds;
     const el = internalVideoRef.current;
     if (!el) return null;
 
@@ -687,14 +681,14 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     }
 
     return {
-      rate: el.playbackRate,
+      rate: playbackRate ?? el.playbackRate,
       readyState: el.readyState,
       networkState: el.networkState,
       videoWidth: el.videoWidth,
       videoHeight: el.videoHeight,
       bufferedText: parts[0],
     };
-  }, [bufferedSeconds, currentTime, muted, paused, volume]);
+  }, [bufferedSeconds, playbackRate]);
 
   return (
     <div ref={containerRef} className="relative w-full select-none">
