@@ -14,11 +14,14 @@ const UPDATE_THROTTLE_MS = 250;
 const DOUBLE_CLICK_DELAY_MS = 220;
 const STALL_THRESHOLD_MS = 6500;
 
+const SHORTCUT_PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+
 type VideoPlayerProps = {
   src: string;
   title?: string;
   poster?: string | null;
   playbackRate?: number;
+  onPlaybackRateChange?: (nextRate: number) => void;
   videoRef?: React.MutableRefObject<HTMLVideoElement | null>;
 
   onLoadedMetadata?: () => void;
@@ -32,6 +35,19 @@ type VideoPlayerProps = {
 function clamp01(n: number): number {
   if (!Number.isFinite(n)) return 1;
   return Math.max(0, Math.min(1, n));
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName?.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  return el.isContentEditable;
+}
+
+function isModalOpen(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
 }
 
 function safeBoolFromStorage(key: string, fallback: boolean): boolean {
@@ -184,6 +200,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     title,
     poster,
     playbackRate,
+    onPlaybackRateChange,
     videoRef,
     onLoadedMetadata,
     onPlay,
@@ -207,6 +224,12 @@ export default function VideoPlayer(props: VideoPlayerProps) {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  const shortcutsDialogRef = useRef<HTMLDivElement | null>(null);
+  const shortcutsCloseRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const bodyOverflowRef = useRef<string | null>(null);
 
   const [paused, setPaused] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
@@ -239,6 +262,38 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     },
     [videoRef],
   );
+
+  const openShortcuts = useCallback(() => {
+    setShortcutsOpen(true);
+    setSettingsOpen(false);
+    setStatsOpen(false);
+  }, []);
+
+  const closeShortcuts = useCallback(() => {
+    setShortcutsOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (!shortcutsOpen) return;
+
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+
+    bodyOverflowRef.current = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    queueMicrotask(() => {
+      shortcutsCloseRef.current?.focus();
+    });
+
+    return () => {
+      document.body.style.overflow = bodyOverflowRef.current ?? "";
+      bodyOverflowRef.current = null;
+
+      previousFocusRef.current?.focus?.();
+      previousFocusRef.current = null;
+    };
+  }, [shortcutsOpen]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -560,6 +615,137 @@ export default function VideoPlayer(props: VideoPlayerProps) {
       // ignore
     }
   }, []);
+
+  const setPlaybackRateTo = useCallback(
+    (nextRate: number) => {
+      if (!Number.isFinite(nextRate) || nextRate <= 0) return;
+      const el = internalVideoRef.current;
+      if (el) el.playbackRate = nextRate;
+      onPlaybackRateChange?.(nextRate);
+      readFromVideo();
+    },
+    [onPlaybackRateChange, readFromVideo],
+  );
+
+  const stepPlaybackRate = useCallback(
+    (direction: -1 | 1) => {
+      const el = internalVideoRef.current;
+      if (!el) return;
+
+      const current =
+        typeof playbackRate === "number" && Number.isFinite(playbackRate) && playbackRate > 0
+          ? playbackRate
+          : el.playbackRate;
+
+      const rates = SHORTCUT_PLAYBACK_RATES;
+
+      let idx = rates.findIndex((rate) => Math.abs(rate - current) < 0.001);
+      if (idx < 0) {
+        let best = Infinity;
+        for (let i = 0; i < rates.length; i += 1) {
+          const d = Math.abs(rates[i] - current);
+          if (d < best) {
+            best = d;
+            idx = i;
+          }
+        }
+      }
+
+      const nextIdx = Math.max(0, Math.min(rates.length - 1, idx + direction));
+      const next = rates[nextIdx];
+      if (Math.abs(next - current) < 0.001) return;
+
+      setPlaybackRateTo(next);
+      toast({ variant: "info", title: `Speed ${next}×` });
+    },
+    [playbackRate, setPlaybackRateTo, toast],
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (shortcutsOpen) return;
+      if (isEditableTarget(e.target)) return;
+      if (isModalOpen()) return;
+
+      if (e.key === "?") {
+        e.preventDefault();
+        openShortcuts();
+        return;
+      }
+
+      const video = internalVideoRef.current;
+      if (!video) return;
+
+      if (e.shiftKey && e.code === "Period") {
+        e.preventDefault();
+        stepPlaybackRate(1);
+        return;
+      }
+
+      if (e.shiftKey && e.code === "Comma") {
+        e.preventDefault();
+        stepPlaybackRate(-1);
+        return;
+      }
+
+      if (e.key.length === 1 && e.key >= "0" && e.key <= "9") {
+        if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+        const pct = Number(e.key) / 10;
+        e.preventDefault();
+        seekTo(video.duration * pct);
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+
+      if (key === "k") {
+        e.preventDefault();
+        void togglePlay();
+        return;
+      }
+
+      if (key === "j") {
+        e.preventDefault();
+        seekTo(video.currentTime - 10);
+        toast({ variant: "info", title: "⟲ 10s" });
+        return;
+      }
+
+      if (key === "l") {
+        e.preventDefault();
+        seekTo(video.currentTime + 10);
+        toast({ variant: "info", title: "10s ⟳" });
+        return;
+      }
+
+      if (key === "m") {
+        e.preventDefault();
+        toggleMute();
+        return;
+      }
+
+      if (key === "f") {
+        e.preventDefault();
+        void toggleFullscreen();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    openShortcuts,
+    seekTo,
+    shortcutsOpen,
+    stepPlaybackRate,
+    toast,
+    toggleFullscreen,
+    toggleMute,
+    togglePlay,
+  ]);
 
   const takeScreenshot = useCallback(async () => {
     const el = internalVideoRef.current;
@@ -923,19 +1109,27 @@ export default function VideoPlayer(props: VideoPlayerProps) {
                   <span>Stats for nerds</span>
                   <ChevronIcon className={cx("size-4 transition", statsOpen ? "rotate-90" : "")} />
                 </button>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setLoop((v) => !v)}
-                >
-                  <span>Loop</span>
-                  <span className="text-xs text-muted-foreground">{loop ? "On" : "Off"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => void takeScreenshot()}
-                >
+	                <button
+	                  type="button"
+	                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+	                  onClick={() => setLoop((v) => !v)}
+	                >
+	                  <span>Loop</span>
+	                  <span className="text-xs text-muted-foreground">{loop ? "On" : "Off"}</span>
+	                </button>
+	                <button
+	                  type="button"
+	                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+	                  onClick={openShortcuts}
+	                >
+	                  <span>Keyboard shortcuts</span>
+	                  <span className="text-xs text-muted-foreground">?</span>
+	                </button>
+	                <button
+	                  type="button"
+	                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+	                  onClick={() => void takeScreenshot()}
+	                >
                   <span>Screenshot</span>
                   <span className="text-xs text-muted-foreground">PNG</span>
                 </button>
@@ -989,6 +1183,149 @@ export default function VideoPlayer(props: VideoPlayerProps) {
           </div>
         ) : null}
       </div>
+
+      {shortcutsOpen ? (
+        <div
+          className="fixed inset-0 z-50 overflow-auto bg-black/50 p-4"
+          role="presentation"
+          onMouseDown={closeShortcuts}
+        >
+          <div
+            ref={shortcutsDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="video-player-shortcuts-title"
+            tabIndex={-1}
+            className="mx-auto w-full max-w-xl rounded-2xl border border-border bg-surface p-5 text-foreground shadow-2xl"
+            onMouseDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                closeShortcuts();
+                return;
+              }
+
+              if (e.key !== "Tab") return;
+              const root = shortcutsDialogRef.current;
+              if (!root) return;
+
+              const focusables = Array.from(
+                root.querySelectorAll<HTMLElement>(
+                  [
+                    'a[href]',
+                    'button:not([disabled])',
+                    'input:not([disabled])',
+                    'select:not([disabled])',
+                    'textarea:not([disabled])',
+                    '[tabindex]:not([tabindex="-1"])',
+                  ].join(","),
+                ),
+              ).filter((el) => el.getClientRects().length > 0);
+
+              if (focusables.length === 0) {
+                e.preventDefault();
+                return;
+              }
+
+              const first = focusables[0];
+              const last = focusables[focusables.length - 1];
+              const active = document.activeElement as HTMLElement | null;
+
+              if (e.shiftKey) {
+                if (active === first || active === root) {
+                  e.preventDefault();
+                  last.focus();
+                }
+                return;
+              }
+
+              if (active === last) {
+                e.preventDefault();
+                first.focus();
+              }
+            }}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div id="video-player-shortcuts-title" className="text-lg font-semibold tracking-tight">
+                  Keyboard shortcuts
+                </div>
+                <div className="text-sm text-muted-foreground">
+                  Works on Watch when you’re not typing in an input.
+                </div>
+              </div>
+              <button
+                ref={shortcutsCloseRef}
+                type="button"
+                onClick={closeShortcuts}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-5 grid gap-4 text-sm">
+              <div className="rounded-2xl border border-border bg-surface-2 p-4">
+                <div className="text-xs font-semibold text-muted-foreground">Playback</div>
+                <div className="mt-3 grid gap-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">k</span>
+                    <span>Play / pause</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">j</span>
+                    <span>Seek back 10s</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">l</span>
+                    <span>Seek forward 10s</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">0–9</span>
+                    <span>Seek to 0%–90%</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">Shift+,</span>
+                    <span>Speed down</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">Shift+.</span>
+                    <span>Speed up</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-border bg-surface-2 p-4">
+                <div className="text-xs font-semibold text-muted-foreground">Sound & screen</div>
+                <div className="mt-3 grid gap-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">m</span>
+                    <span>Mute</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">f</span>
+                    <span>Fullscreen</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-border bg-surface-2 p-4">
+                <div className="text-xs font-semibold text-muted-foreground">Help</div>
+                <div className="mt-3 grid gap-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">?</span>
+                    <span>Open this panel</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">Esc</span>
+                    <span>Close</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

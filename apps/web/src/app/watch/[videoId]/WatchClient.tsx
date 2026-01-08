@@ -1357,15 +1357,16 @@ export default function WatchClient({
         ) : null}
 
         <div className="relative overflow-hidden rounded-2xl border border-border bg-black">
-          <VideoPlayer
-            src={playback.url}
-            title={video.title}
-            videoRef={videoRef}
-            playbackRate={playbackRate}
-            onLoadedMetadata={onLoadedMetadata}
-            onPlay={onPlay}
-            onPause={onPause}
-            onEnded={onEnded}
+	          <VideoPlayer
+	            src={playback.url}
+	            title={video.title}
+	            videoRef={videoRef}
+	            playbackRate={playbackRate}
+	            onPlaybackRateChange={setPlaybackRate}
+	            onLoadedMetadata={onLoadedMetadata}
+	            onPlay={onPlay}
+	            onPause={onPause}
+	            onEnded={onEnded}
             onRequestRetry={refreshPlaybackUrl}
           />
 
