@@ -25,6 +25,7 @@ import {
   removeFromQueue,
   type QueueItem,
   useQueue,
+  useQueueRepeatAll,
 } from "@/lib/queue";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
@@ -235,6 +236,7 @@ export default function WatchClient({
 
   const queue = useQueue();
   const queueItems = queue.items;
+  const repeatAll = useQueueRepeatAll();
 
   const queueIndex = useMemo(
     () => queueItems.findIndex((it) => it.videoId === videoId),
@@ -243,8 +245,12 @@ export default function WatchClient({
 
   const queueNextItem = useMemo(() => {
     if (queueIndex < 0) return null;
-    return queueItems[queueIndex + 1] ?? null;
-  }, [queueIndex, queueItems]);
+
+    const next = queueItems[queueIndex + 1] ?? null;
+    if (next) return next;
+    if (!repeatAll) return null;
+    return queueItems[0] ?? null;
+  }, [queueIndex, queueItems, repeatAll]);
 
   const queueNextVideo = useMemo<VideoListItem | null>(() => {
     if (!queueNextItem) return null;
@@ -896,14 +902,26 @@ export default function WatchClient({
 
     setUpNextVisible(false);
     setUpNextCountdownSeconds(null);
+
+    if (nextVideo.videoId === videoId) {
+      const el = videoRef.current;
+      if (!el) return;
+      el.currentTime = 0;
+      userPausedRef.current = false;
+      void attemptAutoplay();
+      return;
+    }
+
     router.push(nextVideoPath);
   }, [
     autoplayNextEnabled,
     nextVideo,
     nextVideoPath,
+    attemptAutoplay,
     router,
     upNextCountdownSeconds,
     upNextVisible,
+    videoId,
   ]);
 
   useEffect(() => {
@@ -918,8 +936,18 @@ export default function WatchClient({
     if (!nextVideoPath) return;
     setUpNextVisible(false);
     setUpNextCountdownSeconds(null);
+
+    if (nextVideo.videoId === videoId) {
+      const el = videoRef.current;
+      if (!el) return;
+      el.currentTime = 0;
+      userPausedRef.current = false;
+      void attemptAutoplay();
+      return;
+    }
+
     router.push(nextVideoPath);
-  }, [nextVideo, nextVideoPath, router]);
+  }, [attemptAutoplay, nextVideo, nextVideoPath, router, videoId]);
 
   const cancelUpNext = useCallback(() => {
     setUpNextCountdownSeconds(null);

@@ -15,6 +15,8 @@ type QueueStateV1 = {
 
 const STORAGE_KEY = "vedio.queue.v1";
 const QUEUE_EVENT = "vedio:queue-changed";
+const REPEAT_ALL_KEY = "vedio.queue.repeatAll.v1";
+const QUEUE_REPEAT_EVENT = "vedio:queue-repeat-all-changed";
 const VERSION = 1 as const;
 
 const MAX_QUEUE_ITEMS = 200;
@@ -139,6 +141,88 @@ export function useQueue(): QueueStateV1 {
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
 
+let repeatAllHydrated = false;
+let repeatAllEnabled = false;
+
+function readRepeatAllFromStorage(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(REPEAT_ALL_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function ensureRepeatAllHydrated(): void {
+  if (repeatAllHydrated) return;
+  repeatAllHydrated = true;
+  repeatAllEnabled = readRepeatAllFromStorage();
+}
+
+function writeRepeatAll(next: boolean): void {
+  if (typeof window === "undefined") return;
+  repeatAllHydrated = true;
+  repeatAllEnabled = next;
+
+  try {
+    window.localStorage.setItem(REPEAT_ALL_KEY, next ? "1" : "0");
+  } catch {
+    // ignore storage failures; keep in-memory snapshot so UI stays consistent
+  }
+
+  try {
+    window.dispatchEvent(new Event(QUEUE_REPEAT_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+function subscribeRepeatAll(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  const onRepeat = () => callback();
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== REPEAT_ALL_KEY) return;
+    repeatAllHydrated = true;
+    repeatAllEnabled = readRepeatAllFromStorage();
+    callback();
+  };
+
+  window.addEventListener(QUEUE_REPEAT_EVENT, onRepeat);
+  window.addEventListener("storage", onStorage);
+
+  return () => {
+    window.removeEventListener(QUEUE_REPEAT_EVENT, onRepeat);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function getRepeatAllSnapshot(): boolean {
+  ensureRepeatAllHydrated();
+  return repeatAllEnabled;
+}
+
+function getRepeatAllServerSnapshot(): boolean {
+  return false;
+}
+
+export function useQueueRepeatAll(): boolean {
+  return useSyncExternalStore(
+    subscribeRepeatAll,
+    getRepeatAllSnapshot,
+    getRepeatAllServerSnapshot,
+  );
+}
+
+export function getQueueRepeatAll(): boolean {
+  ensureRepeatAllHydrated();
+  return repeatAllEnabled;
+}
+
+export function setQueueRepeatAll(enabled: boolean): void {
+  writeRepeatAll(Boolean(enabled));
+}
+
 export function getQueueItems(): QueueItem[] {
   ensureHydrated();
   return currentState.items;
@@ -243,4 +327,3 @@ export function decodeQueueIds(raw: string): string[] {
 
   return ids;
 }
-

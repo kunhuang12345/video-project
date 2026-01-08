@@ -16,8 +16,10 @@ import {
   moveQueueItem,
   removeFromQueue,
   replaceQueue,
+  setQueueRepeatAll,
   type QueueItem,
   useQueue,
+  useQueueRepeatAll,
 } from "@/lib/queue";
 
 const MAX_PLAY_ALL = 25;
@@ -58,6 +60,7 @@ export default function QueueClient() {
 
   const queue = useQueue();
   const items = queue.items;
+  const repeatAll = useQueueRepeatAll();
 
   const restoringRef = useRef<string | null>(null);
 
@@ -158,6 +161,25 @@ export default function QueueClient() {
     }
   }, [items, toast]);
 
+  const onShuffle = useCallback(() => {
+    if (items.length < 2) {
+      toast({ variant: "error", title: "Add more items to shuffle." });
+      return;
+    }
+
+    const next = items.slice();
+    for (let i = next.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [next[i], next[j]] = [next[j], next[i]];
+    }
+
+    const sameOrder = next.every((it, idx) => it.videoId === items[idx]?.videoId);
+    if (sameOrder) next.reverse();
+
+    replaceQueue(next);
+    toast({ variant: "success", title: "Queue shuffled." });
+  }, [items, toast]);
+
   const onPlayFromStart = useCallback(() => {
     const first = items[0];
     if (!first) return;
@@ -206,6 +228,26 @@ export default function QueueClient() {
               className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
             >
               Play from start
+            </button>
+            <button
+              type="button"
+              onClick={onShuffle}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Shuffle
+            </button>
+            <button
+              type="button"
+              aria-pressed={repeatAll}
+              onClick={() => setQueueRepeatAll(!repeatAll)}
+              className={cx(
+                ui.button.base,
+                ui.button.secondary,
+                ui.button.sm,
+                repeatAll ? "border-accent/40 bg-accent/10" : "",
+              )}
+            >
+              Repeat all: {repeatAll ? "On" : "Off"}
             </button>
             <button
               type="button"
@@ -312,7 +354,7 @@ export default function QueueClient() {
         </div>
       </div>
     );
-  }, [items, onClear, onCopyLink, onDropAt, onPlayFromStart, toast]);
+  }, [items, onClear, onCopyLink, onDropAt, onPlayFromStart, onShuffle, repeatAll, toast]);
 
   return (
     <div className="space-y-6">
