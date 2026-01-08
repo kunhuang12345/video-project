@@ -50,6 +50,7 @@ export function storeAuthToken(token: string, remember: boolean): void {
       } catch {
         // ignore
       }
+      window.dispatchEvent(new Event("vedio:auth-token-changed"));
       return;
     }
 
@@ -59,6 +60,7 @@ export function storeAuthToken(token: string, remember: boolean): void {
     } catch {
       // ignore
     }
+    window.dispatchEvent(new Event("vedio:auth-token-changed"));
   } catch {
     // ignore
   }
@@ -73,6 +75,11 @@ export function clearStoredAuthToken(): void {
   }
   try {
     sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    window.dispatchEvent(new Event("vedio:auth-token-changed"));
   } catch {
     // ignore
   }

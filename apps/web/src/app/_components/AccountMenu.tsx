@@ -61,12 +61,53 @@ export default function AccountMenu({
 
   const [token, setToken] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  const refreshToken = useCallback(() => {
+    setToken(getStoredAuthToken());
+  }, []);
 
   useEffect(() => {
-    queueMicrotask(() => {
-      setToken(getStoredAuthToken());
-    });
-  }, []);
+    queueMicrotask(() => refreshToken());
+  }, [refreshToken]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const onAuthChanged = () => refreshToken();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null) return;
+      if (e.key === "vedio.authToken.v1") refreshToken();
+    };
+
+    window.addEventListener("vedio:auth-token-changed", onAuthChanged);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("vedio:auth-token-changed", onAuthChanged);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [refreshToken]);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const onPointerDown = (e: PointerEvent) => {
+      const root = detailsRef.current;
+      if (!root) return;
+      if (root.contains(e.target as Node)) return;
+      closeMenu();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeMenu();
+    };
+
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [closeMenu, open]);
 
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
 
@@ -154,7 +195,11 @@ export default function AccountMenu({
   );
 
   return (
-    <details ref={detailsRef} className="relative">
+    <details
+      ref={detailsRef}
+      className="relative"
+      onToggle={() => setOpen(Boolean(detailsRef.current?.open))}
+    >
       <summary
         className={[
           "list-none [&::-webkit-details-marker]:hidden",
@@ -247,4 +292,3 @@ export default function AccountMenu({
     </details>
   );
 }
-
