@@ -77,6 +77,25 @@ function LibraryIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+function QueueIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M7 7h14M7 12h14M7 17h14"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M3.5 7h.01M3.5 12h.01M3.5 17h.01"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export default function SidebarNav({
   onNavigate,
 }: {
@@ -127,6 +146,13 @@ export default function SidebarNav({
         icon: <LibraryIcon className="size-5" />,
         active: (p) => p === "/library" || p.startsWith("/library/"),
       },
+      {
+        key: "queue",
+        label: "Queue",
+        href: "/queue",
+        icon: <QueueIcon className="size-5" />,
+        active: (p) => p === "/queue" || p.startsWith("/queue/"),
+      },
     ],
     [],
   );
@@ -165,4 +191,3 @@ export default function SidebarNav({
     </nav>
   );
 }
-

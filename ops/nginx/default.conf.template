@@ -1,6 +1,50 @@
+map $http_upgrade $connection_upgrade {
+  default upgrade;
+  '' close;
+}
+
 server {
   listen 80;
   server_name _;
+
+  # Presigned uploads can be large (videos). Default nginx is too small (1m).
+  client_max_body_size 0;
+
+  # S3 (MinIO) proxy for presigned URLs.
+  #
+  # Why: official env may only expose this nginx entrypoint (443) and not the
+  # MinIO port directly. In that case, presigned URLs must use
+  # `S3_PUBLIC_ENDPOINT=<public nginx base url>` and nginx must proxy bucket
+  # paths unchanged.
+  location /${MINIO_BUCKET_VIDEOS}/ {
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_pass ${MINIO_UPSTREAM};
+  }
+
+  location /${MINIO_BUCKET_THUMBS}/ {
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_pass ${MINIO_UPSTREAM};
+  }
+
+  location /${MINIO_BUCKET_AVATARS}/ {
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_pass ${MINIO_UPSTREAM};
+  }
 
   # Frontend (Next.js server)
   location / {
@@ -22,4 +66,3 @@ server {
     proxy_pass ${API_UPSTREAM}/;
   }
 }
-

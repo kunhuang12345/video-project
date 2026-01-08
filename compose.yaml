@@ -134,8 +134,12 @@ services:
     environment:
       WEB_UPSTREAM: http://web:3000
       API_UPSTREAM: http://api:8080
+      MINIO_UPSTREAM: http://minio:9000
+      MINIO_BUCKET_VIDEOS: ${MINIO_BUCKET_VIDEOS}
+      MINIO_BUCKET_THUMBS: ${MINIO_BUCKET_THUMBS}
+      MINIO_BUCKET_AVATARS: ${MINIO_BUCKET_AVATARS:-avatars}
     ports:
-      - "${NGINX_BIND_ADDR:-0.0.0.0}:${NGINX_PORT:-80}:80"
+      - "${NGINX_BIND_ADDR:-127.0.0.1}:${NGINX_PORT:-80}:80"
     volumes:
       - ./ops/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
     depends_on:

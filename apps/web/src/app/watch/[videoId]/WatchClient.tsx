@@ -16,6 +16,7 @@ import {
   clearStoredAuthToken,
   getStoredAuthToken,
 } from "@/lib/uploadAuth";
+import { clearQueue, moveQueueItem, removeFromQueue, type QueueItem, useQueue } from "@/lib/queue";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 type Video = {
@@ -114,6 +115,11 @@ function MoreVideoRow({ video, href }: { video: VideoListItem; href?: string }) 
   );
 }
 
+function normalizeQueueTitle(item: QueueItem): string {
+  const title = (item.title ?? "").trim();
+  return title ? title : item.videoId;
+}
+
 export default function WatchClient({
   videoId,
   groupId,
@@ -206,6 +212,32 @@ export default function WatchClient({
 
   const moreNextVideo = useMemo(() => moreVideoItems[0] ?? null, [moreVideoItems]);
 
+  const queue = useQueue();
+  const queueItems = queue.items;
+
+  const queueIndex = useMemo(
+    () => queueItems.findIndex((it) => it.videoId === videoId),
+    [queueItems, videoId],
+  );
+
+  const queueNextItem = useMemo(() => {
+    if (queueIndex < 0) return null;
+    return queueItems[queueIndex + 1] ?? null;
+  }, [queueIndex, queueItems]);
+
+  const queueNextVideo = useMemo<VideoListItem | null>(() => {
+    if (!queueNextItem) return null;
+    return {
+      videoId: queueNextItem.videoId,
+      title: normalizeQueueTitle(queueNextItem),
+      description: "",
+      status: "published",
+      publishedAt: null,
+      createdAt: null,
+      thumbnailUrl: queueNextItem.thumbnailUrl ?? null,
+    };
+  }, [queueNextItem]);
+
   const contextItems = useMemo(() => {
     if (!normalizedGroupId) return [];
     if (contextVideos.length === 0) return [];
@@ -217,14 +249,38 @@ export default function WatchClient({
   const contextNextVideo = useMemo(() => contextItems[0] ?? null, [contextItems]);
 
   const nextVideo = useMemo(
-    () => contextNextVideo ?? moreNextVideo,
-    [contextNextVideo, moreNextVideo],
+    () => queueNextVideo ?? contextNextVideo ?? moreNextVideo,
+    [contextNextVideo, moreNextVideo, queueNextVideo],
   );
 
   const showMoreRail = useMemo(
     () => !moreVideos.error && (moreVideos.loading || moreVideoItems.length > 0),
     [moreVideoItems.length, moreVideos.error, moreVideos.loading],
   );
+
+  const showQueueRail = queueItems.length > 0;
+  const queueDetailsRef = useRef<HTMLDetailsElement | null>(null);
+
+  useEffect(() => {
+    const el = queueDetailsRef.current;
+    if (!el) return;
+    if (typeof window === "undefined" || !window.matchMedia) return;
+
+    const mql = window.matchMedia("(min-width: 1024px)");
+    const apply = () => {
+      if (mql.matches) el.open = true;
+    };
+
+    apply();
+
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", apply);
+      return () => mql.removeEventListener("change", apply);
+    }
+
+    mql.addListener(apply);
+    return () => mql.removeListener(apply);
+  }, []);
 
   const groupNameById = useMemo(() => {
     const next: Record<string, string> = { ...videoGroupNamesById };
@@ -253,10 +309,11 @@ export default function WatchClient({
   const nextVideoPath = useMemo(() => {
     if (!nextVideo) return null;
     const base = `/watch/${encodeURIComponent(nextVideo.videoId)}`;
+    if (queueNextItem && nextVideo.videoId === queueNextItem.videoId) return base;
     if (!normalizedGroupId || !contextNextVideo) return base;
     if (nextVideo.videoId !== contextNextVideo.videoId) return base;
     return `${base}?groupId=${encodeURIComponent(normalizedGroupId)}`;
-  }, [contextNextVideo, nextVideo, normalizedGroupId]);
+  }, [contextNextVideo, nextVideo, normalizedGroupId, queueNextItem]);
 
   useEffect(() => {
     setUpNextVisible(false);
@@ -1379,8 +1436,112 @@ export default function WatchClient({
         </div>
       </div>
 
-      {normalizedGroupId || showMoreRail ? (
+      {normalizedGroupId || showQueueRail || showMoreRail ? (
         <aside className="space-y-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-auto lg:pr-1">
+          {showQueueRail ? (
+            <details
+              ref={queueDetailsRef}
+              className="rounded-2xl border border-border bg-surface p-4"
+            >
+              <summary className="list-none text-sm font-semibold [&::-webkit-details-marker]:hidden">
+                Queue{" "}
+                <span className="text-xs font-normal text-muted-foreground">
+                  ({queueItems.length})
+                </span>
+              </summary>
+
+              <div className="mt-3 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <Link
+                    href="/queue"
+                    className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                  >
+                    Open queue
+                  </Link>
+                  <button
+                    type="button"
+                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                    onClick={() => {
+                      clearQueue();
+                      toast({ variant: "info", title: "Queue cleared." });
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {queueItems.map((it, idx) => {
+                    const active = it.videoId === videoId;
+                    return (
+                      <div
+                        key={it.videoId}
+                        className={cx(
+                          "flex items-center gap-2 rounded-xl border p-2",
+                          active
+                            ? "border-accent/40 bg-accent/10"
+                            : "border-border bg-surface",
+                        )}
+                      >
+                        <Link
+                          href={`/watch/${encodeURIComponent(it.videoId)}`}
+                          className="flex min-w-0 flex-1 items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <div className="w-24 shrink-0 overflow-hidden rounded-lg border border-border bg-surface-2">
+                            <VideoCover thumbnailUrl={it.thumbnailUrl ?? null} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold">
+                              {normalizeQueueTitle(it)}
+                            </div>
+                            <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                              {active ? "Now playing" : it.videoId}
+                            </div>
+                          </div>
+                        </Link>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                            onClick={() => moveQueueItem(it.videoId, idx - 1)}
+                            disabled={idx === 0}
+                            aria-label="Move up"
+                            title="Move up"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                            onClick={() => moveQueueItem(it.videoId, idx + 1)}
+                            disabled={idx === queueItems.length - 1}
+                            aria-label="Move down"
+                            title="Move down"
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                            onClick={() => {
+                              removeFromQueue(it.videoId);
+                              toast({ variant: "info", title: "Removed from queue." });
+                            }}
+                            aria-label="Remove"
+                            title="Remove"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </details>
+          ) : null}
+
           {normalizedGroupId ? (
             <div className="space-y-3">
               <div className="flex items-baseline justify-between gap-3">

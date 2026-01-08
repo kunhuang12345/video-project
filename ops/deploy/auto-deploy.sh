@@ -19,9 +19,8 @@ while :; do
   if [ -n "$remote_sha" ] && [ "$local_sha" != "$remote_sha" ]; then
     echo "Detected update: $local_sha -> $remote_sha"
     git reset --hard "$remote_sha"
-    docker compose -p "$COMPOSE_PROJECT" --profile "$COMPOSE_PROFILES" up -d --build
+    docker compose -p "$COMPOSE_PROJECT" --profile "$COMPOSE_PROFILES" up -d --build --remove-orphans
   fi
 
   sleep "$INTERVAL"
 done
-

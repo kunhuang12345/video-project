@@ -13,9 +13,11 @@ import {
 import GroupCard from "@/app/_components/GroupCard";
 import VideoCard from "@/app/_components/VideoCard";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
+import { replaceQueue } from "@/lib/queue";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
@@ -23,6 +25,7 @@ type ViewMode = "videos" | "groups";
 
 const PAGE_SIZE = 24;
 const MAX_LIMIT = 100;
+const PLAY_ALL_LIMIT = 25;
 
 type ContinueWatchingItem = VideoListItem & {
   positionSeconds: number;
@@ -77,10 +80,13 @@ function buildQueryString(params: Record<string, string | null | undefined>) {
 export default function HomeSearchClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { toast } = useToast();
 
   const q = (searchParams.get("q") ?? "").trim();
   const viewParam = (searchParams.get("view") ?? "videos").toLowerCase();
   const view: ViewMode = viewParam === "groups" ? "groups" : "videos";
+  const play = (searchParams.get("play") ?? "").trim();
+  const playRequested = play === "1";
 
   const [token, setToken] = useState<string | null>(null);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
@@ -118,6 +124,12 @@ export default function HomeSearchClient() {
     maxLimit: MAX_LIMIT,
     extractItems: extractVideoItems,
   });
+
+  const videoItems = videoList.items;
+  const videoLoading = videoList.loading;
+  const videoLoadingMore = videoList.loadingMore;
+  const videoHasMore = videoList.hasMore;
+  const videoLoadMore = videoList.loadMore;
 
   const groupList = useHybridList<GroupListItem>({
     enabled: view === "groups",
@@ -172,6 +184,80 @@ export default function HomeSearchClient() {
     }
     return "Groups are curated collections of published videos.";
   }, [q, view]);
+
+  const playAllPendingRef = useRef(false);
+  const playAllRunRef = useRef(false);
+  const playAllLoadMoreIssuedRef = useRef(false);
+
+  useEffect(() => {
+    playAllPendingRef.current = false;
+    playAllRunRef.current = false;
+    playAllLoadMoreIssuedRef.current = false;
+  }, [q, view]);
+
+  const executePlayAll = useCallback(() => {
+    const candidates = videoItems.slice(0, PLAY_ALL_LIMIT);
+    if (candidates.length === 0) {
+      toast({ variant: "error", title: "No results to play." });
+      playAllPendingRef.current = false;
+      return;
+    }
+
+    replaceQueue(
+      candidates.map((v) => ({
+        videoId: v.videoId,
+        title: v.title,
+        thumbnailUrl: v.thumbnailUrl ?? null,
+      })),
+    );
+
+    playAllRunRef.current = true;
+    playAllPendingRef.current = false;
+    playAllLoadMoreIssuedRef.current = false;
+
+    if (playRequested) {
+      router.replace(
+        `/${buildQueryString({
+          q: q.trim() ? q.trim() : null,
+          view: view !== "videos" ? view : null,
+        })}`,
+      );
+    }
+    router.push(`/watch/${encodeURIComponent(candidates[0].videoId)}`);
+  }, [playRequested, q, router, toast, videoItems, view]);
+
+  useEffect(() => {
+    if (view !== "videos") return;
+    if (!q) return;
+    if (!playRequested && !playAllPendingRef.current) return;
+    if (playAllRunRef.current) return;
+
+    if (videoLoading && videoItems.length === 0) return;
+    if (videoItems.length === 0) return;
+
+    if (
+      videoItems.length < PLAY_ALL_LIMIT &&
+      videoHasMore &&
+      !videoLoadingMore &&
+      !playAllLoadMoreIssuedRef.current
+    ) {
+      playAllLoadMoreIssuedRef.current = true;
+      videoLoadMore();
+      return;
+    }
+
+    executePlayAll();
+  }, [
+    executePlayAll,
+    playRequested,
+    q,
+    videoHasMore,
+    videoItems.length,
+    videoLoading,
+    videoLoadingMore,
+    videoLoadMore,
+    view,
+  ]);
 
   const railsEnabled = Boolean(authHeader) && view === "videos" && !q;
   const [watchLaterRail, setWatchLaterRail] = useState<VideoListItem[] | null>(null);
@@ -433,6 +519,37 @@ export default function HomeSearchClient() {
           </div>
           <p className="text-sm text-muted-foreground">{helper}</p>
         </div>
+
+        {view === "videos" && q && videoItems.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                playAllPendingRef.current = true;
+                if (
+                  videoItems.length < PLAY_ALL_LIMIT &&
+                  videoHasMore &&
+                  !videoLoadingMore &&
+                  !playAllLoadMoreIssuedRef.current
+                ) {
+                  playAllLoadMoreIssuedRef.current = true;
+                  videoLoadMore();
+                  return;
+                }
+                executePlayAll();
+              }}
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+            >
+              Play all results
+            </button>
+            <Link
+              href="/queue"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Open queue
+            </Link>
+          </div>
+        ) : null}
       </div>
 
       {railsEnabled && (railsLoading || railsError || (continueRail && continueRail.length > 0) || (watchLaterRail && watchLaterRail.length > 0)) ? (
