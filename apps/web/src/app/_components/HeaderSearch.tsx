@@ -13,6 +13,11 @@ import {
 const RECENT_SEARCHES_KEY = "vedio.recentSearches";
 const RECENT_SEARCHES_MAX = 8;
 
+function isModalOpen(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+}
+
 function buildQueryString(params: Record<string, string | null | undefined>) {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
@@ -51,18 +56,22 @@ export default function HeaderSearch() {
   const view = viewRaw === "groups" ? "groups" : "videos";
 
   const [draft, setDraft] = useState(q);
+  const [filterDraft, setFilterDraft] = useState(q);
   const [recent, setRecent] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    if (el.value !== q) el.value = q;
-    queueMicrotask(() => setDraft(q));
+    setDraft(q);
+    setFilterDraft(q);
   }, [q]);
+
+  useEffect(() => {
+    if (!open) setActiveIndex(-1);
+  }, [open]);
 
   const persistRecent = useCallback((value: string) => {
     const trimmed = value.trim();
@@ -96,39 +105,112 @@ export default function HeaderSearch() {
     }
   }, []);
 
-  const applyQuery = useCallback((value: string) => {
-    const trimmed = value.trim();
-    if (trimmed) persistRecent(trimmed);
+  const applyQuery = useCallback(
+    (value: string) => {
+      const trimmed = value.trim();
+      if (trimmed) persistRecent(trimmed);
 
-    setOpen(false);
-    router.push(
-      `/${buildQueryString({
-        q: trimmed ? trimmed : null,
-        view: view !== "videos" ? view : null,
-      })}`,
-    );
-  }, [persistRecent, router, view]);
+      setDraft(trimmed);
+      setFilterDraft(trimmed);
+      setOpen(false);
+      setActiveIndex(-1);
+
+      router.push(
+        `/${buildQueryString({
+          q: trimmed ? trimmed : null,
+          view: view !== "videos" ? view : null,
+        })}`,
+      );
+    },
+    [persistRecent, router, view],
+  );
 
   const onSubmit = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      const value = inputRef.current?.value ?? "";
-      applyQuery(value);
+      applyQuery(draft);
     },
-    [applyQuery],
+    [applyQuery, draft],
   );
 
   const placeholder = useMemo(() => {
-    if (pathname === "/") return view === "groups" ? "Search groups…" : "Search videos…";
-    return "Search videos…";
+    void pathname;
+    return view === "groups" ? "Search groups…" : "Search videos…";
   }, [pathname, view]);
 
   const suggestions = useMemo(() => {
     if (recent.length === 0) return [];
-    const needle = draft.trim().toLowerCase();
+    const needle = filterDraft.trim().toLowerCase();
     if (!needle) return recent;
     return recent.filter((it) => it.toLowerCase().includes(needle));
-  }, [draft, recent]);
+  }, [filterDraft, recent]);
+
+  const clearQuery = useCallback(() => {
+    setDraft("");
+    setFilterDraft("");
+    setOpen(false);
+    setActiveIndex(-1);
+
+    if (!q) return;
+    router.push(
+      `/${buildQueryString({
+        view: view !== "videos" ? view : null,
+      })}`,
+    );
+  }, [q, router, view]);
+
+  const navigateView = useCallback(
+    (nextView: "videos" | "groups") => {
+      const trimmed = draft.trim();
+      setOpen(false);
+      setActiveIndex(-1);
+
+      setDraft(trimmed);
+      setFilterDraft(trimmed);
+
+      router.push(
+        `/${buildQueryString({
+          q: trimmed ? trimmed : null,
+          view: nextView !== "videos" ? nextView : null,
+        })}`,
+      );
+    },
+    [draft, router],
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key !== "/") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName?.toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select") return;
+        if (target.isContentEditable) return;
+      }
+      if (isModalOpen()) return;
+
+      const el = inputRef.current;
+      if (!el) return;
+
+      e.preventDefault();
+      el.focus();
+      try {
+        el.select();
+      } catch {
+        // ignore
+      }
+      setOpen(true);
+      setActiveIndex(-1);
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const onClearRecent = useCallback(() => {
     setRecent([]);
@@ -156,14 +238,74 @@ export default function HeaderSearch() {
         </div>
         <input
           ref={inputRef}
-          defaultValue={q}
+          value={draft}
           placeholder={placeholder}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            const value = e.target.value;
+            setDraft(value);
+            setFilterDraft(value);
+            setActiveIndex(-1);
+            setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              if (open) {
+                setOpen(false);
+                setActiveIndex(-1);
+                setDraft(filterDraft);
+                return;
+              }
+
+              if (draft.trim()) clearQuery();
+              return;
+            }
+
+            if (suggestions.length === 0) return;
+
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setOpen(true);
+              const next = activeIndex >= suggestions.length - 1 ? 0 : activeIndex + 1;
+              setActiveIndex(next);
+              setDraft(suggestions[next] ?? "");
+              return;
+            }
+
+            if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setOpen(true);
+              const next = activeIndex <= 0 ? suggestions.length - 1 : activeIndex - 1;
+              setActiveIndex(next);
+              setDraft(suggestions[next] ?? "");
+              return;
+            }
+
+            if (e.key === "Enter" && activeIndex >= 0 && activeIndex < suggestions.length) {
+              e.preventDefault();
+              applyQuery(suggestions[activeIndex] ?? "");
+            }
+          }}
           className={[
-            "w-full rounded-xl border border-border bg-surface-2 py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground/70",
+            "w-full rounded-xl border border-border bg-surface-2 py-2 pl-9 pr-10 text-sm text-foreground placeholder:text-muted-foreground/70",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           ].join(" ")}
         />
+
+        {draft.trim() ? (
+          <button
+            type="button"
+            aria-label="Clear search"
+            className="absolute inset-y-0 right-2 my-auto h-8 rounded-lg px-2 text-sm font-semibold text-muted-foreground transition hover:bg-surface hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              clearQuery();
+              inputRef.current?.focus();
+            }}
+          >
+            ×
+          </button>
+        ) : null}
 
         {open && suggestions.length > 0 ? (
           <div
@@ -188,12 +330,16 @@ export default function HeaderSearch() {
                 <button
                   key={value}
                   type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className={[
+                    "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium text-foreground transition",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    activeIndex >= 0 && suggestions[activeIndex] === value
+                      ? "bg-surface-2"
+                      : "hover:bg-surface-2",
+                  ].join(" ")}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     inputRef.current?.focus();
-                    if (inputRef.current) inputRef.current.value = value;
-                    setDraft(value);
                     applyQuery(value);
                   }}
                 >
@@ -204,6 +350,44 @@ export default function HeaderSearch() {
           </div>
         ) : null}
       </div>
+
+      <button
+        type="button"
+        aria-label={view === "videos" ? "Show groups" : "Show videos"}
+        className={[
+          "inline-flex shrink-0 items-center justify-center rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-muted-foreground transition sm:hidden",
+          "hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        ].join(" ")}
+        onClick={() => navigateView(view === "videos" ? "groups" : "videos")}
+      >
+        {view === "videos" ? "Videos" : "Groups"}
+      </button>
+
+      <div className="hidden shrink-0 items-center overflow-hidden rounded-xl border border-border bg-surface sm:flex">
+        {[
+          { key: "videos" as const, label: "Videos" },
+          { key: "groups" as const, label: "Groups" },
+        ].map((item) => {
+          const active = view === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={[
+                "px-3 py-2 text-sm font-medium transition",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                active
+                  ? "bg-surface-2 text-foreground"
+                  : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
+              ].join(" ")}
+              onClick={() => navigateView(item.key)}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
       <button
         type="submit"
         aria-label="Search"
