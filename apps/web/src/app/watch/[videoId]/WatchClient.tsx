@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import VideoCover from "@/app/_components/VideoCover";
+import VideoPlayer from "@/app/_components/VideoPlayer";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
@@ -138,9 +139,11 @@ export default function WatchClient({
   const [error, setError] = useState<string | null>(null);
   const [video, setVideo] = useState<Video | null>(null);
   const [playback, setPlayback] = useState<PlaybackUrlResponse | null>(null);
+  const [playbackRefreshBusy, setPlaybackRefreshBusy] = useState(false);
 
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const playbackRateHydratedRef = useRef(false);
+  const refreshPlaybackInFlightRef = useRef<Promise<void> | null>(null);
 
   const [token, setToken] = useState<string | null>(null);
   const authHeader = useMemo(
@@ -500,15 +503,27 @@ export default function WatchClient({
   }, [playbackRate]);
 
   const refreshPlaybackUrl = useCallback(async () => {
-    const res = await fetch(
-      apiPath(`/v1/videos/${encodeURIComponent(videoId)}/playback-url`),
-      {
-        headers: { accept: "application/json" },
-      },
-    );
-    if (!res.ok) throw new Error(`Playback URL failed: ${res.status}`);
-    const data = (await res.json()) as PlaybackUrlResponse;
-    setPlayback(data);
+    if (refreshPlaybackInFlightRef.current) return refreshPlaybackInFlightRef.current;
+
+    const p = (async () => {
+      setPlaybackRefreshBusy(true);
+      const res = await fetch(
+        apiPath(`/v1/videos/${encodeURIComponent(videoId)}/playback-url`),
+        {
+          headers: { accept: "application/json" },
+        },
+      );
+      if (!res.ok) throw new Error(`Playback URL failed: ${res.status}`);
+      const data = (await res.json()) as PlaybackUrlResponse;
+      setPlayback(data);
+    })();
+
+    refreshPlaybackInFlightRef.current = p.finally(() => {
+      refreshPlaybackInFlightRef.current = null;
+      setPlaybackRefreshBusy(false);
+    });
+
+    return refreshPlaybackInFlightRef.current;
   }, [videoId]);
 
   useEffect(() => {
@@ -1069,10 +1084,19 @@ export default function WatchClient({
             ) : null}
             <button
               type="button"
-              onClick={() => refreshPlaybackUrl().catch((e) => setError(String(e)))}
+              onClick={() => {
+                refreshPlaybackUrl().catch((e) =>
+                  toast({
+                    variant: "error",
+                    title: "Refresh failed.",
+                    description: String(e),
+                  }),
+                );
+              }}
+              disabled={playbackRefreshBusy}
               className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
-              Refresh link
+              {playbackRefreshBusy ? "Refreshing…" : "Refresh link"}
             </button>
           </div>
         </div>
@@ -1101,18 +1125,16 @@ export default function WatchClient({
         ) : null}
 
         <div className="relative overflow-hidden rounded-2xl border border-border bg-black">
-          <video
-            ref={videoRef}
-            key={playback.url}
-            controls
-            playsInline
-            preload="metadata"
-            className="aspect-video w-full"
+          <VideoPlayer
             src={playback.url}
+            title={video.title}
+            videoRef={videoRef}
+            playbackRate={playbackRate}
             onLoadedMetadata={onLoadedMetadata}
             onPlay={onPlay}
             onPause={onPause}
             onEnded={onEnded}
+            onRequestRetry={refreshPlaybackUrl}
           />
 
           {upNextVisible && nextVideo ? (
