@@ -51,6 +51,7 @@ type WatchProgressResponse = {
 };
 
 type WatchLaterListResponse = { items?: Array<{ videoId: string }> };
+type ContinueWatchingResponse = { items?: WatchProgressResponse[] };
 
 type AutoplayState = "idle" | "playing" | "muted" | "blocked";
 
@@ -648,7 +649,7 @@ export default function WatchClient({
     if (!authHeader) return;
     try {
       const res = await fetch(
-        apiPath(`/v1/me/watch-progress/${encodeURIComponent(videoId)}`),
+        apiPath(`/v1/me/continue-watching?limit=200`),
         {
           headers: { accept: "application/json", Authorization: authHeader },
         },
@@ -658,15 +659,16 @@ export default function WatchClient({
         setToken(null);
         return;
       }
-      if (res.status === 404) {
-        setResumeAt(null);
+      if (!res.ok) return;
+      const data = (await res.json()) as ContinueWatchingResponse;
+      const items = Array.isArray(data.items) ? data.items : [];
+      const match = items.find((it) => it?.videoId === videoId) ?? null;
+      const positionSeconds = match?.positionSeconds;
+      if (typeof positionSeconds === "number" && Number.isFinite(positionSeconds) && positionSeconds > 0) {
+        setResumeAt(positionSeconds);
         return;
       }
-      if (!res.ok) return;
-      const data = (await res.json()) as WatchProgressResponse;
-      if (Number.isFinite(data.positionSeconds) && data.positionSeconds > 0) {
-        setResumeAt(data.positionSeconds);
-      }
+      setResumeAt(null);
     } catch {
       // ignore
     }
