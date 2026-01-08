@@ -96,4 +96,4 @@ More details: `docs/verification.md` and `docs/contract.md`.
 ## Notes
 
 - MinIO bootstrap (`minio-init`) runs automatically on first `docker compose up` and is safe to re-run.
-- Browser uploads/downloads to MinIO via **presigned URLs**; CORS is enabled via MinIO server-level CORS (`MINIO_API_CORS_ALLOW_ORIGIN`).
+- Browser uploads/downloads use **presigned URLs**. For public/tunnel setups, prefer routing presigned URLs via nginx (compose profile `edge`); nginx handles browser CORS/preflight on bucket paths. For direct MinIO access, configure MinIO CORS (`MINIO_API_CORS_ALLOW_ORIGIN`).
