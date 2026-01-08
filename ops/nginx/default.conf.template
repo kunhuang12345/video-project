@@ -3,6 +3,16 @@ map $http_upgrade $connection_upgrade {
   '' close;
 }
 
+map $http_x_forwarded_proto $proxy_x_forwarded_proto {
+  default $http_x_forwarded_proto;
+  '' $scheme;
+}
+
+map $http_origin $cors_allow_origin {
+  default $http_origin;
+  '' '*';
+}
+
 server {
   listen 80;
   server_name _;
@@ -17,30 +27,76 @@ server {
   # `S3_PUBLIC_ENDPOINT=<public nginx base url>` and nginx must proxy bucket
   # paths unchanged.
   location /${MINIO_BUCKET_VIDEOS}/ {
+    # Browser uploads use presigned PUT URLs. If the web origin differs from the
+    # presigned URL origin (e.g. tunnel uses :3000 for web and :80 for nginx),
+    # the browser will preflight (OPTIONS) and require CORS headers on both the
+    # OPTIONS and PUT responses.
+    if ($request_method = OPTIONS) {
+      add_header Access-Control-Allow-Origin $cors_allow_origin always;
+      add_header Access-Control-Allow-Methods "GET,PUT,HEAD,OPTIONS" always;
+      add_header Access-Control-Allow-Headers $http_access_control_request_headers always;
+      add_header Access-Control-Max-Age 86400 always;
+      add_header Content-Length 0;
+      add_header Content-Type text/plain;
+      return 204;
+    }
+
+    add_header Access-Control-Allow-Origin $cors_allow_origin always;
+    add_header Vary Origin always;
+    add_header Access-Control-Expose-Headers "ETag" always;
+
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $proxy_x_forwarded_proto;
     proxy_request_buffering off;
     proxy_buffering off;
     proxy_pass ${MINIO_UPSTREAM};
   }
 
   location /${MINIO_BUCKET_THUMBS}/ {
+    if ($request_method = OPTIONS) {
+      add_header Access-Control-Allow-Origin $cors_allow_origin always;
+      add_header Access-Control-Allow-Methods "GET,PUT,HEAD,OPTIONS" always;
+      add_header Access-Control-Allow-Headers $http_access_control_request_headers always;
+      add_header Access-Control-Max-Age 86400 always;
+      add_header Content-Length 0;
+      add_header Content-Type text/plain;
+      return 204;
+    }
+
+    add_header Access-Control-Allow-Origin $cors_allow_origin always;
+    add_header Vary Origin always;
+    add_header Access-Control-Expose-Headers "ETag" always;
+
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $proxy_x_forwarded_proto;
     proxy_request_buffering off;
     proxy_buffering off;
     proxy_pass ${MINIO_UPSTREAM};
   }
 
   location /${MINIO_BUCKET_AVATARS}/ {
+    if ($request_method = OPTIONS) {
+      add_header Access-Control-Allow-Origin $cors_allow_origin always;
+      add_header Access-Control-Allow-Methods "GET,PUT,HEAD,OPTIONS" always;
+      add_header Access-Control-Allow-Headers $http_access_control_request_headers always;
+      add_header Access-Control-Max-Age 86400 always;
+      add_header Content-Length 0;
+      add_header Content-Type text/plain;
+      return 204;
+    }
+
+    add_header Access-Control-Allow-Origin $cors_allow_origin always;
+    add_header Vary Origin always;
+    add_header Access-Control-Expose-Headers "ETag" always;
+
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $proxy_x_forwarded_proto;
     proxy_request_buffering off;
     proxy_buffering off;
     proxy_pass ${MINIO_UPSTREAM};
@@ -51,7 +107,7 @@ server {
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $proxy_x_forwarded_proto;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;
     proxy_pass ${WEB_UPSTREAM};
@@ -62,7 +118,7 @@ server {
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $proxy_x_forwarded_proto;
     proxy_pass ${API_UPSTREAM}/;
   }
 }
