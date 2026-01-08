@@ -127,6 +127,42 @@ services:
       retries: 30
     restart: unless-stopped
 
+  nginx:
+    image: nginx:1.27-alpine
+    profiles:
+      - edge
+    environment:
+      WEB_UPSTREAM: http://web:3000
+      API_UPSTREAM: http://api:8080
+    ports:
+      - "${NGINX_BIND_ADDR:-0.0.0.0}:${NGINX_PORT:-80}:80"
+    volumes:
+      - ./ops/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+  auto-deploy:
+    build:
+      context: .
+      dockerfile: ./ops/deploy/Dockerfile
+    profiles:
+      - deploy
+    environment:
+      DEPLOY_REPO_DIR: /repo
+      DEPLOY_REMOTE: ${DEPLOY_REMOTE:-origin}
+      DEPLOY_BRANCH: ${DEPLOY_BRANCH:-master}
+      DEPLOY_POLL_INTERVAL_SECONDS: ${DEPLOY_POLL_INTERVAL_SECONDS:-10}
+      DEPLOY_COMPOSE_PROJECT: ${DEPLOY_COMPOSE_PROJECT:-vedio-project}
+      DEPLOY_COMPOSE_PROFILES: ${DEPLOY_COMPOSE_PROFILES:-edge}
+    volumes:
+      - ./:/repo
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
   thumb-worker:
     build:
       context: ./apps/api
