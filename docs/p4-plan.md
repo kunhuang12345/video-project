@@ -139,3 +139,20 @@ P4 交互类能力不建议用 `curl` smoke 断言（很容易 flaky）。如果
 - NetLog 统计（用于判定“同一路径无限循环请求”）
 
 其余 Queue/播放器交互仍建议以手动 checklist 判定 PASS/FAIL（并在 QA report-up 记录结论与截图路径）。
+
+### QA：go/no-go 证据格式（日志/截图命名）
+
+建议在每次 go/no-go 固化一份 “证据包目录”，避免散落难追溯：
+
+- 目录：`.codex/skills/ai-team-workflow/share/ops/verify/<sha>-p4-go-no-go-<yyyymmdd-hhmm>/`
+- 必含：
+  - `acceptance.p0p7.log`：`bash ops/qa/acceptance.sh --p0-p7` 的完整输出（建议用 `tee` 保存）
+  - `ux.home-1440.png`：`/`（Browse）宽屏截图（侧栏 + 宽网格）
+  - `ux.watch-1440.png`：`/watch/:id` 宽屏截图（两列 + 右侧 rail/queue）
+  - `ux.queue-1440.png`：`/queue` 宽屏截图（可管理/可深链）
+  - `ux.search-playall-1440.png`：搜索结果页 “Play all” 与可复现 URL（`q=` + `play=1`）
+- 可选（推荐，用于“无请求风暴”证据）：
+  - `netlog.home.json`、`netlog.watch.json`：Headless Chrome `--log-net-log` 输出
+  - `netlog.summary.txt`：统计结果（例如同一路径重复次数；应无无限循环）
+
+最终 QA report-up 建议按固定字段输出：`sha`、`acceptance_cmd`、`acceptance_log_path`、`screenshots[]`、`checklist_result`（PASS/FAIL + 失败项）。
