@@ -50,6 +50,11 @@ type PlaybackUrlResponse = {
   expiresAt: string;
 };
 
+type DownloadUrlResponse = {
+  url: string;
+  expiresAt?: string;
+};
+
 type WatchProgressResponse = {
   videoId: string;
   positionSeconds: number;
@@ -65,6 +70,7 @@ type AutoplayState = "idle" | "playing" | "muted" | "blocked";
 const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const PLAYBACK_RATE_STORAGE_KEY = "vedio.playbackRate";
 const VIEWER_ID_STORAGE_KEY = "vedio.viewerId";
+const THEATRE_MODE_STORAGE_KEY = "vedio.watch.theatreMode.v1";
 
 const MAX_SHARE_ITEMS = 50;
 const MAX_SHARE_URL_LENGTH = 1800;
@@ -81,6 +87,52 @@ function formatSeconds(seconds: number): string {
   const m = Math.floor(s / 60);
   const r = s % 60;
   return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+type Chapter = { seconds: number; title: string };
+
+function parseChaptersFromDescription(description: string): Chapter[] {
+  const raw = (description ?? "").trim();
+  if (!raw) return [];
+
+  const chapters: Chapter[] = [];
+  const seenSeconds = new Set<number>();
+
+  for (const lineRaw of raw.split(/\r?\n/)) {
+    const line = lineRaw.trimEnd();
+    if (!line.trim()) continue;
+
+    const hms = line.match(/^\s*(\d{1,2}):(\d{2}):(\d{2})(?:\s+|$)(.*)$/);
+    if (hms) {
+      const hours = Number(hms[1]);
+      const minutes = Number(hms[2]);
+      const seconds = Number(hms[3]);
+      if (!Number.isFinite(hours) || hours < 0) continue;
+      if (!Number.isFinite(minutes) || minutes < 0 || minutes >= 60) continue;
+      if (!Number.isFinite(seconds) || seconds < 0 || seconds >= 60) continue;
+
+      const total = Math.floor(hours * 3600 + minutes * 60 + seconds);
+      if (seenSeconds.has(total)) continue;
+      seenSeconds.add(total);
+      chapters.push({ seconds: total, title: (hms[4] ?? "").trim() || "Chapter" });
+      continue;
+    }
+
+    const ms = line.match(/^\s*(\d{1,3}):(\d{2})(?:\s+|$)(.*)$/);
+    if (ms) {
+      const minutes = Number(ms[1]);
+      const seconds = Number(ms[2]);
+      if (!Number.isFinite(minutes) || minutes < 0) continue;
+      if (!Number.isFinite(seconds) || seconds < 0 || seconds >= 60) continue;
+
+      const total = Math.floor(minutes * 60 + seconds);
+      if (seenSeconds.has(total)) continue;
+      seenSeconds.add(total);
+      chapters.push({ seconds: total, title: (ms[3] ?? "").trim() || "Chapter" });
+    }
+  }
+
+  return chapters.sort((a, b) => a.seconds - b.seconds).slice(0, 50);
 }
 
 function getOrCreateViewerId(): string | null {
@@ -195,6 +247,42 @@ export default function WatchClient({
   const searchParams = useSearchParams();
   const { toast } = useToast();
 
+  const [isDesktop, setIsDesktop] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mql = window.matchMedia("(min-width: 1024px)");
+
+    const apply = () => setIsDesktop(mql.matches);
+    apply();
+
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", apply);
+      return () => mql.removeEventListener("change", apply);
+    }
+
+    mql.addListener(apply);
+    return () => mql.removeListener(apply);
+  }, []);
+
+  const [theatreMode, setTheatreMode] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem(THEATRE_MODE_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEATRE_MODE_STORAGE_KEY, theatreMode ? "1" : "0");
+    } catch {
+      // ignore storage failures
+    }
+  }, [theatreMode]);
+
+  const theatreEnabled = isDesktop && theatreMode;
+
   const normalizedGroupId = useMemo(() => {
     const trimmed = (groupId ?? "").trim();
     return trimmed ? trimmed : null;
@@ -214,6 +302,16 @@ export default function WatchClient({
     return Math.floor(n);
   }, [searchParams]);
 
+  const endAtSeconds = useMemo(() => {
+    const raw = (searchParams.get("end") ?? "").trim();
+    if (!raw) return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const end = Math.floor(n);
+    if (startAtSeconds !== null && end <= startAtSeconds) return null;
+    return end;
+  }, [searchParams, startAtSeconds]);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [video, setVideo] = useState<Video | null>(null);
@@ -230,9 +328,14 @@ export default function WatchClient({
     [token],
   );
   const [isAdmin, setIsAdmin] = useState(false);
+  const [downloadBusy, setDownloadBusy] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [autoplay, setAutoplay] = useState<AutoplayState>("idle");
+  const [pipActive, setPipActive] = useState(false);
+  const [clipOpen, setClipOpen] = useState(false);
+  const [clipStartSeconds, setClipStartSeconds] = useState<number | null>(null);
+  const [clipEndSeconds, setClipEndSeconds] = useState<number | null>(null);
   const userPausedRef = useRef(false);
   const viewerIdRef = useRef<string | null>(null);
   const viewRecordedRef = useRef(false);
@@ -269,6 +372,21 @@ export default function WatchClient({
   const [upNextCountdownSeconds, setUpNextCountdownSeconds] = useState<number | null>(
     null,
   );
+
+  const creatorUserId = useMemo(() => {
+    const raw = (video?.creatorUserId ?? "").trim();
+    return raw ? raw : null;
+  }, [video?.creatorUserId]);
+
+  const videoTags = useMemo(() => {
+    const raw = video?.tags;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((it): it is string => typeof it === "string" && Boolean(it.trim()))
+      .slice(0, 10);
+  }, [video?.tags]);
+
+  const primaryTag = useMemo(() => videoTags[0] ?? null, [videoTags]);
 
   const moreVideos = useHybridList<VideoListItem>({
     enabled: true,
@@ -338,8 +456,85 @@ export default function WatchClient({
     [moreVideoItems.length, moreVideos.error, moreVideos.loading],
   );
 
+  const relatedByCreator = useHybridList<VideoListItem>({
+    enabled: Boolean(creatorUserId),
+    key: `watch-related-creator:${videoId}:${creatorUserId ?? ""}`,
+    endpoint: creatorUserId
+      ? `/v1/users/${encodeURIComponent(creatorUserId)}/videos`
+      : "/v1/videos",
+    baseQuery: "",
+    pageSize: 12,
+    maxLimit: 60,
+    notFoundMessage: "",
+    extractItems: extractVideoItems,
+  });
+
+  const relatedByTag = useHybridList<VideoListItem>({
+    enabled: Boolean(primaryTag),
+    key: `watch-related-tag:${videoId}:${primaryTag ?? ""}`,
+    endpoint: primaryTag ? `/v1/tags/${encodeURIComponent(primaryTag)}` : "/v1/videos",
+    baseQuery: "",
+    pageSize: 12,
+    maxLimit: 60,
+    notFoundMessage: "",
+    extractItems: extractVideoItems,
+  });
+
+  const related = useMemo(() => {
+    const items: VideoListItem[] = [];
+    const seen = new Set<string>();
+    let fromCreator = false;
+    let fromTag = false;
+
+    for (const v of relatedByCreator.items) {
+      if (!v?.videoId) continue;
+      if (v.videoId === videoId) continue;
+      if (seen.has(v.videoId)) continue;
+      seen.add(v.videoId);
+      items.push(v);
+      fromCreator = true;
+      if (items.length >= 10) break;
+    }
+
+    if (items.length < 10) {
+      for (const v of relatedByTag.items) {
+        if (!v?.videoId) continue;
+        if (v.videoId === videoId) continue;
+        if (seen.has(v.videoId)) continue;
+        seen.add(v.videoId);
+        items.push(v);
+        fromTag = true;
+        if (items.length >= 10) break;
+      }
+    }
+
+    return { items, fromCreator, fromTag };
+  }, [relatedByCreator.items, relatedByTag.items, videoId]);
+
+  const relatedSubtitle = useMemo(() => {
+    const parts: string[] = [];
+    if (related.fromCreator) parts.push("Creator");
+    if (related.fromTag) parts.push("Tag");
+    return parts.length > 0 ? parts.join(" · ") : "—";
+  }, [related.fromCreator, related.fromTag]);
+
+  const showRelatedRail = useMemo(
+    () =>
+      related.items.length > 0 || relatedByCreator.loading || relatedByTag.loading,
+    [related.items.length, relatedByCreator.loading, relatedByTag.loading],
+  );
+
+  const showLatestRail = useMemo(
+    () => !showRelatedRail && showMoreRail,
+    [showMoreRail, showRelatedRail],
+  );
+
   const showQueueRail = queueItems.length > 0;
   const queueDetailsRef = useRef<HTMLDetailsElement | null>(null);
+
+  const chapters = useMemo(() => parseChaptersFromDescription(video?.description ?? ""), [
+    video?.description,
+  ]);
 
   useEffect(() => {
     const el = queueDetailsRef.current;
@@ -361,6 +556,26 @@ export default function WatchClient({
     mql.addListener(apply);
     return () => mql.removeListener(apply);
   }, []);
+
+  useEffect(() => {
+    setPipActive(false);
+    setClipOpen(false);
+    setClipStartSeconds(null);
+    setClipEndSeconds(null);
+
+    const el = videoRef.current;
+    if (!el) return;
+
+    const onEnter = () => setPipActive(true);
+    const onLeave = () => setPipActive(false);
+
+    el.addEventListener("enterpictureinpicture", onEnter);
+    el.addEventListener("leavepictureinpicture", onLeave);
+    return () => {
+      el.removeEventListener("enterpictureinpicture", onEnter);
+      el.removeEventListener("leavepictureinpicture", onLeave);
+    };
+  }, [videoId]);
 
   const groupNameById = useMemo(() => {
     const next: Record<string, string> = { ...videoGroupNamesById };
@@ -916,6 +1131,35 @@ export default function WatchClient({
     }
   }, [resumeAt, startAtSeconds, toast]);
 
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (endAtSeconds === null) return;
+
+    let reached = false;
+
+    const onTimeUpdate = () => {
+      if (!Number.isFinite(el.currentTime)) return;
+      const duration = Number.isFinite(el.duration) ? el.duration : null;
+
+      const safeEnd = endAtSeconds;
+      if (safeEnd <= 0) return;
+      if (duration !== null && safeEnd > duration) return;
+
+      if (el.currentTime < safeEnd - 0.5) {
+        reached = false;
+        return;
+      }
+
+      if (reached) return;
+      reached = true;
+      el.pause();
+    };
+
+    el.addEventListener("timeupdate", onTimeUpdate);
+    return () => el.removeEventListener("timeupdate", onTimeUpdate);
+  }, [endAtSeconds, playback?.url, videoId]);
+
   const recordView = useCallback(async () => {
     if (viewRecordedRef.current) return;
     viewRecordedRef.current = true;
@@ -1259,6 +1503,130 @@ export default function WatchClient({
     }
   }, [queueItems, toast]);
 
+  const onCopyClipLink = useCallback(async () => {
+    const start =
+      clipStartSeconds ?? Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0));
+    const endRaw = clipEndSeconds;
+    const end = endRaw !== null && Number.isFinite(endRaw) ? Math.floor(endRaw) : null;
+
+    const params = new URLSearchParams();
+    if (normalizedGroupId) params.set("groupId", normalizedGroupId);
+    params.set("t", String(Math.max(0, start)));
+    if (end !== null && end > start) params.set("end", String(end));
+
+    const href = `/watch/${encodeURIComponent(videoId)}?${params.toString()}`;
+    const url = typeof window !== "undefined" ? `${window.location.origin}${href}` : href;
+
+    try {
+      await navigator.clipboard.writeText(url);
+      toast({ variant: "success", title: "Clip link copied." });
+    } catch {
+      toast({ variant: "error", title: "Clipboard blocked.", description: url });
+    }
+  }, [clipEndSeconds, clipStartSeconds, normalizedGroupId, toast, videoId]);
+
+  const onDownload = useCallback(async () => {
+    if (downloadBusy) return;
+    setDownloadBusy(true);
+
+    let downloadUrl: string | null = null;
+    try {
+      const res = await fetch(
+        apiPath(`/v1/videos/${encodeURIComponent(videoId)}/download-url`),
+        {
+          headers: {
+            accept: "application/json",
+            ...(authHeader ? { Authorization: authHeader } : {}),
+          },
+        },
+      );
+
+      if (res.status === 404) {
+        toast({ variant: "error", title: "Download not available yet." });
+        return;
+      }
+
+      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+      const data = (await res.json()) as DownloadUrlResponse;
+      const url = typeof data?.url === "string" ? data.url.trim() : "";
+      if (!url) throw new Error("Missing download URL");
+      downloadUrl = url;
+
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "";
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+
+      toast({ variant: "success", title: "Download started." });
+    } catch (e) {
+      const msg = (e as Error).message || "Action failed";
+      toast({
+        variant: "error",
+        title: "Download failed.",
+        description: downloadUrl ? `${msg}\n${downloadUrl}` : msg,
+      });
+    } finally {
+      setDownloadBusy(false);
+    }
+  }, [authHeader, downloadBusy, toast, videoId]);
+
+  const onJumpToChapter = useCallback((seconds: number) => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (!Number.isFinite(seconds) || seconds < 0) return;
+
+    const duration = Number.isFinite(el.duration) ? el.duration : null;
+    const safe = duration === null ? seconds : Math.max(0, Math.min(seconds, duration));
+    el.currentTime = safe;
+  }, []);
+
+  const onTogglePiP = useCallback(async () => {
+    const el = videoRef.current;
+    if (!el) return;
+
+    const doc = document as Document & {
+      pictureInPictureEnabled?: boolean;
+      pictureInPictureElement?: Element | null;
+      exitPictureInPicture?: () => Promise<void>;
+    };
+
+    const enabled = Boolean(doc.pictureInPictureEnabled);
+    const canRequest =
+      typeof (
+        el as HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> }
+      ).requestPictureInPicture === "function";
+
+    if (!enabled || !canRequest) {
+      toast({
+        variant: "error",
+        title: "Picture-in-Picture not available.",
+        description: "Your browser doesn’t support PiP for this video.",
+      });
+      return;
+    }
+
+    try {
+      if (doc.pictureInPictureElement) {
+        await doc.exitPictureInPicture?.();
+        return;
+      }
+
+      await (
+        el as HTMLVideoElement & { requestPictureInPicture: () => Promise<void> }
+      ).requestPictureInPicture();
+    } catch (e) {
+      toast({
+        variant: "error",
+        title: "PiP failed.",
+        description: (e as Error).message || "PiP was blocked by the browser.",
+      });
+    }
+  }, [toast]);
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -1302,18 +1670,20 @@ export default function WatchClient({
     );
   }
 
-  const creatorUserId = (video.creatorUserId ?? "").trim() || null;
   const creatorDisplayName = (video.creatorDisplayName ?? "").trim();
   const creatorName = creatorDisplayName || (creatorUserId ? shortId(creatorUserId) : null);
   const viewCountLabel = `${formatViewCount(video.viewCount) ?? "—"} views`;
-  const tags = Array.isArray(video.tags)
-    ? video.tags
-        .filter((it): it is string => typeof it === "string" && Boolean(it.trim()))
-        .slice(0, 10)
-    : [];
+  const tags = videoTags;
 
   return (
-    <div className="space-y-6 lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-6 lg:space-y-0">
+    <div
+      className={cx(
+        "space-y-6",
+        theatreEnabled
+          ? null
+          : "lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-6 lg:space-y-0",
+      )}
+    >
       <div className="space-y-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div className="space-y-1">
@@ -1359,6 +1729,36 @@ export default function WatchClient({
             {video.description ? (
               <div className="text-sm text-muted-foreground">{video.description}</div>
             ) : null}
+
+            {chapters.length > 0 ? (
+              <div className="rounded-2xl border border-border bg-surface p-3">
+                <div className="flex items-baseline justify-between gap-3">
+                  <div className="text-sm font-semibold">Chapters</div>
+                  <div className="text-xs text-muted-foreground">{chapters.length}</div>
+                </div>
+                <div className="mt-2 space-y-1">
+                  {chapters.map((ch) => (
+                    <button
+                      key={`${ch.seconds}-${ch.title}`}
+                      type="button"
+                      onClick={() => onJumpToChapter(ch.seconds)}
+                      className={cx(
+                        "flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left transition",
+                        "hover:border-muted-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      )}
+                    >
+                      <span className="shrink-0 text-xs font-semibold text-foreground">
+                        {formatSeconds(ch.seconds)}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                        {ch.title}
+                      </span>
+                      <span className="shrink-0 text-xs text-muted-foreground">→</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             {authHeader && resumeAt && resumeAt > 0 && startAtSeconds === null ? (
               <div className="text-xs text-muted-foreground">
                 Resume available at{" "}
@@ -1381,7 +1781,8 @@ export default function WatchClient({
             ) : null}
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-col items-start gap-2 sm:items-end">
+            <div className="flex flex-wrap gap-2">
             {authHeader ? (
               <button
                 type="button"
@@ -1428,6 +1829,41 @@ export default function WatchClient({
             >
               Copy time
             </button>
+            <button
+              type="button"
+              onClick={() => void onTogglePiP()}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="Picture-in-Picture"
+            >
+              {pipActive ? "Exit PiP" : "PiP"}
+            </button>
+            {isDesktop ? (
+              <button
+                type="button"
+                onClick={() => setTheatreMode((v) => !v)}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                title="Theatre mode"
+              >
+                {theatreEnabled ? "Theatre on" : "Theatre off"}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setClipOpen((v) => !v)}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="Create a clip link (start/end)"
+            >
+              Clip
+            </button>
+            <button
+              type="button"
+              onClick={() => void onDownload()}
+              disabled={downloadBusy}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="Download this video"
+            >
+              {downloadBusy ? "Downloading…" : "Download"}
+            </button>
             <label className="sr-only" htmlFor="watch-playback-rate">
               Playback speed
             </label>
@@ -1468,6 +1904,101 @@ export default function WatchClient({
             >
               {playbackRefreshBusy ? "Refreshing…" : "Refresh link"}
             </button>
+            </div>
+
+            {clipOpen ? (
+              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-medium text-foreground">Clip link</div>
+                  <button
+                    type="button"
+                    onClick={() => setClipOpen(false)}
+                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                  >
+                    Close
+                  </button>
+                </div>
+
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  <div className="rounded-xl border border-border bg-surface-2 p-2">
+                    <div className="text-[11px] font-semibold text-muted-foreground">
+                      Start
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <div className="text-foreground">
+                        {formatSeconds(
+                          clipStartSeconds ?? Math.floor(videoRef.current?.currentTime ?? 0),
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setClipStartSeconds(
+                            Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
+                          )
+                        }
+                        className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                      >
+                        Use current
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-border bg-surface-2 p-2">
+                    <div className="text-[11px] font-semibold text-muted-foreground">
+                      End (optional)
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <input
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={clipEndSeconds === null ? "" : String(clipEndSeconds)}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          if (!raw) {
+                            setClipEndSeconds(null);
+                            return;
+                          }
+                          const n = Number(raw);
+                          if (!Number.isFinite(n) || n <= 0) return;
+                          setClipEndSeconds(Math.floor(n));
+                        }}
+                        placeholder="seconds"
+                        className={cx(
+                          "w-28 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-foreground",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        )}
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setClipEndSeconds(
+                            Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
+                          )
+                        }
+                        className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                      >
+                        Use current
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    Uses query params <span className="text-foreground">t</span> and{" "}
+                    <span className="text-foreground">end</span>.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void onCopyClipLink()}
+                    className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+                  >
+                    Copy clip link
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -1750,8 +2281,15 @@ export default function WatchClient({
         </div>
       </div>
 
-      {normalizedGroupId || showQueueRail || showMoreRail ? (
-        <aside className="space-y-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-auto lg:pr-1">
+      {normalizedGroupId || showQueueRail || showRelatedRail || showLatestRail ? (
+        <aside
+          className={cx(
+            "space-y-4",
+            theatreEnabled
+              ? null
+              : "lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-auto lg:pr-1",
+          )}
+        >
           {showQueueRail ? (
             <details
               ref={queueDetailsRef}
@@ -1913,7 +2451,29 @@ export default function WatchClient({
             </div>
           ) : null}
 
-          {showMoreRail ? (
+          {showRelatedRail ? (
+            <div className="space-y-4">
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="text-sm font-semibold">Related</div>
+                <div className="text-xs text-muted-foreground">{relatedSubtitle}</div>
+              </div>
+              {relatedByCreator.loading || relatedByTag.loading ? (
+                <div className="space-y-3">
+                  {Array.from({ length: 4 }).map((_, i) => (
+                    <div key={i} className={cx("h-20", ui.skeleton)} />
+                  ))}
+                </div>
+              ) : related.items.length === 0 ? null : (
+                <div className="space-y-2">
+                  {related.items.map((v) => (
+                    <MoreVideoRow key={v.videoId} video={v} />
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {showLatestRail ? (
             <div className="space-y-4">
               <div className="flex items-baseline justify-between gap-3">
                 <div className="text-sm font-semibold">More videos</div>
