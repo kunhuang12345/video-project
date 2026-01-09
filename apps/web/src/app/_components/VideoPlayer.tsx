@@ -969,6 +969,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
           ref={applyVideoRef}
           key={src}
           controls={nativeControls}
+          crossOrigin="anonymous"
           playsInline
           preload="metadata"
           className="aspect-video w-full"
