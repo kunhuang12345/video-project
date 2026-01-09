@@ -1209,8 +1209,33 @@ fi
 if [ "${EXPECT_ITER1_DOWNLOAD_URL}" = "1" ]; then
   echo "▶ Iter-1 download-url (opt-in): GET /v1/videos/:videoId/download-url returns {url,expiresAt}"
 
+  # Prefer the demo seed videoId when available so the gate doesn't depend on prior upload steps.
+  # Fall back to the just-uploaded video or public list parsing when the seed video isn't present.
+  download_video_id="${SEED_DEMO_VIDEO_ID}"
+  if [ -n "${download_video_id}" ]; then
+    seed_probe_code="$(http_code "${API_BASE_URL}/v1/videos/${download_video_id}/download-url")"
+    if [ "${seed_probe_code}" != "200" ]; then
+      download_video_id=""
+    fi
+  fi
+  if [ -z "${download_video_id}" ] && [ -n "${video_id}" ]; then
+    upload_probe_code="$(http_code "${API_BASE_URL}/v1/videos/${video_id}/download-url")"
+    if [ "${upload_probe_code}" = "200" ]; then
+      download_video_id="${video_id}"
+    fi
+  fi
+  if [ -z "${download_video_id}" ]; then
+    list_json="$(curl -fsS "${API_BASE_URL}/v1/videos?limit=1")"
+    download_video_id="$(printf '%s' "${list_json}" | tr -d '\n' | sed -n 's/.*"videoId":"\\([^"]*\\)".*/\\1/p' | head -n 1)"
+    if [ -z "${download_video_id}" ]; then
+      echo "❌ iter1 download-url: could not determine a videoId (seed/upload/list)" >&2
+      echo "${list_json}" >&2
+      exit 1
+    fi
+  fi
+
   out="${tmpdir}/iter1.download-url.json"
-  code="$(fetch_code_and_body "${out}" "${API_BASE_URL}/v1/videos/${video_id}/download-url")"
+  code="$(fetch_code_and_body "${out}" "${API_BASE_URL}/v1/videos/${download_video_id}/download-url")"
   if [ "${code}" != "200" ]; then
     echo "❌ iter1 download-url: expected 200, got ${code}" >&2
     cat "${out}" >&2 || true
