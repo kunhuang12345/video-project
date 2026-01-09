@@ -1521,8 +1521,8 @@ export function buildServer(deps: AppDeps) {
 		      `
 		        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
 		               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-		               COALESCE(vt.tags, '{}') as tags,
-               u.id as creator_user_id,
+		               COALESCE(tags_agg.tags, '{}') as tags,
+		               u.id as creator_user_id,
 		               u.display_name as creator_display_name,
 		               u.avatar_bucket as creator_avatar_bucket,
 		               u.avatar_object_key as creator_avatar_object_key,
@@ -1530,11 +1530,11 @@ export function buildServer(deps: AppDeps) {
 		        FROM video_tags vt
 		        JOIN videos v ON v.id = vt.video_id
 		        LEFT JOIN video_thumbnails t ON t.video_id = v.id
-        LEFT JOIN LATERAL (
-          SELECT array_agg(tag ORDER BY tag) AS tags
-          FROM video_tags vt
-          WHERE vt.video_id = v.id
-        ) vt ON TRUE
+		        LEFT JOIN LATERAL (
+		          SELECT array_agg(tag ORDER BY tag) AS tags
+		          FROM video_tags vt2
+		          WHERE vt2.video_id = v.id
+		        ) tags_agg ON TRUE
 		        LEFT JOIN users u ON u.id = v.created_by_user_id
 		        ${where}
 		        ORDER BY ${
