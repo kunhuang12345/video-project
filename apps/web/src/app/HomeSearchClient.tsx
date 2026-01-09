@@ -55,6 +55,8 @@ type VideoApiItem = {
 type WatchLaterListResponse = { items?: VideoApiItem[] };
 type ContinueWatchingListResponse = { items?: (VideoApiItem & { positionSeconds?: number; durationSeconds?: number; updatedAt?: string })[] };
 
+type FeaturedData = { videos: VideoListItem[]; groups: GroupListItem[] };
+
 function normalizeVideoListItem(raw: VideoApiItem): VideoListItem {
   return {
     videoId: raw.videoId,
@@ -127,6 +129,52 @@ export default function HomeSearchClient() {
       setToken(getStoredAuthToken());
     });
   }, []);
+
+  const [featured, setFeatured] = useState<FeaturedData | null>(null);
+  const [featuredLoading, setFeaturedLoading] = useState(false);
+  const [featuredSupported, setFeaturedSupported] = useState(true);
+
+  useEffect(() => {
+    if (q) {
+      setFeatured(null);
+      return;
+    }
+    if (!featuredSupported) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setFeaturedLoading(true);
+        const res = await fetch(apiPath("/v1/featured"), {
+          signal: ac.signal,
+          headers: { accept: "application/json" },
+        });
+
+        if (res.status === 404) {
+          setFeaturedSupported(false);
+          setFeatured(null);
+          return;
+        }
+
+        if (!res.ok) {
+          setFeatured(null);
+          return;
+        }
+
+        const data = (await res.json()) as unknown;
+        const videos = extractVideoItems(data);
+        const groups = extractGroupItems(data);
+        setFeatured({ videos, groups });
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        setFeatured(null);
+      } finally {
+        setFeaturedLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [featuredSupported, q]);
 
   const setUrlState = useCallback(
     (next: {
@@ -769,6 +817,55 @@ export default function HomeSearchClient() {
             </section>
           ) : null}
         </div>
+      ) : null}
+
+      {!q && (featuredLoading || (featured && (featured.videos.length > 0 || featured.groups.length > 0))) ? (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">Featured</h2>
+            <span className="text-xs text-muted-foreground">Curated picks</span>
+          </div>
+
+          {featuredLoading && !featured ? (
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className={cx("h-40", ui.skeleton)} />
+              <div className={cx("h-40", ui.skeleton)} />
+            </div>
+          ) : null}
+
+          {featured?.videos && featured.videos.length > 0 ? (
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-muted-foreground">Videos</div>
+              <div className="flex gap-4 overflow-x-auto pb-2">
+                {featured.videos.map((item) => (
+                  <div key={item.videoId} className="w-72 shrink-0">
+                    <VideoCard
+                      video={item}
+                      href={`/watch/${encodeURIComponent(item.videoId)}`}
+                      showStatus={false}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {featured?.groups && featured.groups.length > 0 ? (
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-muted-foreground">Groups</div>
+              <div className="flex gap-4 overflow-x-auto pb-2">
+                {featured.groups.map((g) => (
+                  <div key={g.groupId} className="w-72 shrink-0">
+                    <GroupCard
+                      group={g}
+                      href={`/groups/${encodeURIComponent(g.groupId)}`}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </section>
       ) : null}
 
       {trendingEnabled ? (

@@ -23,6 +23,8 @@ type PublicUserResponse = {
   links?: unknown;
 };
 
+type TopTag = { tag: string; publishedVideoCount: number };
+
 type ProfileLink = { label: string; url: string };
 
 function normalizeLinks(raw: unknown): ProfileLink[] {
@@ -113,6 +115,65 @@ export default function ChannelClient({ userId }: { userId: string }) {
     const rounded = Math.floor(n);
     return `${rounded} video${rounded === 1 ? "" : "s"}`;
   }, [profile?.publishedVideoCount]);
+
+  const [topTags, setTopTags] = useState<TopTag[] | null>(null);
+  const [topTagsLoading, setTopTagsLoading] = useState(false);
+  const [topTagsError, setTopTagsError] = useState<string | null>(null);
+  const [topTagsSupported, setTopTagsSupported] = useState(true);
+
+  useEffect(() => {
+    if (!topTagsSupported) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setTopTagsLoading(true);
+        setTopTagsError(null);
+
+        const res = await fetch(
+          apiPath(`/v1/users/${encodeURIComponent(userId)}/top-tags?limit=8`),
+          { signal: ac.signal, headers: { accept: "application/json" } },
+        );
+
+        if (res.status === 404) {
+          setTopTagsSupported(false);
+          setTopTags(null);
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Top tags failed: ${res.status}`);
+        const data = (await res.json()) as unknown;
+        const items =
+          data && typeof data === "object" && "items" in data
+            ? ((data as { items?: unknown }).items as unknown)
+            : [];
+
+        const parsed = Array.isArray(items)
+          ? items.flatMap((it): TopTag[] => {
+              if (!it || typeof it !== "object") return [];
+              const obj = it as Record<string, unknown>;
+              const tag = typeof obj.tag === "string" ? obj.tag.trim() : "";
+              if (!tag) return [];
+              const count = typeof obj.publishedVideoCount === "number"
+                ? obj.publishedVideoCount
+                : Number(obj.publishedVideoCount);
+              if (!Number.isFinite(count) || count < 0) return [];
+              return [{ tag, publishedVideoCount: Math.floor(count) }];
+            })
+          : [];
+
+        setTopTags(parsed);
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        setTopTagsError((e as Error).message || "Failed to load top tags");
+        setTopTags([]);
+      } finally {
+        setTopTagsLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [topTagsSupported, userId]);
 
   const baseQuery = useMemo(() => {
     const params = new URLSearchParams();
@@ -210,6 +271,31 @@ export default function ChannelClient({ userId }: { userId: string }) {
                 </div>
               ) : null}
             </div>
+          ) : null}
+
+          {topTagsLoading ? (
+            <div className={cx("h-16", ui.skeleton)} />
+          ) : topTags && topTags.length > 0 ? (
+            <div className="rounded-2xl border border-border bg-surface p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="text-sm font-semibold">Top tags</div>
+                <span className="text-xs text-muted-foreground">{topTags.length} shown</span>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {topTags.map((t) => (
+                  <Link
+                    key={t.tag}
+                    href={`/tags/${encodeURIComponent(t.tag)}`}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    title={`${t.publishedVideoCount} published video${t.publishedVideoCount === 1 ? "" : "s"}`}
+                  >
+                    #{t.tag}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          ) : topTagsError ? (
+            <div className="text-xs text-muted-foreground">{topTagsError}</div>
           ) : null}
         </div>
 
