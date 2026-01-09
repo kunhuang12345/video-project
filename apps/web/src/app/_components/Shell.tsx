@@ -9,6 +9,7 @@ import SidebarNav from "./SidebarNav";
 import AccountMenu from "./AccountMenu";
 import ThemeToggle from "./ThemeToggle";
 import { getStoredAuthToken } from "@/lib/uploadAuth";
+import { recordWatchHistory } from "@/lib/history";
 
 function IconButton({
   href,
@@ -111,6 +112,16 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         setNextPath(pathname);
       }
     });
+  }, [pathname]);
+
+  useEffect(() => {
+    const parts = pathname.split("/").filter(Boolean);
+    if (parts[0] !== "watch" || !parts[1]) return;
+    try {
+      recordWatchHistory(decodeURIComponent(parts[1]));
+    } catch {
+      recordWatchHistory(parts[1]);
+    }
   }, [pathname]);
 
   const uploadHref = token ? "/upload" : `/login?next=${encodeURIComponent("/upload")}`;

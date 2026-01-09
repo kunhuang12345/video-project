@@ -13,6 +13,7 @@ import { formatWhen } from "@/lib/formatWhen";
 import { useHybridList } from "@/lib/hybridList";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
+import StudioDetailsEditor from "./StudioDetailsEditor";
 import StudioTagsEditor from "./StudioTagsEditor";
 
 type StatusFilter = "all" | "uploading" | "ready" | "published";
@@ -113,6 +114,9 @@ export default function StudioClient() {
   const [selectedById, setSelectedById] = useState<Record<string, boolean>>({});
   const [bulkBusy, setBulkBusy] = useState(false);
   const [tagsOverrideById, setTagsOverrideById] = useState<Record<string, string[]>>({});
+  const [detailsOverrideById, setDetailsOverrideById] = useState<
+    Record<string, { title: string; description: string }>
+  >({});
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -176,6 +180,7 @@ export default function StudioClient() {
     setBulkBusy(false);
     setError(null);
     setTagsOverrideById({});
+    setDetailsOverrideById({});
   }, [q, status]);
 
   const setUrlState = useCallback(
@@ -471,6 +476,9 @@ export default function StudioClient() {
               const when = formatWhen(v.publishedAt) ?? formatWhen(v.createdAt) ?? "—";
               const statusLabel = toStatusLabel(v.status);
               const tags = tagsOverrideById[v.videoId] ?? (Array.isArray(v.tags) ? v.tags : null);
+              const details = detailsOverrideById[v.videoId];
+              const title = details?.title ?? v.title;
+              const description = details?.description ?? v.description;
 
               return (
                 <div
@@ -500,9 +508,9 @@ export default function StudioClient() {
                   <div className="space-y-2 p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold">{v.title}</div>
+                        <div className="truncate text-sm font-semibold">{title}</div>
                         <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                          {v.description || "—"}
+                          {description || "—"}
                         </div>
                       </div>
                     </div>
@@ -543,6 +551,20 @@ export default function StudioClient() {
                         Delete
                       </button>
                     </div>
+
+                    {authHeader ? (
+                      <StudioDetailsEditor
+                        videoId={v.videoId}
+                        initialTitle={title}
+                        initialDescription={description ?? ""}
+                        authHeader={authHeader}
+                        disabled={busy}
+                        onUnauthorized={onUnauthorized}
+                        onSaved={(next) =>
+                          setDetailsOverrideById((prev) => ({ ...prev, [v.videoId]: next }))
+                        }
+                      />
+                    ) : null}
 
                     {authHeader ? (
                       <StudioTagsEditor

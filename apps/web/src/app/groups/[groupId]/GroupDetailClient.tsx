@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
@@ -54,9 +54,12 @@ function parseVideoId(value: string): string | null {
 
 export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { toast } = useToast();
   const groupPath = `/groups/${encodeURIComponent(groupId)}`;
   const groupWatchBase = `/watch`;
+
+  const isPublicView = (searchParams.get("public") ?? "") === "1";
 
   const [token, setToken] = useState<string | null>(() => getStoredAuthToken());
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
@@ -108,6 +111,10 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
 
   useEffect(() => {
     if (!authHeader) return;
+    if (isPublicView) {
+      setOwnerGroup(null);
+      return;
+    }
 
     const ac = new AbortController();
     (async () => {
@@ -134,7 +141,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
       }
     })();
     return () => ac.abort();
-  }, [authHeader, groupId]);
+  }, [authHeader, groupId, isPublicView]);
 
   useEffect(() => {
     if (!renameValue.trim() && groupName) {
@@ -143,7 +150,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   }, [groupName, renameValue]);
 
   const ownerVideos = useHybridList<VideoListItem>({
-    enabled: Boolean(authHeader && ownerGroup),
+    enabled: Boolean(!isPublicView && authHeader && ownerGroup),
     key: `group-owner:${groupId}:${reloadNonce}`,
     endpoint: `/v1/me/groups/${encodeURIComponent(groupId)}/videos`,
     baseQuery: "",
@@ -153,6 +160,36 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     onUnauthorized: onOwnerUnauthorized,
     extractItems: safeVideoItems,
   });
+
+  const onTogglePublicView = useCallback(
+    (next: boolean) => {
+      try {
+        const params = new URLSearchParams(searchParams.toString());
+        if (next) params.set("public", "1");
+        else params.delete("public");
+        const qs = params.toString();
+        router.replace(qs ? `${groupPath}?${qs}` : groupPath);
+      } catch {
+        router.replace(next ? `${groupPath}?public=1` : groupPath);
+      }
+    },
+    [groupPath, router, searchParams],
+  );
+
+  const onCopyGroupLink = useCallback(async () => {
+    if (typeof window === "undefined") return;
+    const url = window.location.href;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast({ variant: "success", title: "Group link copied.", description: url });
+    } catch {
+      toast({
+        variant: "error",
+        title: "Copy failed.",
+        description: "Your browser blocked clipboard access. You can copy the link from the address bar.",
+      });
+    }
+  }, [toast]);
 
   const playAllVideoId = useMemo(() => {
     const ownerFirst = ownerVideos.items[0]?.videoId ?? null;
@@ -392,6 +429,26 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={onCopyGroupLink}
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+          >
+            Copy link
+          </button>
+          <button
+            type="button"
+            aria-pressed={isPublicView}
+            onClick={() => onTogglePublicView(!isPublicView)}
+            className={cx(
+              ui.button.base,
+              ui.button.secondary,
+              ui.button.sm,
+              isPublicView ? "border-accent/40 bg-accent/10" : "",
+            )}
+          >
+            Public view: {isPublicView ? "On" : "Off"}
+          </button>
           {playAllHref ? (
             <Link
               href={playAllHref}
@@ -464,7 +521,14 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
         )}
       </div>
 
-      {ownerGroup ? (
+      {isPublicView ? (
+        <div className="rounded-2xl border border-border bg-surface p-6">
+          <div className="text-sm font-medium">Public view enabled</div>
+          <div className="mt-1 text-sm text-muted-foreground">
+            Owner controls are hidden. Turn off Public view to manage videos.
+          </div>
+        </div>
+      ) : ownerGroup ? (
         <div className="space-y-4">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
             <div>

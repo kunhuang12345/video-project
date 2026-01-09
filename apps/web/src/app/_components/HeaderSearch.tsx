@@ -15,6 +15,15 @@ import { extractTagFromSearchQuery, normalizeTag } from "@/lib/p5Discoverability
 const RECENT_SEARCHES_KEY = "vedio.recentSearches";
 const RECENT_SEARCHES_MAX = 8;
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!target) return false;
+  if (!(target instanceof HTMLElement)) return false;
+
+  const tag = target.tagName?.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  return target.isContentEditable;
+}
+
 function isModalOpen(): boolean {
   if (typeof document === "undefined") return false;
   return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
@@ -147,12 +156,32 @@ export default function HeaderSearch() {
     return view === "groups" ? "Search groups…" : "Search videos…";
   }, [pathname, view]);
 
-  const suggestions = useMemo(() => {
+  const tagSuggestion = useMemo(() => {
+    const rawTag = extractTagFromSearchQuery(filterDraft.trim());
+    if (!rawTag) return null;
+    return normalizeTag(rawTag);
+  }, [filterDraft]);
+
+  const recentSuggestions = useMemo(() => {
     if (recent.length === 0) return [];
     const needle = filterDraft.trim().toLowerCase();
     if (!needle) return recent;
     return recent.filter((it) => it.toLowerCase().includes(needle));
   }, [filterDraft, recent]);
+
+  const menuItems = useMemo(() => {
+    const out: Array<
+      | { type: "tag"; tag: string; label: string }
+      | { type: "recent"; value: string }
+    > = [];
+
+    if (tagSuggestion) {
+      out.push({ type: "tag", tag: tagSuggestion, label: `Go to #${tagSuggestion}` });
+    }
+
+    for (const value of recentSuggestions) out.push({ type: "recent", value });
+    return out;
+  }, [recentSuggestions, tagSuggestion]);
 
   const clearQuery = useCallback(() => {
     setDraft("");
@@ -192,15 +221,13 @@ export default function HeaderSearch() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (e.key !== "/") return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-      const target = e.target as HTMLElement | null;
-      if (target) {
-        const tag = target.tagName?.toLowerCase();
-        if (tag === "input" || tag === "textarea" || tag === "select") return;
-        if (target.isContentEditable) return;
-      }
+      const isSlash = e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey;
+      const isCmdOrCtrlK =
+        e.key.toLowerCase() === "k" && !e.altKey && (e.metaKey || e.ctrlKey);
+      if (!isSlash && !isCmdOrCtrlK) return;
+
+      if (isEditableElement(e.target)) return;
       if (isModalOpen()) return;
 
       const el = inputRef.current;
@@ -270,29 +297,39 @@ export default function HeaderSearch() {
               return;
             }
 
-            if (suggestions.length === 0) return;
+            if (menuItems.length === 0) return;
 
             if (e.key === "ArrowDown") {
               e.preventDefault();
               setOpen(true);
-              const next = activeIndex >= suggestions.length - 1 ? 0 : activeIndex + 1;
+              const next = activeIndex >= menuItems.length - 1 ? 0 : activeIndex + 1;
               setActiveIndex(next);
-              setDraft(suggestions[next] ?? "");
+              const item = menuItems[next];
+              if (item?.type === "recent") setDraft(item.value);
+              else if (item?.type === "tag") setDraft(filterDraft);
               return;
             }
 
             if (e.key === "ArrowUp") {
               e.preventDefault();
               setOpen(true);
-              const next = activeIndex <= 0 ? suggestions.length - 1 : activeIndex - 1;
+              const next = activeIndex <= 0 ? menuItems.length - 1 : activeIndex - 1;
               setActiveIndex(next);
-              setDraft(suggestions[next] ?? "");
+              const item = menuItems[next];
+              if (item?.type === "recent") setDraft(item.value);
+              else if (item?.type === "tag") setDraft(filterDraft);
               return;
             }
 
-            if (e.key === "Enter" && activeIndex >= 0 && activeIndex < suggestions.length) {
+            if (e.key === "Enter" && activeIndex >= 0 && activeIndex < menuItems.length) {
               e.preventDefault();
-              applyQuery(suggestions[activeIndex] ?? "");
+              const item = menuItems[activeIndex];
+              if (!item) return;
+              if (item.type === "tag") {
+                applyQuery(filterDraft);
+                return;
+              }
+              applyQuery(item.value);
             }
           }}
           className={[
@@ -316,45 +353,72 @@ export default function HeaderSearch() {
           </button>
         ) : null}
 
-        {open && suggestions.length > 0 ? (
+        {open && menuItems.length > 0 ? (
           <div
             className={[
               "absolute left-0 right-0 top-[calc(100%+0.5rem)] z-30 overflow-hidden rounded-2xl border border-border bg-surface shadow-lg",
               "p-2",
             ].join(" ")}
           >
-            <div className="flex items-center justify-between px-1 pb-2 text-xs text-muted-foreground">
-              <span>Recent searches</span>
-              <button
-                type="button"
-                className="rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={onClearRecent}
-              >
-                Clear
-              </button>
-            </div>
             <div className="max-h-64 overflow-auto">
-              {suggestions.map((value) => (
+              {tagSuggestion ? (
                 <button
-                  key={value}
+                  key={`tag:${tagSuggestion}`}
                   type="button"
                   className={[
                     "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium text-foreground transition",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    activeIndex >= 0 && suggestions[activeIndex] === value
+                    activeIndex === 0
                       ? "bg-surface-2"
                       : "hover:bg-surface-2",
                   ].join(" ")}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     inputRef.current?.focus();
-                    applyQuery(value);
+                    applyQuery(filterDraft);
                   }}
                 >
-                  <span className="truncate">{value}</span>
+                  <span className="truncate">Go to #{tagSuggestion}</span>
                 </button>
-              ))}
+              ) : null}
+
+              {recentSuggestions.length > 0 ? (
+                <div className="mt-2">
+                  <div className="flex items-center justify-between px-1 pb-2 text-xs text-muted-foreground">
+                    <span>Recent searches</span>
+                    <button
+                      type="button"
+                      className="rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={onClearRecent}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  {recentSuggestions.map((value, idx) => {
+                    const menuIndex = (tagSuggestion ? 1 : 0) + idx;
+                    const active = activeIndex === menuIndex;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        className={[
+                          "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium text-foreground transition",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          active ? "bg-surface-2" : "hover:bg-surface-2",
+                        ].join(" ")}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          inputRef.current?.focus();
+                          applyQuery(value);
+                        }}
+                      >
+                        <span className="truncate">{value}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
           </div>
         ) : null}
