@@ -96,6 +96,25 @@ function QueueIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+function TagIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M20.5 13.5 13.5 20.5a2 2 0 0 1-2.8 0l-7.2-7.2V3.5h9.8l7.2 7.2a2 2 0 0 1 0 2.8Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M7.5 7.5h.01"
+        stroke="currentColor"
+        strokeWidth="4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export default function SidebarNav({
   onNavigate,
 }: {
@@ -129,6 +148,13 @@ export default function SidebarNav({
         href: "/?view=groups",
         icon: <CollectionIcon className="size-5" />,
         active: (p, s) => p === "/" && (s.get("view") ?? "videos") === "groups",
+      },
+      {
+        key: "tags",
+        label: "Tags",
+        href: "/tags",
+        icon: <TagIcon className="size-5" />,
+        active: (p) => p === "/tags" || p.startsWith("/tags/"),
       },
       {
         key: "my-groups",

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { apiPath } from "@/lib/apiBasePath";
+import { clearWatchHistory, type WatchHistoryItem, useWatchHistory } from "@/lib/history";
 import type { VideoListItem } from "@/lib/videoModels";
 import {
   bearerToken,
@@ -91,10 +92,17 @@ export default function LibraryClient() {
   const [clearingProgress, setClearingProgress] = useState<string | null>(null);
 
   const tabParam = (searchParams.get("tab") ?? "").toLowerCase();
-  const tab = tabParam === "continue" ? "continue" : tabParam === "later" ? "later" : "all";
+  const tab =
+    tabParam === "continue"
+      ? "continue"
+      : tabParam === "later"
+        ? "later"
+        : tabParam === "history"
+          ? "history"
+          : "all";
 
   const setTabAndUrl = useCallback(
-    (next: "all" | "continue" | "later") => {
+    (next: "all" | "continue" | "later" | "history") => {
       try {
         const params = new URLSearchParams(searchParams.toString());
         if (next === "all") params.delete("tab");
@@ -107,6 +115,61 @@ export default function LibraryClient() {
     },
     [router, searchParams],
   );
+
+  const history = useWatchHistory();
+  const [historyDetailsById, setHistoryDetailsById] = useState<Record<string, VideoListItem>>(
+    {},
+  );
+
+  useEffect(() => {
+    if (history.length === 0) return;
+
+    const missing = history
+      .map((it) => it.videoId)
+      .filter((id) => !historyDetailsById[id])
+      .slice(0, 12);
+    if (missing.length === 0) return;
+
+    const ac = new AbortController();
+    (async () => {
+      const queue = [...missing];
+      const workers = Array.from({ length: Math.min(3, queue.length) }).map(async () => {
+        while (queue.length > 0) {
+          const nextId = queue.shift();
+          if (!nextId) return;
+          try {
+            const res = await fetch(apiPath(`/v1/videos/${encodeURIComponent(nextId)}`), {
+              signal: ac.signal,
+              headers: { accept: "application/json" },
+            });
+            if (!res.ok) continue;
+            const data = (await res.json()) as unknown;
+            if (!data || typeof data !== "object") continue;
+            const raw = data as Record<string, unknown>;
+            if (typeof raw.videoId !== "string") continue;
+            setHistoryDetailsById((prev) => ({
+              ...prev,
+              [raw.videoId as string]: {
+                videoId: raw.videoId as string,
+                title: typeof raw.title === "string" ? raw.title : "Untitled",
+                description: typeof raw.description === "string" ? raw.description : "",
+                status: typeof raw.status === "string" ? raw.status : "unknown",
+                createdAt: typeof raw.createdAt === "string" ? raw.createdAt : null,
+                publishedAt: typeof raw.publishedAt === "string" ? raw.publishedAt : null,
+                thumbnailUrl: typeof raw.thumbnailUrl === "string" ? raw.thumbnailUrl : null,
+              },
+            }));
+          } catch (e) {
+            if ((e as Error).name === "AbortError") return;
+          }
+        }
+      });
+
+      await Promise.all(workers);
+    })();
+
+    return () => ac.abort();
+  }, [history, historyDetailsById]);
 
   useEffect(() => {
     const stored = getStoredAuthToken();
@@ -302,6 +365,22 @@ export default function LibraryClient() {
 
   if (!authHeader) return null;
 
+  const historyItems = history;
+
+  const buildHistoryCard = (it: WatchHistoryItem): VideoListItem => {
+    const detail = historyDetailsById[it.videoId];
+    if (detail) return detail;
+    return {
+      videoId: it.videoId,
+      title: it.videoId,
+      description: "",
+      status: "unknown",
+      createdAt: null,
+      publishedAt: null,
+      thumbnailUrl: null,
+    };
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -333,13 +412,14 @@ export default function LibraryClient() {
           { key: "all", label: "All" },
           { key: "continue", label: "Continue Watching" },
           { key: "later", label: "Watch Later" },
+          { key: "history", label: "History (this device)" },
         ].map((t) => {
           const active = tab === t.key;
           return (
             <button
               key={t.key}
               type="button"
-              onClick={() => setTabAndUrl(t.key as "all" | "continue" | "later")}
+              onClick={() => setTabAndUrl(t.key as "all" | "continue" | "later" | "history")}
               className={
                 active
                   ? cx(ui.button.base, ui.button.secondary, ui.button.sm, "bg-background shadow-sm")
@@ -364,6 +444,50 @@ export default function LibraryClient() {
         </div>
       ) : (
         <div className="grid gap-6">
+          {tab === "all" || tab === "history" ? (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold">History (this device)</h2>
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                  <span>{historyItems.length} items</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!confirm("Clear local watch history on this device?")) return;
+                      clearWatchHistory();
+                      toast({ variant: "info", title: "History cleared." });
+                    }}
+                    disabled={historyItems.length === 0}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              {historyItems.length > 0 ? (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                  {historyItems.map((it) => (
+                    <div key={it.videoId} className="space-y-2">
+                      <VideoCard
+                        video={buildHistoryCard(it)}
+                        href={`/watch/${encodeURIComponent(it.videoId)}`}
+                      />
+                      <div className="text-xs text-muted-foreground">
+                        Watched {new Date(it.watchedAt).toLocaleString()}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  title="No local history yet"
+                  description="Watch a video to start building History on this device."
+                />
+              )}
+            </section>
+          ) : null}
+
           {tab === "all" || tab === "continue" ? (
             <section className="space-y-3">
               <div className="flex items-center justify-between">
