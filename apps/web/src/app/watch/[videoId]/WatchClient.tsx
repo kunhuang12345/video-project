@@ -21,6 +21,7 @@ import {
   addToQueue,
   clearQueue,
   encodeQueueIds,
+  getQueueAutoAddWatched,
   moveQueueItem,
   playNext,
   removeFromQueue,
@@ -28,6 +29,8 @@ import {
   useQueue,
   useQueueRepeatAll,
 } from "@/lib/queue";
+import { recordQueueWatchHistory } from "@/lib/queueHistory";
+import { addDownload, removeDownload, useDownloads } from "@/lib/downloads";
 import { formatViewCount, shortId } from "@/lib/p5Discoverability";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
@@ -38,6 +41,7 @@ type Video = {
   status: string;
   publishedAt?: string | null;
   createdAt?: string | null;
+  thumbnailUrl?: string | null;
   creatorUserId?: string | null;
   creatorDisplayName?: string | null;
   creatorAvatarUrl?: string | null;
@@ -691,10 +695,21 @@ export default function WatchClient({
   const queue = useQueue();
   const queueItems = queue.items;
   const repeatAll = useQueueRepeatAll();
+  const downloads = useDownloads();
 
   const queueIndex = useMemo(
     () => queueItems.findIndex((it) => it.videoId === videoId),
     [queueItems, videoId],
+  );
+
+  const queueCurrentItem = useMemo(() => {
+    if (queueIndex < 0) return null;
+    return queueItems[queueIndex] ?? null;
+  }, [queueIndex, queueItems]);
+
+  const downloaded = useMemo(
+    () => downloads.some((it) => it.videoId === videoId),
+    [downloads, videoId],
   );
 
   const queueNextItem = useMemo(() => {
@@ -1812,10 +1827,19 @@ export default function WatchClient({
     const el = videoRef.current;
     if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
     void sendProgress(el.duration, el.duration);
+
+    if (queueCurrentItem && getQueueAutoAddWatched()) {
+      recordQueueWatchHistory({
+        videoId,
+        title: normalizeQueueTitle(queueCurrentItem),
+        thumbnailUrl: queueCurrentItem.thumbnailUrl ?? null,
+      });
+    }
+
     if (!nextVideo) return;
     setUpNextVisible(true);
     setUpNextCountdownSeconds(autoplayNextEnabled ? 5 : null);
-  }, [autoplayNextEnabled, nextVideo, sendProgress]);
+  }, [autoplayNextEnabled, nextVideo, queueCurrentItem, sendProgress, videoId]);
 
   useEffect(() => {
     if (!upNextVisible) return;
@@ -2138,6 +2162,21 @@ export default function WatchClient({
       setWatchLaterBusy(false);
     }
   }, [authHeader, toast, videoId, watchLater, watchLaterBusy]);
+
+  const toggleDownload = useCallback(() => {
+    if (!video) return;
+    if (downloaded) {
+      removeDownload(videoId);
+      toast({ variant: "info", title: "Removed from Downloads." });
+      return;
+    }
+    addDownload({
+      videoId,
+      title: video.title,
+      thumbnailUrl: video.thumbnailUrl ?? null,
+    });
+    toast({ variant: "success", title: "Saved to Downloads." });
+  }, [downloaded, toast, video, videoId]);
 
   const startOver = useCallback(() => {
     if (!authHeader) return;
@@ -2618,40 +2657,47 @@ export default function WatchClient({
 
             <div className="flex flex-col items-start gap-2 sm:items-end">
             <div className="flex flex-wrap gap-2">
-            {authHeader ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void toggleWatchLater()}
-                  disabled={watchLaterBusy}
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                >
-                  {watchLater === true ? "★ Saved" : "☆ Watch later"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const el = document.getElementById("groups");
-                    el?.scrollIntoView({ behavior: "smooth", block: "start" });
-                  }}
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                >
-                  Save to playlist
-                </button>
-              </>
-            ) : (
-              <Link
-                href={loginHref(watchPath)}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              >
-                Log in to save
-              </Link>
-            )}
-            <button
-              type="button"
-              onClick={onAddToQueue}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-            >
+	            {authHeader ? (
+	              <>
+	                <button
+	                  type="button"
+	                  onClick={() => void toggleWatchLater()}
+	                  disabled={watchLaterBusy}
+	                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+	                >
+	                  {watchLater === true ? "★ Saved" : "☆ Watch later"}
+	                </button>
+	                <button
+	                  type="button"
+	                  onClick={() => {
+	                    const el = document.getElementById("groups");
+	                    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+	                  }}
+	                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+	                >
+	                  Save to playlist
+	                </button>
+	              </>
+	            ) : (
+	              <Link
+	                href={loginHref(watchPath)}
+	                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+	              >
+	                Log in to save
+	              </Link>
+	            )}
+	            <button
+	              type="button"
+	              onClick={toggleDownload}
+	              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+	            >
+	              {downloaded ? "⬇ Downloaded" : "⬇ Save to downloads"}
+	            </button>
+	            <button
+	              type="button"
+	              onClick={onAddToQueue}
+	              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+	            >
               Add to queue
             </button>
             <button

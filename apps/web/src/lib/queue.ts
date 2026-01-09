@@ -17,6 +17,8 @@ const STORAGE_KEY = "vedio.queue.v1";
 const QUEUE_EVENT = "vedio:queue-changed";
 const REPEAT_ALL_KEY = "vedio.queue.repeatAll.v1";
 const QUEUE_REPEAT_EVENT = "vedio:queue-repeat-all-changed";
+const AUTO_ADD_WATCHED_KEY = "vedio.queue.autoAddWatched.v1";
+const QUEUE_AUTO_ADD_WATCHED_EVENT = "vedio:queue-auto-add-watched-changed";
 const VERSION = 1 as const;
 
 const MAX_QUEUE_ITEMS = 200;
@@ -221,6 +223,88 @@ export function getQueueRepeatAll(): boolean {
 
 export function setQueueRepeatAll(enabled: boolean): void {
   writeRepeatAll(Boolean(enabled));
+}
+
+let autoAddWatchedHydrated = false;
+let autoAddWatchedEnabled = false;
+
+function readAutoAddWatchedFromStorage(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(AUTO_ADD_WATCHED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function ensureAutoAddWatchedHydrated(): void {
+  if (autoAddWatchedHydrated) return;
+  autoAddWatchedHydrated = true;
+  autoAddWatchedEnabled = readAutoAddWatchedFromStorage();
+}
+
+function writeAutoAddWatched(next: boolean): void {
+  if (typeof window === "undefined") return;
+  autoAddWatchedHydrated = true;
+  autoAddWatchedEnabled = next;
+
+  try {
+    window.localStorage.setItem(AUTO_ADD_WATCHED_KEY, next ? "1" : "0");
+  } catch {
+    // ignore storage failures; keep in-memory snapshot so UI stays consistent
+  }
+
+  try {
+    window.dispatchEvent(new Event(QUEUE_AUTO_ADD_WATCHED_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+function subscribeAutoAddWatched(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  const onFlag = () => callback();
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== AUTO_ADD_WATCHED_KEY) return;
+    autoAddWatchedHydrated = true;
+    autoAddWatchedEnabled = readAutoAddWatchedFromStorage();
+    callback();
+  };
+
+  window.addEventListener(QUEUE_AUTO_ADD_WATCHED_EVENT, onFlag);
+  window.addEventListener("storage", onStorage);
+
+  return () => {
+    window.removeEventListener(QUEUE_AUTO_ADD_WATCHED_EVENT, onFlag);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function getAutoAddWatchedSnapshot(): boolean {
+  ensureAutoAddWatchedHydrated();
+  return autoAddWatchedEnabled;
+}
+
+function getAutoAddWatchedServerSnapshot(): boolean {
+  return false;
+}
+
+export function useQueueAutoAddWatched(): boolean {
+  return useSyncExternalStore(
+    subscribeAutoAddWatched,
+    getAutoAddWatchedSnapshot,
+    getAutoAddWatchedServerSnapshot,
+  );
+}
+
+export function getQueueAutoAddWatched(): boolean {
+  ensureAutoAddWatchedHydrated();
+  return autoAddWatchedEnabled;
+}
+
+export function setQueueAutoAddWatched(enabled: boolean): void {
+  writeAutoAddWatched(Boolean(enabled));
 }
 
 export function getQueueItems(): QueueItem[] {

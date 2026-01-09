@@ -5,7 +5,14 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
+import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
+import {
+  clearSavedSearches,
+  removeSavedSearch,
+  saveSearch,
+  useSavedSearches,
+} from "@/lib/savedSearches";
 import { extractVideoItems } from "@/lib/videoModels";
 
 const PAGE_SIZE = 24;
@@ -13,6 +20,7 @@ const MAX_LIMIT = 100;
 
 export default function SearchClient({ initialQuery }: { initialQuery: string }) {
   const router = useRouter();
+  const { toast } = useToast();
 
   const q = initialQuery.trim();
 
@@ -25,6 +33,13 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<ReturnType<typeof extractVideoItems>>([]);
+
+  const savedSearches = useSavedSearches();
+  const currentHref = useMemo(() => (q ? `/search?q=${encodeURIComponent(q)}` : "/search"), [q]);
+  const currentSaved = useMemo(
+    () => savedSearches.some((it) => it.href === currentHref),
+    [currentHref, savedSearches],
+  );
 
   useEffect(() => {
     setInput(q);
@@ -222,6 +237,89 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
           Search
         </button>
       </form>
+
+      <div className="rounded-2xl border border-border bg-surface p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <div className="text-sm font-medium">Saved searches (this device)</div>
+            <div className="mt-1 text-xs text-muted-foreground">
+              Saves the current search URL so you can re-run it later.
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (!q) {
+                  toast({ variant: "error", title: "Enter a query first." });
+                  return;
+                }
+                if (currentSaved) {
+                  removeSavedSearch(currentHref);
+                  toast({ variant: "info", title: "Removed saved search." });
+                  return;
+                }
+                saveSearch({ href: currentHref, label: q });
+                toast({ variant: "success", title: "Saved search." });
+              }}
+              className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {currentSaved ? "Saved ✓" : "Save search"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearSavedSearches();
+                toast({ variant: "info", title: "Cleared saved searches." });
+              }}
+              disabled={savedSearches.length === 0}
+              className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Clear all
+            </button>
+          </div>
+        </div>
+
+        {savedSearches.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+            No saved searches yet.
+          </div>
+        ) : (
+          <div className="mt-4 space-y-2">
+            {savedSearches.map((it) => (
+              <div
+                key={it.href}
+                className="flex flex-col gap-2 rounded-xl border border-border bg-surface-2 px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <Link
+                  href={it.href}
+                  className="min-w-0 text-sm font-medium text-foreground underline underline-offset-4 hover:text-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {it.label || it.href}
+                </Link>
+                <div className="flex shrink-0 gap-2">
+                  <Link
+                    href={it.href}
+                    className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Run
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      removeSavedSearch(it.href);
+                      toast({ variant: "info", title: "Removed saved search." });
+                    }}
+                    className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {content}
     </div>

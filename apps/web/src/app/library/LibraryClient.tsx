@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { apiPath } from "@/lib/apiBasePath";
+import { clearDownloads, removeDownload, useDownloads } from "@/lib/downloads";
 import { clearWatchHistory, type WatchHistoryItem, useWatchHistory } from "@/lib/history";
 import type { VideoListItem } from "@/lib/videoModels";
 import {
@@ -13,6 +14,7 @@ import {
   getStoredAuthToken,
 } from "@/lib/uploadAuth";
 import VideoCard from "../_components/VideoCard";
+import VideoCover from "../_components/VideoCover";
 import { cx, ui } from "../_components/ui/uiClasses";
 import { EmptyState, ErrorState } from "../_components/ui/states";
 import { useToast } from "../_components/ui/toast";
@@ -104,10 +106,12 @@ export default function LibraryClient() {
         ? "later"
         : tabParam === "history"
           ? "history"
+          : tabParam === "downloads"
+            ? "downloads"
           : "all";
 
   const setTabAndUrl = useCallback(
-    (next: "all" | "continue" | "later" | "history") => {
+    (next: "all" | "continue" | "later" | "history" | "downloads") => {
       try {
         const params = new URLSearchParams(searchParams.toString());
         if (next === "all") params.delete("tab");
@@ -125,6 +129,8 @@ export default function LibraryClient() {
   const [historyDetailsById, setHistoryDetailsById] = useState<Record<string, VideoListItem>>(
     {},
   );
+  const downloads = useDownloads();
+  const [downloadBusyById, setDownloadBusyById] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (history.length === 0) return;
@@ -179,11 +185,16 @@ export default function LibraryClient() {
   useEffect(() => {
     const stored = getStoredAuthToken();
     if (!stored) {
+      if (tab === "downloads") {
+        setLoading(false);
+        setError(null);
+        return;
+      }
       router.replace(loginHref("/library"));
       return;
     }
     setToken(stored);
-  }, [router]);
+  }, [router, tab]);
 
   const refresh = useCallback(async () => {
     if (!authHeader) return;
@@ -276,8 +287,64 @@ export default function LibraryClient() {
   }, [authHeader, router]);
 
   useEffect(() => {
+    if (tab === "downloads") return;
     refresh().catch(() => setError("Failed to load library"));
-  }, [refresh]);
+  }, [refresh, tab]);
+
+  const onDownloadNow = useCallback(
+    async (videoId: string) => {
+      if (downloadBusyById[videoId]) return;
+      setDownloadBusyById((prev) => ({ ...prev, [videoId]: true }));
+
+      let downloadUrl: string | null = null;
+      try {
+        const res = await fetch(apiPath(`/v1/videos/${encodeURIComponent(videoId)}/download-url`), {
+          headers: {
+            accept: "application/json",
+            ...(authHeader ? { Authorization: authHeader } : {}),
+          },
+        });
+
+        if (res.status === 404) {
+          toast({ variant: "error", title: "Download not available yet." });
+          return;
+        }
+        if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+        const data = (await res.json()) as unknown;
+        const url =
+          data && typeof data === "object" && "url" in (data as Record<string, unknown>)
+            ? String((data as Record<string, unknown>).url ?? "").trim()
+            : "";
+        if (!url) throw new Error("Missing download URL");
+        downloadUrl = url;
+
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "";
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+
+        toast({ variant: "success", title: "Download started." });
+      } catch (e) {
+        const msg = (e as Error).message || "Action failed";
+        toast({
+          variant: "error",
+          title: "Download failed.",
+          description: downloadUrl ? `${msg}\n${downloadUrl}` : msg,
+        });
+      } finally {
+        setDownloadBusyById((prev) => {
+          const next = { ...prev };
+          delete next[videoId];
+          return next;
+        });
+      }
+    },
+    [authHeader, downloadBusyById, toast],
+  );
 
   const removeFromWatchLater = useCallback(
     async (videoId: string) => {
@@ -420,7 +487,7 @@ export default function LibraryClient() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Library</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Your Watch Later list and Continue Watching progress.
+            Your Watch Later list, Continue Watching, and device-local saves.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -440,24 +507,27 @@ export default function LibraryClient() {
         </div>
       </div>
 
-      <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
-        {[
-          { key: "all", label: "All" },
-          { key: "continue", label: "Continue Watching" },
-          { key: "later", label: "Watch Later" },
-          { key: "history", label: "History (this device)" },
-        ].map((t) => {
-          const active = tab === t.key;
-          return (
-            <button
-              key={t.key}
-              type="button"
-              onClick={() => setTabAndUrl(t.key as "all" | "continue" | "later" | "history")}
-              className={
-                active
-                  ? cx(ui.button.base, ui.button.secondary, ui.button.sm, "bg-background shadow-sm")
-                  : cx(ui.button.base, ui.button.ghost, ui.button.sm)
-              }
+	      <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
+	        {[
+	          { key: "all", label: "All" },
+	          { key: "downloads", label: "Downloads (this device)" },
+	          { key: "continue", label: "Continue Watching" },
+	          { key: "later", label: "Watch Later" },
+	          { key: "history", label: "History (this device)" },
+	        ].map((t) => {
+	          const active = tab === t.key;
+	          return (
+	            <button
+	              key={t.key}
+	              type="button"
+	              onClick={() =>
+	                setTabAndUrl(t.key as "all" | "continue" | "later" | "history" | "downloads")
+	              }
+	              className={
+	                active
+	                  ? cx(ui.button.base, ui.button.secondary, ui.button.sm, "bg-background shadow-sm")
+	                  : cx(ui.button.base, ui.button.ghost, ui.button.sm)
+	              }
               aria-pressed={active}
             >
               {t.label}
@@ -477,6 +547,81 @@ export default function LibraryClient() {
         </div>
       ) : (
         <div className="grid gap-6">
+          {tab === "all" || tab === "downloads" ? (
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold">Downloads (this device)</h2>
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                  <span>{downloads.length} items</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!confirm("Clear Downloads on this device?")) return;
+                      clearDownloads();
+                      toast({ variant: "info", title: "Downloads cleared." });
+                    }}
+                    disabled={downloads.length === 0}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              {downloads.length > 0 ? (
+                <div className="space-y-2">
+                  {downloads.map((it) => (
+                    <div
+                      key={it.videoId}
+                      className="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-2 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <Link
+                        href={`/watch/${encodeURIComponent(it.videoId)}`}
+                        className="flex min-w-0 items-center gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <div className="w-28 shrink-0 overflow-hidden rounded-xl border border-border bg-surface-2 sm:w-32">
+                          <VideoCover thumbnailUrl={it.thumbnailUrl ?? null} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold">{it.title || it.videoId}</div>
+                          <div className="mt-1 truncate text-xs text-muted-foreground">
+                            Saved {new Date(it.savedAt).toLocaleString()}
+                          </div>
+                        </div>
+                      </Link>
+
+                      <div className="flex shrink-0 flex-wrap gap-2 sm:justify-end">
+                        <button
+                          type="button"
+                          onClick={() => void onDownloadNow(it.videoId)}
+                          disabled={Boolean(downloadBusyById[it.videoId])}
+                          className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                        >
+                          {downloadBusyById[it.videoId] ? "Starting…" : "Download file"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            removeDownload(it.videoId);
+                            toast({ variant: "info", title: "Removed from Downloads." });
+                          }}
+                          className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  title="No downloads saved yet"
+                  description="Save a video from its watch page to pin it here on this device."
+                />
+              )}
+            </section>
+          ) : null}
+
           {tab === "all" || tab === "history" ? (
             <section className="space-y-3">
               <div className="flex items-center justify-between">

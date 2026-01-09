@@ -17,11 +17,18 @@ import {
   moveQueueItem,
   removeFromQueue,
   replaceQueue,
+  setQueueAutoAddWatched,
   setQueueRepeatAll,
   type QueueItem,
   useQueue,
+  useQueueAutoAddWatched,
   useQueueRepeatAll,
 } from "@/lib/queue";
+import {
+  clearQueueWatchHistory,
+  removeQueueWatchHistory,
+  useQueueWatchHistory,
+} from "@/lib/queueHistory";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 
 const MAX_PLAY_ALL = 25;
@@ -97,6 +104,8 @@ export default function QueueClient() {
   const queue = useQueue();
   const items = queue.items;
   const repeatAll = useQueueRepeatAll();
+  const autoAddWatched = useQueueAutoAddWatched();
+  const queueHistory = useQueueWatchHistory();
 
   const [token, setToken] = useState<string | null>(null);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
@@ -177,6 +186,11 @@ export default function QueueClient() {
   const onClear = useCallback(() => {
     clearQueue();
     toast({ variant: "info", title: "Queue cleared." });
+  }, [toast]);
+
+  const onClearHistory = useCallback(() => {
+    clearQueueWatchHistory();
+    toast({ variant: "info", title: "History cleared." });
   }, [toast]);
 
   const onCopyLink = useCallback(async () => {
@@ -641,6 +655,84 @@ export default function QueueClient() {
         <p className="mt-1 text-sm text-muted-foreground">
           Local playback queue stored in your browser.
         </p>
+      </div>
+
+      <div className="rounded-2xl border border-border bg-surface p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <div className="text-sm font-medium">Recently watched</div>
+            <div className="mt-1 text-xs text-muted-foreground">
+              Tracks completed queue items on this device.
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                className={ui.control.checkbox}
+                checked={autoAddWatched}
+                onChange={(e) => setQueueAutoAddWatched(e.target.checked)}
+              />
+              Auto-add watched
+            </label>
+            <button
+              type="button"
+              onClick={onClearHistory}
+              disabled={queueHistory.length === 0}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+            >
+              Clear history
+            </button>
+          </div>
+        </div>
+
+        {queueHistory.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+            No recently watched items yet.
+          </div>
+        ) : (
+          <div className="mt-4 space-y-2">
+            {queueHistory.map((it) => (
+              <div
+                key={it.videoId}
+                className="flex flex-col gap-2 rounded-xl border border-border bg-surface-2 px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <Link
+                  href={`/watch/${encodeURIComponent(it.videoId)}`}
+                  className="flex min-w-0 items-center gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <div className="w-28 shrink-0 overflow-hidden rounded-xl border border-border bg-surface sm:w-32">
+                    <VideoCover thumbnailUrl={it.thumbnailUrl ?? null} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold">{it.title || it.videoId}</div>
+                    <div className="mt-1 truncate text-xs text-muted-foreground">{it.videoId}</div>
+                  </div>
+                </Link>
+
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  <Link
+                    href={`/watch/${encodeURIComponent(it.videoId)}`}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                  >
+                    Replay
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      removeQueueWatchHistory(it.videoId);
+                      toast({ variant: "info", title: "Removed from history." });
+                    }}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {content}
