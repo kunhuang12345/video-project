@@ -11,9 +11,12 @@ import {
 } from "react";
 
 import { extractTagFromSearchQuery, normalizeTag } from "@/lib/p5Discoverability";
+import { apiPath } from "@/lib/apiBasePath";
 
 const RECENT_SEARCHES_KEY = "vedio.recentSearches";
 const RECENT_SEARCHES_MAX = 8;
+const SUGGESTION_LIMIT = 5;
+const SUGGEST_DEBOUNCE_MS = 180;
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!target) return false;
@@ -57,6 +60,61 @@ function SearchIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+type SuggestTag = { tag: string; publishedVideoCount: number };
+type SuggestChannel = { userId: string; displayName: string; avatarUrl?: string | null };
+type SuggestVideo = { videoId: string; title: string; thumbnailUrl?: string | null };
+type SuggestResponse = {
+  tags?: unknown;
+  channels?: unknown;
+  videos?: unknown;
+};
+
+type SuggestData = {
+  tags: SuggestTag[];
+  channels: SuggestChannel[];
+  videos: SuggestVideo[];
+};
+
+function normalizeSuggestData(data: unknown): SuggestData {
+  const raw = (data && typeof data === "object" ? (data as SuggestResponse) : null) ?? {};
+
+  const tags = Array.isArray(raw.tags) ? raw.tags : [];
+  const channels = Array.isArray(raw.channels) ? raw.channels : [];
+  const videos = Array.isArray(raw.videos) ? raw.videos : [];
+
+  return {
+    tags: tags.flatMap((it): SuggestTag[] => {
+      if (!it || typeof it !== "object") return [];
+      const obj = it as Record<string, unknown>;
+      const tag = typeof obj.tag === "string" ? obj.tag.trim() : "";
+      if (!tag) return [];
+      const n = typeof obj.publishedVideoCount === "number"
+        ? obj.publishedVideoCount
+        : Number(obj.publishedVideoCount);
+      if (!Number.isFinite(n) || n < 0) return [];
+      return [{ tag, publishedVideoCount: Math.floor(n) }];
+    }),
+    channels: channels.flatMap((it): SuggestChannel[] => {
+      if (!it || typeof it !== "object") return [];
+      const obj = it as Record<string, unknown>;
+      const userId = typeof obj.userId === "string" ? obj.userId.trim() : "";
+      if (!userId) return [];
+      const displayName = typeof obj.displayName === "string" ? obj.displayName.trim() : "";
+      const avatarUrl = typeof obj.avatarUrl === "string" ? obj.avatarUrl : null;
+      return [{ userId, displayName: displayName || userId, avatarUrl }];
+    }),
+    videos: videos.flatMap((it): SuggestVideo[] => {
+      if (!it || typeof it !== "object") return [];
+      const obj = it as Record<string, unknown>;
+      const videoId = typeof obj.videoId === "string" ? obj.videoId.trim() : "";
+      if (!videoId) return [];
+      const title = typeof obj.title === "string" ? obj.title.trim() : "";
+      const thumbnailUrl = typeof obj.thumbnailUrl === "string" ? obj.thumbnailUrl : null;
+      return [{ videoId, title: title || videoId, thumbnailUrl }];
+    }),
+  };
+}
+
 export default function HeaderSearch() {
   const router = useRouter();
   const pathname = usePathname() || "/";
@@ -71,6 +129,11 @@ export default function HeaderSearch() {
   const [recent, setRecent] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
+
+  const [suggest, setSuggest] = useState<SuggestData>({ tags: [], channels: [], videos: [] });
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const [suggestError, setSuggestError] = useState<string | null>(null);
+  const [suggestSupported, setSuggestSupported] = useState(true);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -116,6 +179,69 @@ export default function HeaderSearch() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!open) return;
+    if (!suggestSupported) return;
+
+    const needle = filterDraft.trim();
+    if (!needle) {
+      setSuggest({ tags: [], channels: [], videos: [] });
+      setSuggestLoading(false);
+      setSuggestError(null);
+      return;
+    }
+
+    const ac = new AbortController();
+    const timeout = window.setTimeout(() => {
+      (async () => {
+        try {
+          setSuggestLoading(true);
+          setSuggestError(null);
+
+          const res = await fetch(
+            apiPath(`/v1/search/suggest?q=${encodeURIComponent(needle)}`),
+            { signal: ac.signal, headers: { accept: "application/json" } },
+          );
+
+          if (res.status === 404) {
+            setSuggestSupported(false);
+            setSuggest({ tags: [], channels: [], videos: [] });
+            setSuggestError(null);
+            return;
+          }
+
+          if (res.status === 400) {
+            setSuggest({ tags: [], channels: [], videos: [] });
+            setSuggestError(null);
+            return;
+          }
+
+          if (!res.ok) throw new Error(`Suggest failed: ${res.status}`);
+
+          const data = normalizeSuggestData((await res.json()) as unknown);
+          setSuggest({
+            tags: data.tags.slice(0, SUGGESTION_LIMIT),
+            channels: data.channels.slice(0, SUGGESTION_LIMIT),
+            videos: data.videos.slice(0, SUGGESTION_LIMIT),
+          });
+        } catch (e) {
+          if ((e as Error).name === "AbortError") return;
+          setSuggest({ tags: [], channels: [], videos: [] });
+          setSuggestError((e as Error).message || "Suggest failed");
+        } finally {
+          setSuggestLoading(false);
+        }
+      })().catch(() => {
+        setSuggestLoading(false);
+      });
+    }, SUGGEST_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timeout);
+      ac.abort();
+    };
+  }, [filterDraft, open, suggestSupported]);
+
   const applyQuery = useCallback(
     (value: string) => {
       const trimmed = value.trim();
@@ -141,6 +267,16 @@ export default function HeaderSearch() {
       );
     },
     [persistRecent, router, view],
+  );
+
+  const applyNavigation = useCallback(
+    (href: string) => {
+      setOpen(false);
+      setActiveIndex(-1);
+      setDraft(filterDraft.trim());
+      router.push(href);
+    },
+    [filterDraft, router],
   );
 
   const onSubmit = useCallback(
@@ -182,6 +318,64 @@ export default function HeaderSearch() {
     for (const value of recentSuggestions) out.push({ type: "recent", value });
     return out;
   }, [recentSuggestions, tagSuggestion]);
+
+  const suggestMenuItems = useMemo(() => {
+    const out: Array<
+      | { type: "suggest-tag"; key: string; label: string; href: string; draftValue: string }
+      | { type: "suggest-channel"; key: string; label: string; href: string; draftValue: string }
+      | { type: "suggest-video"; key: string; label: string; href: string; draftValue: string }
+    > = [];
+
+    for (const t of suggest.tags) {
+      const normalized = normalizeTag(t.tag);
+      if (!normalized) continue;
+      out.push({
+        type: "suggest-tag",
+        key: `tag:${normalized}`,
+        label: `#${normalized}`,
+        href: `/tags/${encodeURIComponent(normalized)}`,
+        draftValue: `#${normalized}`,
+      });
+    }
+
+    for (const c of suggest.channels) {
+      if (!c.userId) continue;
+      out.push({
+        type: "suggest-channel",
+        key: `channel:${c.userId}`,
+        label: c.displayName,
+        href: `/channel/${encodeURIComponent(c.userId)}`,
+        draftValue: c.displayName,
+      });
+    }
+
+    for (const v of suggest.videos) {
+      if (!v.videoId) continue;
+      out.push({
+        type: "suggest-video",
+        key: `video:${v.videoId}`,
+        label: v.title,
+        href: `/watch/${encodeURIComponent(v.videoId)}`,
+        draftValue: v.title,
+      });
+    }
+
+    return out;
+  }, [suggest.channels, suggest.tags, suggest.videos]);
+
+  const combinedMenuItems = useMemo(() => {
+    const items: Array<
+      | { type: "tag"; tag: string; label: string }
+      | { type: "recent"; value: string }
+      | { type: "suggest-tag"; key: string; label: string; href: string; draftValue: string }
+      | { type: "suggest-channel"; key: string; label: string; href: string; draftValue: string }
+      | { type: "suggest-video"; key: string; label: string; href: string; draftValue: string }
+    > = [];
+
+    for (const it of suggestMenuItems) items.push(it);
+    for (const it of menuItems) items.push(it);
+    return items;
+  }, [menuItems, suggestMenuItems]);
 
   const clearQuery = useCallback(() => {
     setDraft("");
@@ -297,39 +491,53 @@ export default function HeaderSearch() {
               return;
             }
 
-            if (menuItems.length === 0) return;
+            if (combinedMenuItems.length === 0) return;
 
             if (e.key === "ArrowDown") {
               e.preventDefault();
               setOpen(true);
-              const next = activeIndex >= menuItems.length - 1 ? 0 : activeIndex + 1;
+              const next =
+                activeIndex >= combinedMenuItems.length - 1 ? 0 : activeIndex + 1;
               setActiveIndex(next);
-              const item = menuItems[next];
-              if (item?.type === "recent") setDraft(item.value);
-              else if (item?.type === "tag") setDraft(filterDraft);
+              const item = combinedMenuItems[next];
+              if (!item) return;
+              if (item.type === "recent") setDraft(item.value);
+              else if (item.type === "tag") setDraft(filterDraft);
+              else setDraft(item.draftValue);
               return;
             }
 
             if (e.key === "ArrowUp") {
               e.preventDefault();
               setOpen(true);
-              const next = activeIndex <= 0 ? menuItems.length - 1 : activeIndex - 1;
+              const next =
+                activeIndex <= 0 ? combinedMenuItems.length - 1 : activeIndex - 1;
               setActiveIndex(next);
-              const item = menuItems[next];
-              if (item?.type === "recent") setDraft(item.value);
-              else if (item?.type === "tag") setDraft(filterDraft);
+              const item = combinedMenuItems[next];
+              if (!item) return;
+              if (item.type === "recent") setDraft(item.value);
+              else if (item.type === "tag") setDraft(filterDraft);
+              else setDraft(item.draftValue);
               return;
             }
 
-            if (e.key === "Enter" && activeIndex >= 0 && activeIndex < menuItems.length) {
+            if (
+              e.key === "Enter" &&
+              activeIndex >= 0 &&
+              activeIndex < combinedMenuItems.length
+            ) {
               e.preventDefault();
-              const item = menuItems[activeIndex];
+              const item = combinedMenuItems[activeIndex];
               if (!item) return;
               if (item.type === "tag") {
                 applyQuery(filterDraft);
                 return;
               }
-              applyQuery(item.value);
+              if (item.type === "recent") {
+                applyQuery(item.value);
+                return;
+              }
+              applyNavigation(item.href);
             }
           }}
           className={[
@@ -353,7 +561,7 @@ export default function HeaderSearch() {
           </button>
         ) : null}
 
-        {open && menuItems.length > 0 ? (
+        {open && (combinedMenuItems.length > 0 || suggestLoading || suggestError) ? (
           <div
             className={[
               "absolute left-0 right-0 top-[calc(100%+0.5rem)] z-30 overflow-hidden rounded-2xl border border-border bg-surface shadow-lg",
@@ -361,6 +569,51 @@ export default function HeaderSearch() {
             ].join(" ")}
           >
             <div className="max-h-64 overflow-auto">
+              {suggestLoading ? (
+                <div className="rounded-xl px-3 py-2 text-sm text-muted-foreground">
+                  Loading suggestions…
+                </div>
+              ) : null}
+
+              {!suggestLoading && suggestError ? (
+                <div className="rounded-xl px-3 py-2 text-sm text-muted-foreground">
+                  {suggestError}
+                </div>
+              ) : null}
+
+              {!suggestLoading && !suggestError && suggestMenuItems.length > 0 ? (
+                <div>
+                  <div className="px-1 pb-2 text-xs font-medium text-muted-foreground">
+                    Suggestions
+                  </div>
+                  {suggestMenuItems.map((item, idx) => {
+                    const active = activeIndex === idx;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className={[
+                          "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium text-foreground transition",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          active ? "bg-surface-2" : "hover:bg-surface-2",
+                        ].join(" ")}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          inputRef.current?.focus();
+                          applyNavigation(item.href);
+                        }}
+                      >
+                        <span className="truncate">
+                          {item.type === "suggest-tag" ? `Tag: ${item.label}` : null}
+                          {item.type === "suggest-channel" ? `Channel: ${item.label}` : null}
+                          {item.type === "suggest-video" ? `Video: ${item.label}` : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
               {tagSuggestion ? (
                 <button
                   key={`tag:${tagSuggestion}`}
@@ -368,7 +621,7 @@ export default function HeaderSearch() {
                   className={[
                     "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium text-foreground transition",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    activeIndex === 0
+                    activeIndex === suggestMenuItems.length
                       ? "bg-surface-2"
                       : "hover:bg-surface-2",
                   ].join(" ")}
@@ -396,7 +649,7 @@ export default function HeaderSearch() {
                     </button>
                   </div>
                   {recentSuggestions.map((value, idx) => {
-                    const menuIndex = (tagSuggestion ? 1 : 0) + idx;
+                    const menuIndex = suggestMenuItems.length + (tagSuggestion ? 1 : 0) + idx;
                     const active = activeIndex === menuIndex;
                     return (
                       <button
