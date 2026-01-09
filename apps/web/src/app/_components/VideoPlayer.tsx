@@ -30,6 +30,10 @@ type VideoPlayerProps = {
     kind?: "subtitles" | "captions";
     default?: boolean;
   }>;
+  captionStyle?: {
+    fontScale: number;
+    backgroundOpacity: number;
+  };
   storyboard?: {
     intervalSeconds: number;
     width: number;
@@ -217,6 +221,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     onPlaybackRateChange,
     videoRef,
     tracks,
+    captionStyle,
     storyboard,
     chapters,
     onLoadedMetadata,
@@ -555,6 +560,11 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     return uniq;
   }, [chapters]);
 
+  const normalizedChaptersRef = useRef<number[]>([]);
+  useEffect(() => {
+    normalizedChaptersRef.current = normalizedChapters;
+  }, [normalizedChapters]);
+
   const activeChapterIndex = useMemo(() => {
     if (normalizedChapters.length < 2) return null;
     if (!Number.isFinite(currentTime) || currentTime < 0) return null;
@@ -565,6 +575,20 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     }
     return idx;
   }, [currentTime, normalizedChapters]);
+
+  const cueCssText = useMemo(() => {
+    if (!captionStyle) return null;
+    const fontScale = Number.isFinite(captionStyle.fontScale) ? captionStyle.fontScale : 1;
+    const backgroundOpacity = clamp01(captionStyle.backgroundOpacity);
+    const pct = Math.round(Math.max(0.7, Math.min(1.8, fontScale)) * 100);
+
+    return [
+      `video[data-vedio-video="1"]::cue {`,
+      `  font-size: ${pct}%;`,
+      `  background-color: rgba(0, 0, 0, ${backgroundOpacity.toFixed(2)});`,
+      `}`,
+    ].join("\n");
+  }, [captionStyle]);
 
   const togglePlay = useCallback(async () => {
     const el = internalVideoRef.current;
@@ -745,6 +769,29 @@ export default function VideoPlayer(props: VideoPlayerProps) {
         return;
       }
 
+      const keyLower = e.key.toLowerCase();
+      if (e.shiftKey && (keyLower === "n" || keyLower === "p")) {
+        const chapterSeconds = normalizedChaptersRef.current;
+        if (chapterSeconds.length < 2) return;
+
+        let idx = 0;
+        for (let i = 0; i < chapterSeconds.length; i += 1) {
+          if (video.currentTime + 0.0001 >= chapterSeconds[i]) idx = i;
+          else break;
+        }
+
+        const nextIdx = keyLower === "n" ? Math.min(chapterSeconds.length - 1, idx + 1) : Math.max(0, idx - 1);
+        if (nextIdx === idx) return;
+
+        e.preventDefault();
+        seekTo(chapterSeconds[nextIdx]);
+        toast({
+          variant: "info",
+          title: keyLower === "n" ? "Next chapter" : "Previous chapter",
+        });
+        return;
+      }
+
       if (e.key.length === 1 && e.key >= "0" && e.key <= "9") {
         if (!Number.isFinite(video.duration) || video.duration <= 0) return;
         const pct = Number(e.key) / 10;
@@ -753,35 +800,33 @@ export default function VideoPlayer(props: VideoPlayerProps) {
         return;
       }
 
-      const key = e.key.toLowerCase();
-
-      if (key === "k") {
+      if (keyLower === "k") {
         e.preventDefault();
         void togglePlay();
         return;
       }
 
-      if (key === "j") {
+      if (keyLower === "j") {
         e.preventDefault();
         seekTo(video.currentTime - 10);
         toast({ variant: "info", title: "⟲ 10s" });
         return;
       }
 
-      if (key === "l") {
+      if (keyLower === "l") {
         e.preventDefault();
         seekTo(video.currentTime + 10);
         toast({ variant: "info", title: "10s ⟳" });
         return;
       }
 
-      if (key === "m") {
+      if (keyLower === "m") {
         e.preventDefault();
         toggleMute();
         return;
       }
 
-      if (key === "f") {
+      if (keyLower === "f") {
         e.preventDefault();
         void toggleFullscreen();
       }
@@ -965,6 +1010,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
           }
         }}
       >
+        {cueCssText ? <style>{cueCssText}</style> : null}
         <video
           ref={applyVideoRef}
           key={src}
@@ -973,6 +1019,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
           playsInline
           preload="metadata"
           className="aspect-video w-full"
+          data-vedio-video="1"
           src={src}
           poster={poster ?? undefined}
         >

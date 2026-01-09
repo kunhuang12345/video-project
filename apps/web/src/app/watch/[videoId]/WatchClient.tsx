@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import UserAvatar from "@/app/_components/UserAvatar";
 import VideoCover from "@/app/_components/VideoCover";
@@ -73,6 +73,8 @@ const VIEWER_ID_STORAGE_KEY = "vedio.viewerId";
 const THEATRE_MODE_STORAGE_KEY = "vedio.watch.theatreMode.v1";
 const CAPTIONS_ENABLED_STORAGE_KEY = "vedio.watch.cc.enabled.v1";
 const CAPTION_LANG_STORAGE_KEY = "vedio.watch.cc.lang.v1";
+const CAPTION_STYLE_FONT_SCALE_STORAGE_KEY = "vedio.watch.cc.style.fontScale.v1";
+const CAPTION_STYLE_BG_OPACITY_STORAGE_KEY = "vedio.watch.cc.style.bgOpacity.v1";
 
 const MAX_SHARE_ITEMS = 50;
 const MAX_SHARE_URL_LENGTH = 1800;
@@ -135,6 +137,155 @@ function parseChaptersFromDescription(description: string): Chapter[] {
   }
 
   return chapters.sort((a, b) => a.seconds - b.seconds).slice(0, 50);
+}
+
+type TranscriptCue = {
+  startSeconds: number;
+  endSeconds: number;
+  text: string;
+};
+
+function parseVttTimestamp(raw: string): number | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  const parts = text.split(":");
+  if (parts.length !== 2 && parts.length !== 3) return null;
+
+  const [a, b, c] = parts.length === 3 ? parts : ["0", parts[0], parts[1]];
+  const hours = Number(a);
+  const minutes = Number(b);
+  if (!Number.isFinite(hours) || hours < 0) return null;
+  if (!Number.isFinite(minutes) || minutes < 0 || minutes >= 60) return null;
+
+  const secParts = String(c).split(/[.,]/);
+  const seconds = Number(secParts[0]);
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds >= 60) return null;
+
+  let ms = 0;
+  if (secParts.length > 1) {
+    const rawMs = secParts[1] ?? "";
+    const trimmed = rawMs.slice(0, 3).padEnd(3, "0");
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) ms = Math.min(999, Math.floor(parsed));
+  }
+
+  return hours * 3600 + minutes * 60 + seconds + ms / 1000;
+}
+
+function parseVttCues(vttText: string): TranscriptCue[] {
+  const lines = String(vttText ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  const cues: TranscriptCue[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (!line.includes("-->")) continue;
+
+    const parts = line.split("-->");
+    if (parts.length < 2) continue;
+
+    const startRaw = (parts[0] ?? "").trim();
+    const endWithSettings = (parts[1] ?? "").trim();
+    const endRaw = endWithSettings.split(/\s+/)[0] ?? "";
+
+    const startSeconds = parseVttTimestamp(startRaw);
+    const endSeconds = parseVttTimestamp(endRaw);
+    if (startSeconds === null || endSeconds === null) continue;
+    if (!(endSeconds > startSeconds)) continue;
+
+    const textParts: string[] = [];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const bodyLine = lines[j] ?? "";
+      if (!bodyLine.trim()) {
+        i = j;
+        break;
+      }
+      textParts.push(bodyLine.trim());
+    }
+
+    const text = textParts.join(" ").trim();
+    if (!text) continue;
+
+    cues.push({
+      startSeconds: Math.max(0, startSeconds),
+      endSeconds: Math.max(0, endSeconds),
+      text,
+    });
+  }
+
+  return cues.slice(0, 2000);
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function renderHighlightedText(text: string, query: string): ReactNode {
+  const q = query.trim();
+  if (!q) return text;
+
+  const re = new RegExp(escapeRegExp(q), "gi");
+  const parts: React.ReactNode[] = [];
+
+  let lastIndex = 0;
+  for (;;) {
+    const m = re.exec(text);
+    if (!m) break;
+
+    const idx = m.index ?? -1;
+    if (idx < 0) break;
+
+    const before = text.slice(lastIndex, idx);
+    if (before) parts.push(before);
+
+    const match = text.slice(idx, idx + m[0].length);
+    parts.push(
+      <mark key={`${idx}-${match}`} className="rounded bg-yellow-200/70 px-0.5 text-black">
+        {match}
+      </mark>,
+    );
+
+    lastIndex = idx + m[0].length;
+    if (re.lastIndex <= idx) re.lastIndex = idx + m[0].length;
+  }
+
+  const rest = text.slice(lastIndex);
+  if (rest) parts.push(rest);
+
+  return parts.length ? parts : text;
+}
+
+function extractStructuredChapters(data: unknown): Chapter[] {
+  if (!data || typeof data !== "object") return [];
+  const raw = data as Record<string, unknown>;
+  const itemsRaw = raw.items;
+  if (!Array.isArray(itemsRaw)) return [];
+
+  const out: Chapter[] = [];
+  for (const it of itemsRaw) {
+    if (!it || typeof it !== "object") continue;
+    const obj = it as Record<string, unknown>;
+    const tSecondsRaw = obj.tSeconds ?? obj.seconds ?? obj.t ?? null;
+    const titleRaw = obj.title ?? obj.name ?? null;
+
+    const seconds =
+      typeof tSecondsRaw === "number" ? tSecondsRaw : Number(tSecondsRaw);
+    const title = typeof titleRaw === "string" ? titleRaw.trim() : "";
+
+    if (!Number.isFinite(seconds) || seconds < 0) continue;
+    if (!title) continue;
+    out.push({ seconds: Math.floor(seconds), title });
+  }
+
+  out.sort((a, b) => a.seconds - b.seconds);
+  const uniq: Chapter[] = [];
+  const seen = new Set<number>();
+  for (const ch of out) {
+    if (seen.has(ch.seconds)) continue;
+    seen.add(ch.seconds);
+    uniq.push(ch);
+  }
+  return uniq.slice(0, 100);
 }
 
 type CaptionTrack = { lang: string; label: string; url: string; expiresAt?: string | null };
@@ -428,6 +579,41 @@ export default function WatchClient({
       return null;
     }
   });
+  const [captionFontScale, setCaptionFontScale] = useState<number>(() => {
+    if (typeof window === "undefined") return 1;
+    try {
+      const raw = localStorage.getItem(CAPTION_STYLE_FONT_SCALE_STORAGE_KEY);
+      const n = raw == null ? NaN : Number(raw);
+      return Number.isFinite(n) && n > 0 ? n : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const [captionBgOpacity, setCaptionBgOpacity] = useState<number>(() => {
+    if (typeof window === "undefined") return 0.6;
+    try {
+      const raw = localStorage.getItem(CAPTION_STYLE_BG_OPACITY_STORAGE_KEY);
+      const n = raw == null ? NaN : Number(raw);
+      return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.6;
+    } catch {
+      return 0.6;
+    }
+  });
+  const [captionStyleOpen, setCaptionStyleOpen] = useState(false);
+
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [transcriptQuery, setTranscriptQuery] = useState("");
+  const [transcriptCues, setTranscriptCues] = useState<TranscriptCue[]>([]);
+  const [transcriptLoading, setTranscriptLoading] = useState(false);
+  const [transcriptError, setTranscriptError] = useState<string | null>(null);
+  const [transcriptReloadToken, setTranscriptReloadToken] = useState(0);
+
+  const [structuredChapters, setStructuredChapters] = useState<Chapter[]>([]);
+  const [structuredChaptersLoading, setStructuredChaptersLoading] = useState(false);
+
+  const [playbackSeconds, setPlaybackSeconds] = useState(0);
+  const playbackSecondsLastRef = useRef(0);
+
   const [storyboard, setStoryboard] = useState<Storyboard | null>(null);
 
   const userPausedRef = useRef(false);
@@ -455,6 +641,9 @@ export default function WatchClient({
 
   const [groupBusyById, setGroupBusyById] = useState<Record<string, boolean>>({});
   const [groupEditBlocked, setGroupEditBlocked] = useState(false);
+  const [groupsQuery, setGroupsQuery] = useState("");
+  const [createGroupName, setCreateGroupName] = useState("");
+  const [createGroupBusy, setCreateGroupBusy] = useState(false);
 
   const [contextGroupName, setContextGroupName] = useState<string | null>(null);
   const [contextVideos, setContextVideos] = useState<VideoListItem[]>([]);
@@ -659,9 +848,76 @@ export default function WatchClient({
   const showQueueRail = queueItems.length > 0;
   const queueDetailsRef = useRef<HTMLDetailsElement | null>(null);
 
-  const chapters = useMemo(() => parseChaptersFromDescription(video?.description ?? ""), [
+  const parsedChapters = useMemo(() => parseChaptersFromDescription(video?.description ?? ""), [
     video?.description,
   ]);
+
+  useEffect(() => {
+    setStructuredChapters([]);
+    setStructuredChaptersLoading(false);
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setStructuredChaptersLoading(true);
+        const res = await fetch(apiPath(`/v1/videos/${encodeURIComponent(videoId)}/chapters`), {
+          signal: ac.signal,
+          headers: { accept: "application/json" },
+        });
+
+        if (res.status === 404) return;
+        if (!res.ok) return;
+
+        const data = (await res.json()) as unknown;
+        setStructuredChapters(extractStructuredChapters(data));
+      } catch {
+        // ignore; chapters are optional
+      } finally {
+        setStructuredChaptersLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [videoId]);
+
+  const chapters = useMemo(
+    () => (structuredChapters.length > 0 ? structuredChapters : parsedChapters),
+    [parsedChapters, structuredChapters],
+  );
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+
+    const onTimeUpdate = () => {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const last = playbackSecondsLastRef.current;
+      if (last && now - last < 250) return;
+      playbackSecondsLastRef.current = now;
+      setPlaybackSeconds(Number.isFinite(el.currentTime) ? el.currentTime : 0);
+    };
+
+    onTimeUpdate();
+    el.addEventListener("timeupdate", onTimeUpdate);
+    return () => el.removeEventListener("timeupdate", onTimeUpdate);
+  }, [playback?.url, videoId]);
+
+  const activeChapterIndex = useMemo(() => {
+    if (chapters.length < 2) return null;
+    if (!Number.isFinite(playbackSeconds) || playbackSeconds < 0) return null;
+    let idx = 0;
+    for (let i = 0; i < chapters.length; i += 1) {
+      const s = chapters[i]?.seconds ?? 0;
+      if (playbackSeconds + 0.0001 >= s) idx = i;
+      else break;
+    }
+    return idx;
+  }, [chapters, playbackSeconds]);
+
+  const activeChapterSeconds = useMemo(() => {
+    if (activeChapterIndex === null) return null;
+    return chapters[activeChapterIndex]?.seconds ?? null;
+  }, [activeChapterIndex, chapters]);
 
   useEffect(() => {
     const el = queueDetailsRef.current;
@@ -723,6 +979,12 @@ export default function WatchClient({
     [groupNameById, videoGroupIds],
   );
 
+  const filteredGroups = useMemo(() => {
+    const q = groupsQuery.trim().toLowerCase();
+    if (!q) return myGroups;
+    return myGroups.filter((g) => g.name.toLowerCase().includes(q));
+  }, [groupsQuery, myGroups]);
+
   const canEditGroups = useMemo(
     () => Boolean(authHeader && !videoGroupsForbidden && !groupEditBlocked),
     [authHeader, groupEditBlocked, videoGroupsForbidden],
@@ -733,6 +995,61 @@ export default function WatchClient({
     if (!captionLang) return captionTracks[0] ?? null;
     return captionTracks.find((t) => t.lang === captionLang) ?? captionTracks[0] ?? null;
   }, [captionLang, captionTracks]);
+
+  useEffect(() => {
+    if (!transcriptOpen) return;
+    if (!selectedCaption?.url) return;
+
+    setTranscriptLoading(false);
+    setTranscriptError(null);
+    setTranscriptCues([]);
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setTranscriptLoading(true);
+        const res = await fetch(selectedCaption.url, {
+          signal: ac.signal,
+          headers: { accept: "text/vtt,text/plain,*/*" },
+        });
+        if (!res.ok) throw new Error(`Transcript failed: ${res.status}`);
+        const text = await res.text();
+        setTranscriptCues(parseVttCues(text));
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        const msg = (e as Error).message || "Failed to load transcript";
+        setTranscriptError(msg);
+        toast({ variant: "error", title: "Transcript failed.", description: msg });
+      } finally {
+        setTranscriptLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [selectedCaption?.url, toast, transcriptOpen, transcriptReloadToken]);
+
+  const filteredTranscriptCues = useMemo(() => {
+    const q = transcriptQuery.trim().toLowerCase();
+    if (!q) return transcriptCues;
+    return transcriptCues.filter((c) => c.text.toLowerCase().includes(q));
+  }, [transcriptCues, transcriptQuery]);
+
+  const activeTranscriptCueIndex = useMemo(() => {
+    if (transcriptCues.length === 0) return null;
+    if (!Number.isFinite(playbackSeconds) || playbackSeconds < 0) return null;
+    for (let i = 0; i < transcriptCues.length; i += 1) {
+      const cue = transcriptCues[i];
+      if (playbackSeconds + 0.0001 >= cue.startSeconds && playbackSeconds < cue.endSeconds) {
+        return i;
+      }
+    }
+    return null;
+  }, [playbackSeconds, transcriptCues]);
+
+  const activeTranscriptCueStart = useMemo(() => {
+    if (activeTranscriptCueIndex === null) return null;
+    return transcriptCues[activeTranscriptCueIndex]?.startSeconds ?? null;
+  }, [activeTranscriptCueIndex, transcriptCues]);
 
   const nextVideoPath = useMemo(() => {
     if (!nextVideo) return null;
@@ -766,6 +1083,10 @@ export default function WatchClient({
   }, [captionsEnabled]);
 
   useEffect(() => {
+    if (!captionsEnabled) setCaptionStyleOpen(false);
+  }, [captionsEnabled]);
+
+  useEffect(() => {
     try {
       if (!captionLang) {
         localStorage.removeItem(CAPTION_LANG_STORAGE_KEY);
@@ -776,6 +1097,32 @@ export default function WatchClient({
       // ignore storage failures
     }
   }, [captionLang]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CAPTION_STYLE_FONT_SCALE_STORAGE_KEY, String(captionFontScale));
+    } catch {
+      // ignore storage failures
+    }
+  }, [captionFontScale]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CAPTION_STYLE_BG_OPACITY_STORAGE_KEY, String(captionBgOpacity));
+    } catch {
+      // ignore storage failures
+    }
+  }, [captionBgOpacity]);
+
+  useEffect(() => {
+    setTranscriptOpen(false);
+    setTranscriptQuery("");
+    setTranscriptCues([]);
+    setTranscriptError(null);
+    setTranscriptLoading(false);
+    playbackSecondsLastRef.current = 0;
+    setPlaybackSeconds(0);
+  }, [videoId]);
 
   useEffect(() => {
     setCaptionTracks([]);
@@ -998,6 +1345,11 @@ export default function WatchClient({
         }
 
         if (res.status === 403) {
+          setVideoGroupsForbidden(true);
+          return;
+        }
+
+        if (res.status === 404) {
           setVideoGroupsForbidden(true);
           return;
         }
@@ -1551,6 +1903,125 @@ export default function WatchClient({
     setUpNextCountdownSeconds(null);
   }, []);
 
+  const onCreateGroup = useCallback(async () => {
+    if (!authHeader) {
+      router.push(loginHref(watchPath));
+      return;
+    }
+
+    const name = createGroupName.trim();
+    if (!name) {
+      toast({ variant: "error", title: "Playlist name is required." });
+      return;
+    }
+    if (name.length > 200) {
+      toast({ variant: "error", title: "Playlist name is too long." });
+      return;
+    }
+
+    setCreateGroupBusy(true);
+    try {
+      const res = await fetch(apiPath("/v1/me/groups"), {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({ name }),
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref(watchPath));
+        router.refresh();
+        return;
+      }
+
+      if (!res.ok) throw new Error(`Create failed: ${res.status}`);
+
+      const created = (await res.json().catch(() => null)) as
+        | { groupId?: unknown; name?: unknown }
+        | null;
+      const groupId =
+        created && typeof created.groupId === "string" ? created.groupId : null;
+      const groupName =
+        created && typeof created.name === "string" && created.name.trim()
+          ? created.name.trim()
+          : name;
+      if (!groupId) throw new Error("Create failed: missing groupId");
+
+      setMyGroups((prev) => [
+        { groupId, name: groupName },
+        ...prev.filter((g) => g.groupId !== groupId),
+      ]);
+      setCreateGroupName("");
+
+      const prevIds = videoGroupIds;
+      setVideoGroupIds((prev) => (prev.includes(groupId) ? prev : [...prev, groupId]));
+      setGroupBusyById((prev) => ({ ...prev, [groupId]: true }));
+
+      try {
+        const addRes = await fetch(
+          apiPath(
+            `/v1/me/groups/${encodeURIComponent(groupId)}/videos/${encodeURIComponent(videoId)}`,
+          ),
+          {
+            method: "PUT",
+            headers: { accept: "application/json", Authorization: authHeader },
+          },
+        );
+
+        if (addRes.status === 401) {
+          clearStoredAuthToken();
+          setToken(null);
+          setVideoGroupIds(prevIds);
+          return;
+        }
+
+        if (addRes.status === 403 || addRes.status === 404) {
+          setGroupEditBlocked(true);
+          setVideoGroupIds(prevIds);
+          toast({
+            variant: "error",
+            title: "Save blocked.",
+            description:
+              video?.status === "published"
+                ? "Saving this video to playlists isn’t available yet."
+                : "You can only save videos you can watch.",
+          });
+          return;
+        }
+
+        if (!addRes.ok) throw new Error(`Save failed: ${addRes.status}`);
+
+        toast({ variant: "success", title: "Saved to playlist." });
+      } catch (e) {
+        setVideoGroupIds(prevIds);
+        toast({
+          variant: "error",
+          title: "Save failed.",
+          description: (e as Error).message || "Request failed",
+        });
+      } finally {
+        setGroupBusyById((prev) => {
+          const next = { ...prev };
+          delete next[groupId];
+          return next;
+        });
+      }
+    } catch (e) {
+      toast({
+        variant: "error",
+        title: "Create playlist failed.",
+        description: (e as Error).message || "Request failed",
+      });
+    } finally {
+      setCreateGroupBusy(false);
+    }
+  }, [authHeader, createGroupName, router, toast, video?.status, videoGroupIds, videoId, watchPath]);
+
   const toggleGroupMembership = useCallback(
     async (groupId: string, checked: boolean) => {
       if (!authHeader) return;
@@ -1589,25 +2060,28 @@ export default function WatchClient({
         if (res.status === 403) {
           setGroupEditBlocked(true);
           setVideoGroupIds(prevIds);
-          toast({
-            variant: "error",
-            title: "Group update blocked.",
-            description: "You can only manage groups for videos you uploaded.",
-          });
-          return;
-        }
+            toast({
+              variant: "error",
+              title: "Group update blocked.",
+              description:
+              video?.status === "published"
+                ? "Saving this video to playlists isn’t available yet."
+                : "You can only edit group membership for videos you uploaded.",
+            });
+            return;
+          }
 
         if (!res.ok) throw new Error(`Request failed: ${res.status}`);
 
         toast({
           variant: checked ? "success" : "info",
-          title: checked ? "Added to group." : "Removed from group.",
+          title: checked ? "Saved to playlist." : "Removed from playlist.",
         });
       } catch (e) {
         setVideoGroupIds(prevIds);
         toast({
           variant: "error",
-          title: "Group update failed.",
+          title: "Playlist update failed.",
           description: (e as Error).message || "Action failed",
         });
       } finally {
@@ -1623,6 +2097,7 @@ export default function WatchClient({
       groupBusyById,
       groupEditBlocked,
       toast,
+      video?.status,
       videoGroupIds,
       videoGroupsForbidden,
       videoId,
@@ -1993,16 +2468,26 @@ export default function WatchClient({
               <div className="rounded-2xl border border-border bg-surface p-3">
                 <div className="flex items-baseline justify-between gap-3">
                   <div className="text-sm font-semibold">Chapters</div>
-                  <div className="text-xs text-muted-foreground">{chapters.length}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {structuredChaptersLoading
+                      ? "Loading…"
+                      : structuredChapters.length > 0
+                        ? "Structured"
+                        : "From description"}{" "}
+                    · {chapters.length}
+                  </div>
                 </div>
                 <div className="mt-2 space-y-1">
-                  {chapters.map((ch) => (
+                  {chapters.map((ch) => {
+                    const active = activeChapterSeconds !== null && ch.seconds === activeChapterSeconds;
+                    return (
                     <button
                       key={`${ch.seconds}-${ch.title}`}
                       type="button"
                       onClick={() => onJumpToChapter(ch.seconds)}
                       className={cx(
                         "flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left transition",
+                        active ? "border-accent/70 bg-accent/10" : null,
                         "hover:border-muted-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       )}
                     >
@@ -2012,10 +2497,101 @@ export default function WatchClient({
                       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                         {ch.title}
                       </span>
-                      <span className="shrink-0 text-xs text-muted-foreground">→</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {active ? "Now" : "→"}
+                      </span>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
+              </div>
+            ) : null}
+
+            {captionTracks.length > 0 && transcriptOpen ? (
+              <div className="rounded-2xl border border-border bg-surface p-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-sm font-semibold">Transcript</div>
+                    <div className="text-xs text-muted-foreground">
+                      {selectedCaption?.label ?? selectedCaption?.lang ?? "Captions"} ·{" "}
+                      {filteredTranscriptCues.length}
+                      {transcriptQuery.trim() ? " matches" : " lines"}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {transcriptError ? (
+                      <button
+                        type="button"
+                        onClick={() => setTranscriptReloadToken((v) => v + 1)}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                      >
+                        Retry
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setTranscriptOpen(false)}
+                      className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <input
+                    value={transcriptQuery}
+                    onChange={(e) => setTranscriptQuery(e.target.value)}
+                    placeholder="Search transcript"
+                    className={cx(
+                      "h-9 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground sm:w-64",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    )}
+                  />
+                </div>
+
+                {transcriptLoading ? (
+                  <div className="mt-3 space-y-2">
+                    <div className={cx("h-9", ui.skeleton)} />
+                    <div className={cx("h-9", ui.skeleton)} />
+                    <div className={cx("h-9", ui.skeleton)} />
+                  </div>
+                ) : transcriptError ? (
+                  <div className="mt-3 rounded-xl border border-border bg-surface-2 p-3 text-xs text-muted-foreground">
+                    {transcriptError}
+                  </div>
+                ) : filteredTranscriptCues.length === 0 ? (
+                  <div className="mt-3 rounded-xl border border-border bg-surface-2 p-3 text-xs text-muted-foreground">
+                    No transcript lines.
+                  </div>
+                ) : (
+                  <div className="mt-3 max-h-80 space-y-1 overflow-auto pr-1">
+                    {filteredTranscriptCues.map((cue) => {
+                      const active =
+                        activeTranscriptCueStart !== null &&
+                        Math.abs(cue.startSeconds - activeTranscriptCueStart) < 0.01;
+                      return (
+                        <button
+                          key={`${cue.startSeconds}-${cue.endSeconds}-${cue.text}`}
+                          type="button"
+                          onClick={() => onJumpToChapter(cue.startSeconds)}
+                          className={cx(
+                            "flex w-full items-start gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left text-xs transition",
+                            active ? "border-accent/70 bg-accent/10" : "hover:border-muted-foreground/40",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          )}
+                        >
+                          <span className="shrink-0 tabular-nums text-[11px] font-semibold text-foreground">
+                            {formatSeconds(cue.startSeconds)}
+                          </span>
+                          <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">
+                            {renderHighlightedText(cue.text, transcriptQuery)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ) : null}
             {authHeader && resumeAt && resumeAt > 0 && startAtSeconds === null ? (
@@ -2040,17 +2616,29 @@ export default function WatchClient({
             ) : null}
           </div>
 
-          <div className="flex flex-col items-start gap-2 sm:items-end">
+            <div className="flex flex-col items-start gap-2 sm:items-end">
             <div className="flex flex-wrap gap-2">
             {authHeader ? (
-              <button
-                type="button"
-                onClick={() => void toggleWatchLater()}
-                disabled={watchLaterBusy}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              >
-                {watchLater === true ? "★ Saved" : "☆ Watch later"}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void toggleWatchLater()}
+                  disabled={watchLaterBusy}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  {watchLater === true ? "★ Saved" : "☆ Watch later"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = document.getElementById("groups");
+                    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  Save to playlist
+                </button>
+              </>
             ) : (
               <Link
                 href={loginHref(watchPath)}
@@ -2164,6 +2752,24 @@ export default function WatchClient({
                       </option>
                     ))}
                   </select>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setTranscriptOpen((v) => !v)}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  title="Transcript"
+                >
+                  {transcriptOpen ? "Transcript open" : "Transcript"}
+                </button>
+                {captionsEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => setCaptionStyleOpen((v) => !v)}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    title="Caption style"
+                  >
+                    {captionStyleOpen ? "Caption style open" : "Caption style"}
+                  </button>
                 ) : null}
               </>
             ) : null}
@@ -2302,6 +2908,66 @@ export default function WatchClient({
                 </div>
               </div>
             ) : null}
+
+            {captionStyleOpen ? (
+              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-medium text-foreground">Caption style</div>
+                  <button
+                    type="button"
+                    onClick={() => setCaptionStyleOpen(false)}
+                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                  >
+                    Close
+                  </button>
+                </div>
+
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <div className="text-[11px] font-semibold text-muted-foreground">
+                      Font size
+                    </div>
+                    <select
+                      value={String(captionFontScale)}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        if (Number.isFinite(n) && n > 0) setCaptionFontScale(n);
+                      }}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "w-full")}
+                    >
+                      <option value="0.85">Small</option>
+                      <option value="1">Default</option>
+                      <option value="1.15">Large</option>
+                      <option value="1.3">Extra large</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <div className="flex items-baseline justify-between gap-2 text-[11px] font-semibold text-muted-foreground">
+                      <span>Background</span>
+                      <span className="text-foreground">
+                        {Math.round(Math.max(0, Math.min(1, captionBgOpacity)) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(Math.max(0, Math.min(1, captionBgOpacity)) * 100)}
+                      onChange={(e) =>
+                        setCaptionBgOpacity(Math.max(0, Math.min(1, Number(e.target.value) / 100)))
+                      }
+                      className="w-full"
+                      aria-label="Caption background opacity"
+                    />
+                  </label>
+                </div>
+
+                <div className="mt-3 text-[11px] text-muted-foreground">
+                  Styling is best-effort and may vary by browser.
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -2337,6 +3003,11 @@ export default function WatchClient({
             onPlaybackRateChange={setPlaybackRate}
             storyboard={storyboard ?? undefined}
             chapters={chapters}
+            captionStyle={
+              captionsEnabled
+                ? { fontScale: captionFontScale, backgroundOpacity: captionBgOpacity }
+                : undefined
+            }
             tracks={captionTracks.map((t) => ({
               src: t.url,
               language: t.lang,
@@ -2460,24 +3131,64 @@ export default function WatchClient({
         >
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <div className="text-sm font-semibold">Groups</div>
+              <div className="text-sm font-semibold">Save to playlist</div>
               <div className="mt-1 text-xs text-muted-foreground">
-                Add or remove this video from your groups.
+                Add or remove this video from your playlists (groups).
               </div>
             </div>
             <Link
               href="/groups"
               className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
             >
-              My groups
+              My playlists
             </Link>
           </div>
 
+          {authHeader ? (
+            <div className="mt-4 space-y-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                {myGroups.length > 0 ? (
+                  <input
+                    value={groupsQuery}
+                    onChange={(e) => setGroupsQuery(e.target.value)}
+                    placeholder="Search playlists"
+                    className={cx(
+                      "h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground sm:w-64",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    )}
+                    aria-label="Search playlists"
+                  />
+                ) : null}
+
+                <div className="flex w-full gap-2">
+                  <input
+                    value={createGroupName}
+                    onChange={(e) => setCreateGroupName(e.target.value)}
+                    placeholder="New playlist name"
+                    className={cx(
+                      "h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    )}
+                    aria-label="New playlist name"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void onCreateGroup()}
+                    disabled={createGroupBusy}
+                    className={cx(ui.button.base, ui.button.primary, ui.button.sm, "shrink-0")}
+                  >
+                    {createGroupBusy ? "Creating…" : "Create"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {!authHeader ? (
             <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
-              <div className="text-sm font-medium">Log in to manage groups</div>
+              <div className="text-sm font-medium">Log in to save to playlists</div>
               <div className="mt-1 text-sm text-muted-foreground">
-                Only the uploader can edit group membership.
+                Save published videos to your playlists to watch later.
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
                 <Link
@@ -2496,7 +3207,9 @@ export default function WatchClient({
             </div>
           ) : videoGroupsForbidden ? (
             <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
-              Group membership is available for videos you uploaded.
+              {video.status === "published"
+                ? "Saving this video to playlists isn’t available yet."
+                : "Only the uploader can save this video to playlists."}
             </div>
           ) : myGroupsLoading || videoGroupsLoading ? (
             <div className="mt-4 space-y-2">
@@ -2510,29 +3223,27 @@ export default function WatchClient({
             </div>
           ) : myGroups.length === 0 ? (
             <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
-              <div className="text-sm font-medium">No groups yet</div>
+              <div className="text-sm font-medium">No playlists yet</div>
               <div className="mt-1 text-sm text-muted-foreground">
-                Create a group to organize your uploads.
-              </div>
-              <div className="mt-4">
-                <Link
-                  href="/groups"
-                  className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
-                >
-                  Create a group
-                </Link>
+                Create a playlist to start saving videos.
               </div>
             </div>
           ) : (
             <div className="mt-4 space-y-3">
               {groupEditBlocked ? (
                 <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
-                  Group editing is blocked for this video.
+                  Playlist saving is blocked for this video.
                 </div>
               ) : null}
 
               <div className="grid gap-2 sm:grid-cols-2">
-                {myGroups.map((g) => {
+                {filteredGroups.length === 0 ? (
+                  <div className="sm:col-span-2 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                    No playlists match “{groupsQuery.trim()}”.
+                  </div>
+                ) : null}
+
+                {filteredGroups.map((g) => {
                   const checked = selectedGroupIds.has(g.groupId);
                   const busy = Boolean(groupBusyById[g.groupId]);
                   const disabled = !canEditGroups || busy;
