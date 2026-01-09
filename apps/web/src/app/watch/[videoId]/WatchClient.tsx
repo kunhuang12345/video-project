@@ -71,6 +71,8 @@ const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const PLAYBACK_RATE_STORAGE_KEY = "vedio.playbackRate";
 const VIEWER_ID_STORAGE_KEY = "vedio.viewerId";
 const THEATRE_MODE_STORAGE_KEY = "vedio.watch.theatreMode.v1";
+const CAPTIONS_ENABLED_STORAGE_KEY = "vedio.watch.cc.enabled.v1";
+const CAPTION_LANG_STORAGE_KEY = "vedio.watch.cc.lang.v1";
 
 const MAX_SHARE_ITEMS = 50;
 const MAX_SHARE_URL_LENGTH = 1800;
@@ -133,6 +135,78 @@ function parseChaptersFromDescription(description: string): Chapter[] {
   }
 
   return chapters.sort((a, b) => a.seconds - b.seconds).slice(0, 50);
+}
+
+type CaptionTrack = { lang: string; label: string; url: string; expiresAt?: string | null };
+
+function extractCaptionTracks(data: unknown): CaptionTrack[] {
+  if (!data || typeof data !== "object") return [];
+  const raw = data as Record<string, unknown>;
+  const itemsRaw = raw.items;
+  if (!Array.isArray(itemsRaw)) return [];
+
+  const next: CaptionTrack[] = [];
+  for (const it of itemsRaw) {
+    if (!it || typeof it !== "object") continue;
+    const obj = it as Record<string, unknown>;
+    const lang =
+      typeof obj.lang === "string"
+        ? obj.lang.trim()
+        : typeof obj.language === "string"
+          ? obj.language.trim()
+          : "";
+    const url = typeof obj.url === "string" ? obj.url.trim() : "";
+    if (!lang || !url) continue;
+    const label = typeof obj.label === "string" ? obj.label.trim() : "";
+    const expiresAt = typeof obj.expiresAt === "string" ? obj.expiresAt : null;
+    next.push({ lang, label: label || lang, url, expiresAt });
+  }
+
+  return next;
+}
+
+type StoryboardItem = { t: number; url: string; expiresAt?: string | null };
+type Storyboard = {
+  intervalSeconds: number;
+  width: number;
+  height: number;
+  items: StoryboardItem[];
+};
+
+function extractStoryboard(data: unknown): Storyboard | null {
+  if (!data || typeof data !== "object") return null;
+  const raw = data as Record<string, unknown>;
+
+  const intervalSecondsRaw = raw.intervalSeconds;
+  const widthRaw = raw.width;
+  const heightRaw = raw.height;
+
+  const intervalSeconds =
+    typeof intervalSecondsRaw === "number" ? intervalSecondsRaw : Number(intervalSecondsRaw);
+  const width = typeof widthRaw === "number" ? widthRaw : Number(widthRaw);
+  const height = typeof heightRaw === "number" ? heightRaw : Number(heightRaw);
+  if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) return null;
+  if (!Number.isFinite(width) || width <= 0) return null;
+  if (!Number.isFinite(height) || height <= 0) return null;
+
+  const itemsRaw = raw.items;
+  if (!Array.isArray(itemsRaw)) return null;
+
+  const items: StoryboardItem[] = [];
+  for (const it of itemsRaw) {
+    if (!it || typeof it !== "object") continue;
+    const obj = it as Record<string, unknown>;
+    const tRaw = obj.t;
+    const url = typeof obj.url === "string" ? obj.url.trim() : "";
+    const t = typeof tRaw === "number" ? tRaw : Number(tRaw);
+    if (!Number.isFinite(t) || t < 0 || !url) continue;
+    const expiresAt = typeof obj.expiresAt === "string" ? obj.expiresAt : null;
+    items.push({ t: Math.floor(t), url, expiresAt });
+  }
+
+  if (items.length === 0) return null;
+  items.sort((a, b) => a.t - b.t);
+  return { intervalSeconds: Math.floor(intervalSeconds), width: Math.floor(width), height: Math.floor(height), items };
 }
 
 function getOrCreateViewerId(): string | null {
@@ -336,6 +410,26 @@ export default function WatchClient({
   const [clipOpen, setClipOpen] = useState(false);
   const [clipStartSeconds, setClipStartSeconds] = useState<number | null>(null);
   const [clipEndSeconds, setClipEndSeconds] = useState<number | null>(null);
+
+  const [captionTracks, setCaptionTracks] = useState<CaptionTrack[]>([]);
+  const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem(CAPTIONS_ENABLED_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [captionLang, setCaptionLang] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      return (localStorage.getItem(CAPTION_LANG_STORAGE_KEY) ?? "").trim() || null;
+    } catch {
+      return null;
+    }
+  });
+  const [storyboard, setStoryboard] = useState<Storyboard | null>(null);
+
   const userPausedRef = useRef(false);
   const viewerIdRef = useRef<string | null>(null);
   const viewRecordedRef = useRef(false);
@@ -436,6 +530,24 @@ export default function WatchClient({
     };
   }, [queueNextItem]);
 
+  const queuePrevItem = useMemo(() => {
+    if (queueIndex <= 0) return null;
+    return queueItems[queueIndex - 1] ?? null;
+  }, [queueIndex, queueItems]);
+
+  const queuePrevVideo = useMemo<VideoListItem | null>(() => {
+    if (!queuePrevItem) return null;
+    return {
+      videoId: queuePrevItem.videoId,
+      title: normalizeQueueTitle(queuePrevItem),
+      description: "",
+      status: "published",
+      publishedAt: null,
+      createdAt: null,
+      thumbnailUrl: queuePrevItem.thumbnailUrl ?? null,
+    };
+  }, [queuePrevItem]);
+
   const contextItems = useMemo(() => {
     if (!normalizedGroupId) return [];
     if (contextVideos.length === 0) return [];
@@ -446,9 +558,24 @@ export default function WatchClient({
 
   const contextNextVideo = useMemo(() => contextItems[0] ?? null, [contextItems]);
 
+  const contextPrevVideo = useMemo(() => {
+    if (!normalizedGroupId) return null;
+    if (contextVideos.length === 0) return null;
+    const idx = contextVideos.findIndex((v) => v.videoId === videoId);
+    if (idx <= 0) return null;
+    const prev = contextVideos[idx - 1] ?? null;
+    if (!prev || prev.videoId === videoId) return null;
+    return prev;
+  }, [contextVideos, normalizedGroupId, videoId]);
+
   const nextVideo = useMemo(
     () => queueNextVideo ?? contextNextVideo ?? moreNextVideo,
     [contextNextVideo, moreNextVideo, queueNextVideo],
+  );
+
+  const prevVideo = useMemo(
+    () => queuePrevVideo ?? contextPrevVideo ?? null,
+    [contextPrevVideo, queuePrevVideo],
   );
 
   const showMoreRail = useMemo(
@@ -601,6 +728,12 @@ export default function WatchClient({
     [authHeader, groupEditBlocked, videoGroupsForbidden],
   );
 
+  const selectedCaption = useMemo(() => {
+    if (captionTracks.length === 0) return null;
+    if (!captionLang) return captionTracks[0] ?? null;
+    return captionTracks.find((t) => t.lang === captionLang) ?? captionTracks[0] ?? null;
+  }, [captionLang, captionTracks]);
+
   const nextVideoPath = useMemo(() => {
     if (!nextVideo) return null;
     const base = `/watch/${encodeURIComponent(nextVideo.videoId)}`;
@@ -610,10 +743,126 @@ export default function WatchClient({
     return `${base}?groupId=${encodeURIComponent(normalizedGroupId)}`;
   }, [contextNextVideo, nextVideo, normalizedGroupId, queueNextItem]);
 
+  const prevVideoPath = useMemo(() => {
+    if (!prevVideo) return null;
+    const base = `/watch/${encodeURIComponent(prevVideo.videoId)}`;
+    if (queuePrevItem && prevVideo.videoId === queuePrevItem.videoId) return base;
+    if (!normalizedGroupId || !contextPrevVideo) return base;
+    if (prevVideo.videoId !== contextPrevVideo.videoId) return base;
+    return `${base}?groupId=${encodeURIComponent(normalizedGroupId)}`;
+  }, [contextPrevVideo, normalizedGroupId, prevVideo, queuePrevItem]);
+
   useEffect(() => {
     setUpNextVisible(false);
     setUpNextCountdownSeconds(null);
   }, [videoId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CAPTIONS_ENABLED_STORAGE_KEY, captionsEnabled ? "1" : "0");
+    } catch {
+      // ignore storage failures
+    }
+  }, [captionsEnabled]);
+
+  useEffect(() => {
+    try {
+      if (!captionLang) {
+        localStorage.removeItem(CAPTION_LANG_STORAGE_KEY);
+        return;
+      }
+      localStorage.setItem(CAPTION_LANG_STORAGE_KEY, captionLang);
+    } catch {
+      // ignore storage failures
+    }
+  }, [captionLang]);
+
+  useEffect(() => {
+    setCaptionTracks([]);
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(apiPath(`/v1/videos/${encodeURIComponent(videoId)}/captions`), {
+          signal: ac.signal,
+          headers: { accept: "application/json" },
+        });
+
+        if (res.status === 404) {
+          setCaptionTracks([]);
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Captions failed: ${res.status}`);
+
+        const data = (await res.json()) as unknown;
+        const items = extractCaptionTracks(data);
+        setCaptionTracks(items);
+
+        if (items.length > 0) {
+          setCaptionLang((prev) => {
+            if (prev && items.some((t) => t.lang === prev)) return prev;
+            return items[0]?.lang ?? null;
+          });
+        }
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          const msg = (e as Error).message || "Failed to load captions";
+          toast({ variant: "error", title: "Captions failed.", description: msg });
+        }
+      }
+    })();
+
+    return () => ac.abort();
+  }, [toast, videoId]);
+
+  useEffect(() => {
+    setStoryboard(null);
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(
+          apiPath(`/v1/videos/${encodeURIComponent(videoId)}/storyboard`),
+          { signal: ac.signal, headers: { accept: "application/json" } },
+        );
+
+        if (res.status === 404) return;
+        if (!res.ok) return;
+
+        const data = (await res.json()) as unknown;
+        setStoryboard(extractStoryboard(data));
+      } catch {
+        // ignore; storyboard is optional
+      }
+    })();
+
+    return () => ac.abort();
+  }, [videoId]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+
+    const lang = selectedCaption?.lang ?? null;
+
+    const apply = () => {
+      const list = el.textTracks;
+      for (let i = 0; i < list.length; i += 1) {
+        const track = list[i];
+        if (!track) continue;
+        if (!captionsEnabled || !lang) {
+          track.mode = "disabled";
+          continue;
+        }
+        track.mode = track.language === lang ? "showing" : "disabled";
+      }
+    };
+
+    apply();
+    const t = window.setTimeout(apply, 250);
+    return () => window.clearTimeout(t);
+  }, [captionsEnabled, playback?.url, selectedCaption?.lang, videoId]);
 
   useEffect(() => {
     viewRecordedRef.current = false;
@@ -1288,6 +1537,16 @@ export default function WatchClient({
     router.push(nextVideoPath);
   }, [attemptAutoplay, nextVideo, nextVideoPath, router, videoId]);
 
+  const goPrev = useCallback(() => {
+    if (!prevVideoPath) return;
+    router.push(prevVideoPath);
+  }, [prevVideoPath, router]);
+
+  const goNext = useCallback(() => {
+    if (!nextVideoPath) return;
+    router.push(nextVideoPath);
+  }, [nextVideoPath, router]);
+
   const cancelUpNext = useCallback(() => {
     setUpNextCountdownSeconds(null);
   }, []);
@@ -1816,6 +2075,24 @@ export default function WatchClient({
             </button>
             <button
               type="button"
+              onClick={goPrev}
+              disabled={!prevVideoPath}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="Previous video"
+            >
+              ← Prev
+            </button>
+            <button
+              type="button"
+              onClick={goNext}
+              disabled={!nextVideoPath}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="Next video"
+            >
+              Next →
+            </button>
+            <button
+              type="button"
               onClick={() => void onCopyWatchLink()}
               className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
@@ -1864,6 +2141,32 @@ export default function WatchClient({
             >
               {downloadBusy ? "Downloading…" : "Download"}
             </button>
+            {captionTracks.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setCaptionsEnabled((v) => !v)}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  title="Captions"
+                >
+                  CC {captionsEnabled ? "On" : "Off"}
+                </button>
+                {captionTracks.length > 1 ? (
+                  <select
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    value={selectedCaption?.lang ?? captionTracks[0]?.lang ?? ""}
+                    onChange={(e) => setCaptionLang(e.target.value)}
+                    aria-label="Caption language"
+                  >
+                    {captionTracks.map((t) => (
+                      <option key={`${t.lang}:${t.url}`} value={t.lang}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+              </>
+            ) : null}
             <label className="sr-only" htmlFor="watch-playback-rate">
               Playback speed
             </label>
@@ -2026,16 +2329,25 @@ export default function WatchClient({
         ) : null}
 
         <div className="relative overflow-hidden rounded-2xl border border-border bg-black">
-	          <VideoPlayer
-	            src={playback.url}
-	            title={video.title}
-	            videoRef={videoRef}
-	            playbackRate={playbackRate}
-	            onPlaybackRateChange={setPlaybackRate}
-	            onLoadedMetadata={onLoadedMetadata}
-	            onPlay={onPlay}
-	            onPause={onPause}
-	            onEnded={onEnded}
+          <VideoPlayer
+            src={playback.url}
+            title={video.title}
+            videoRef={videoRef}
+            playbackRate={playbackRate}
+            onPlaybackRateChange={setPlaybackRate}
+            storyboard={storyboard ?? undefined}
+            chapters={chapters}
+            tracks={captionTracks.map((t) => ({
+              src: t.url,
+              language: t.lang,
+              label: t.label,
+              kind: "subtitles",
+              default: t.lang === (selectedCaption?.lang ?? ""),
+            }))}
+            onLoadedMetadata={onLoadedMetadata}
+            onPlay={onPlay}
+            onPause={onPause}
+            onEnded={onEnded}
             onRequestRetry={refreshPlaybackUrl}
           />
 

@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useToast } from "./ui/toast";
@@ -23,6 +24,20 @@ type VideoPlayerProps = {
   playbackRate?: number;
   onPlaybackRateChange?: (nextRate: number) => void;
   videoRef?: React.MutableRefObject<HTMLVideoElement | null>;
+  tracks?: Array<{
+    src: string;
+    language?: string;
+    label?: string;
+    kind?: "subtitles" | "captions";
+    default?: boolean;
+  }>;
+  storyboard?: {
+    intervalSeconds: number;
+    width: number;
+    height: number;
+    items: Array<{ t: number; url: string; expiresAt?: string | null }>;
+  };
+  chapters?: Array<{ seconds: number; title?: string }>;
 
   onLoadedMetadata?: () => void;
   onPlay?: () => void;
@@ -202,6 +217,9 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     playbackRate,
     onPlaybackRateChange,
     videoRef,
+    tracks,
+    storyboard,
+    chapters,
     onLoadedMetadata,
     onPlay,
     onPause,
@@ -512,6 +530,42 @@ export default function VideoPlayer(props: VideoPlayerProps) {
       Math.min(100, Math.round((bufferedSeconds / duration) * 1000) / 10),
     );
   }, [bufferedSeconds, duration]);
+
+  const hoverStoryboardItem = useMemo(() => {
+    if (!storyboard) return null;
+    if (hoverSeconds == null) return null;
+    const interval = storyboard.intervalSeconds;
+    if (!Number.isFinite(interval) || interval <= 0) return null;
+    const idx = Math.max(0, Math.floor(hoverSeconds / interval));
+    return storyboard.items[idx] ?? null;
+  }, [hoverSeconds, storyboard]);
+
+  const normalizedChapters = useMemo(() => {
+    const raw = chapters ?? [];
+    const seconds = raw
+      .map((c) => (Number.isFinite(c.seconds) && c.seconds >= 0 ? c.seconds : null))
+      .filter((n): n is number => n !== null)
+      .sort((a, b) => a - b);
+
+    const uniq: number[] = [];
+    for (const s of seconds) {
+      const t = Math.floor(s);
+      if (uniq.length > 0 && uniq[uniq.length - 1] === t) continue;
+      uniq.push(t);
+    }
+    return uniq;
+  }, [chapters]);
+
+  const activeChapterIndex = useMemo(() => {
+    if (normalizedChapters.length < 2) return null;
+    if (!Number.isFinite(currentTime) || currentTime < 0) return null;
+    let idx = 0;
+    for (let i = 0; i < normalizedChapters.length; i += 1) {
+      if (currentTime + 0.0001 >= normalizedChapters[i]) idx = i;
+      else break;
+    }
+    return idx;
+  }, [currentTime, normalizedChapters]);
 
   const togglePlay = useCallback(async () => {
     const el = internalVideoRef.current;
@@ -921,7 +975,18 @@ export default function VideoPlayer(props: VideoPlayerProps) {
           className="aspect-video w-full"
           src={src}
           poster={poster ?? undefined}
-        />
+        >
+          {(tracks ?? []).map((t) => (
+            <track
+              key={`${t.kind ?? "subtitles"}:${t.language ?? ""}:${t.label ?? ""}:${t.src}`}
+              kind={t.kind ?? "subtitles"}
+              src={t.src}
+              srcLang={t.language}
+              label={t.label ?? t.language ?? "Captions"}
+              default={t.default}
+            />
+          ))}
+        </video>
 
         {!nativeControls ? (
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-black/0 to-black/0" />
@@ -996,13 +1061,55 @@ export default function VideoPlayer(props: VideoPlayerProps) {
 
                 {hoverSeconds != null && hoverPct != null ? (
                   <div
-                    className="pointer-events-none absolute -top-8"
+                    className={cx(
+                      "pointer-events-none absolute",
+                      hoverStoryboardItem ? "-top-28" : "-top-8",
+                    )}
                     style={{ left: `calc(${hoverPct}% - 1.5rem)` }}
                   >
-                    <div className="rounded-lg bg-black/80 px-2 py-1 text-[11px] font-medium text-white">
-                      {formatSeconds(hoverSeconds)}
+                    <div className="w-40 overflow-hidden rounded-lg bg-black/80 text-[11px] font-medium text-white shadow-sm">
+                      {hoverStoryboardItem ? (
+                        <Image
+                          src={hoverStoryboardItem.url}
+                          alt=""
+                          className="block aspect-video w-full object-cover"
+                          width={storyboard?.width ?? 160}
+                          height={storyboard?.height ?? 90}
+                          unoptimized
+                        />
+                      ) : null}
+                      <div className="px-2 py-1">{formatSeconds(hoverSeconds)}</div>
                     </div>
                   </div>
+                ) : null}
+
+                {duration > 0 && normalizedChapters.length >= 2 ? (
+                  <>
+                    {normalizedChapters.map((s, idx) => {
+                      if (s <= 0 || s >= duration) return null;
+                      const pct = Math.max(0, Math.min(100, (s / duration) * 100));
+                      const active = activeChapterIndex === idx;
+                      return (
+                        <button
+                          key={s}
+                          type="button"
+                          title={`Chapter at ${formatSeconds(s)}`}
+                          aria-label={`Chapter at ${formatSeconds(s)}`}
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            seekTo(s);
+                          }}
+                          className={cx(
+                            "absolute top-1/2 h-3 w-1 -translate-y-1/2 rounded-full",
+                            active ? "bg-white" : "bg-white/50 hover:bg-white/80",
+                            "pointer-events-auto",
+                          )}
+                          style={{ left: `calc(${pct}% - 0.125rem)` }}
+                        />
+                      );
+                    })}
+                  </>
                 ) : null}
               </div>
 

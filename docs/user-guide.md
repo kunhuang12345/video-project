@@ -109,6 +109,14 @@ Watch page enhancements (login required for personalization):
 - Watch Later toggle (feeds Library)
 - Playback speed selector (stored in browser)
 - Up next overlay at the end (autoplay-next toggle + countdown)
+- Captions (CC): if captions are uploaded for the video, a **CC** toggle and language selector appear and the last choice is stored on this device
+- Chapter markers: if the description contains timestamp lines (e.g. `00:00 Intro`), chapter markers appear on the timeline and the Chapters list becomes clickable
+- Seek preview thumbnails: if storyboard assets are available, hovering/scrubbing the timeline shows a thumbnail preview (otherwise it falls back to time-only tooltip)
+- Next/Previous buttons: navigate within the active context (Queue first, then Group context when `?groupId=` is present)
+
+Keyboard navigation on Watch:
+- When the player is focused: `Space`/`Enter` toggles play/pause; `←/→` seeks; `↑/↓` adjusts volume
+- For the full list, open the player **Settings** (gear) → **Keyboard shortcuts**
 
 ## 7) One-shot acceptance (for developers)
 
