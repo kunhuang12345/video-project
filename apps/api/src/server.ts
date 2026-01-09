@@ -1095,7 +1095,8 @@ export function buildServer(deps: AppDeps) {
     const { rows } = await deps.pool.query<VideoListRow>(
       `
         SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as                COALESCE(vt.tags, '{}') as tags,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+               COALESCE(vt.tags, '{}') as tags,
                u.id as creator_user_id,
                u.display_name as creator_display_name,
                u.avatar_bucket as creator_avatar_bucket,
@@ -1288,7 +1289,8 @@ export function buildServer(deps: AppDeps) {
     const { rows } = await deps.pool.query<VideoListRow>(
       `
         SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as                COALESCE(vt.tags, '{}') as tags,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+               COALESCE(vt.tags, '{}') as tags,
                u.id as creator_user_id,
                u.display_name as creator_display_name,
                u.avatar_bucket as creator_avatar_bucket,
@@ -1404,7 +1406,6 @@ export function buildServer(deps: AppDeps) {
 		      `
 		        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
 		               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-               COALESCE(vt.tags, '{}') as tags,
 		               u.id as creator_user_id,
 		               u.display_name as creator_display_name,
 		               u.avatar_bucket as creator_avatar_bucket,
@@ -1412,11 +1413,6 @@ export function buildServer(deps: AppDeps) {
 		               u.avatar_content_type as creator_avatar_content_type
 		        FROM videos v
 		        LEFT JOIN video_thumbnails t ON t.video_id = v.id
-		        LEFT JOIN LATERAL (
-		          SELECT array_agg(tag ORDER BY tag) AS tags
-		          FROM video_tags vt
-		          WHERE vt.video_id = v.id
-		        ) vt ON TRUE
 		        LEFT JOIN users u ON u.id = v.created_by_user_id
 		        ${where}
 		        ORDER BY ${
@@ -1519,7 +1515,6 @@ export function buildServer(deps: AppDeps) {
 		      `
 		        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
 		               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-               COALESCE(vt.tags, '{}') as tags,
 		               u.id as creator_user_id,
 		               u.display_name as creator_display_name,
 		               u.avatar_bucket as creator_avatar_bucket,
@@ -1528,11 +1523,6 @@ export function buildServer(deps: AppDeps) {
 		        FROM video_tags vt
 		        JOIN videos v ON v.id = vt.video_id
 		        LEFT JOIN video_thumbnails t ON t.video_id = v.id
-		        LEFT JOIN LATERAL (
-		          SELECT array_agg(tag ORDER BY tag) AS tags
-		          FROM video_tags vt
-		          WHERE vt.video_id = v.id
-		        ) vt ON TRUE
 		        LEFT JOIN users u ON u.id = v.created_by_user_id
 		        ${where}
 		        ORDER BY ${
@@ -1655,7 +1645,7 @@ export function buildServer(deps: AppDeps) {
 	    const { rows } = await deps.pool.query<VideoListRow>(
 	      `
 	        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-	               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as 	               COALESCE(vt.tags, '{}') as tags,
+	               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
 	               u.id as creator_user_id,
 	               u.display_name as creator_display_name,
 	               u.avatar_bucket as creator_avatar_bucket,
@@ -1700,7 +1690,7 @@ export function buildServer(deps: AppDeps) {
 		    const { rows } = await deps.pool.query<VideoListRow>(
 	      `
 	        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-	               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as 	               COALESCE(vt.tags, '{}') as tags,
+	               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
 	               u.id as creator_user_id,
 	               u.display_name as creator_display_name,
 	               u.avatar_bucket as creator_avatar_bucket,
