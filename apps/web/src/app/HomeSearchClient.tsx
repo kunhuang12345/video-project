@@ -12,11 +12,13 @@ import {
 
 import GroupCard from "@/app/_components/GroupCard";
 import VideoCard from "@/app/_components/VideoCard";
+import VideoSortToggle from "@/app/_components/VideoSortToggle";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
+import { parseVideoSort, sortToParam, type VideoSort } from "@/lib/p5Discoverability";
 import { replaceQueue } from "@/lib/queue";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
@@ -41,6 +43,11 @@ type VideoApiItem = {
   createdAt?: string;
   publishedAt?: string | null;
   thumbnailUrl?: string | null;
+  creatorUserId?: string | null;
+  creatorDisplayName?: string | null;
+  creatorAvatarUrl?: string | null;
+  viewCount?: number | null;
+  tags?: string[] | null;
 };
 
 type WatchLaterListResponse = { items?: VideoApiItem[] };
@@ -55,6 +62,15 @@ function normalizeVideoListItem(raw: VideoApiItem): VideoListItem {
     createdAt: raw.createdAt,
     publishedAt: raw.publishedAt ?? null,
     thumbnailUrl: raw.thumbnailUrl ?? null,
+    creatorUserId: raw.creatorUserId ?? null,
+    creatorDisplayName: raw.creatorDisplayName ?? null,
+    creatorAvatarUrl: raw.creatorAvatarUrl ?? null,
+    viewCount: (() => {
+      const n = typeof raw.viewCount === "number" ? raw.viewCount : Number(raw.viewCount);
+      if (!Number.isFinite(n) || n < 0) return null;
+      return Math.floor(n);
+    })(),
+    tags: Array.isArray(raw.tags) ? raw.tags : null,
   };
 }
 
@@ -85,6 +101,7 @@ export default function HomeSearchClient() {
   const q = (searchParams.get("q") ?? "").trim();
   const viewParam = (searchParams.get("view") ?? "videos").toLowerCase();
   const view: ViewMode = viewParam === "groups" ? "groups" : "videos";
+  const sort: VideoSort = parseVideoSort(searchParams.get("sort"));
   const play = (searchParams.get("play") ?? "").trim();
   const playRequested = play === "1";
 
@@ -98,11 +115,12 @@ export default function HomeSearchClient() {
   }, []);
 
   const setUrlState = useCallback(
-    (next: { q: string; view: ViewMode }) => {
+    (next: { q: string; view: ViewMode; sort: VideoSort }) => {
       router.push(
         `/${buildQueryString({
           q: next.q.trim() ? next.q.trim() : null,
           view: next.view !== "videos" ? next.view : null,
+          sort: next.view === "videos" ? sortToParam(next.sort) : null,
         })}`,
       );
     },
@@ -112,12 +130,14 @@ export default function HomeSearchClient() {
   const baseQuery = useMemo(() => {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
+    const sortParam = sortToParam(sort);
+    if (sortParam) params.set("sort", sortParam);
     return params.toString();
-  }, [q]);
+  }, [q, sort]);
 
   const videoList = useHybridList<VideoListItem>({
     enabled: view === "videos",
-    key: `videos:${q}`,
+    key: `videos:${q}:${sort}`,
     endpoint: "/v1/videos",
     baseQuery,
     pageSize: PAGE_SIZE,
@@ -130,6 +150,17 @@ export default function HomeSearchClient() {
   const videoLoadingMore = videoList.loadingMore;
   const videoHasMore = videoList.hasMore;
   const videoLoadMore = videoList.loadMore;
+
+  const trendingEnabled = view === "videos" && !q && sort === "new";
+  const trendingList = useHybridList<VideoListItem>({
+    enabled: trendingEnabled,
+    key: "trending",
+    endpoint: "/v1/videos",
+    baseQuery: "sort=views",
+    pageSize: 12,
+    maxLimit: 12,
+    extractItems: extractVideoItems,
+  });
 
   const groupList = useHybridList<GroupListItem>({
     enabled: view === "groups",
@@ -193,7 +224,7 @@ export default function HomeSearchClient() {
     playAllPendingRef.current = false;
     playAllRunRef.current = false;
     playAllLoadMoreIssuedRef.current = false;
-  }, [q, view]);
+  }, [q, sort, view]);
 
   const executePlayAll = useCallback(() => {
     const candidates = videoItems.slice(0, PLAY_ALL_LIMIT);
@@ -220,11 +251,12 @@ export default function HomeSearchClient() {
         `/${buildQueryString({
           q: q.trim() ? q.trim() : null,
           view: view !== "videos" ? view : null,
+          sort: view === "videos" ? sortToParam(sort) : null,
         })}`,
       );
     }
     router.push(`/watch/${encodeURIComponent(candidates[0].videoId)}`);
-  }, [playRequested, q, router, toast, videoItems, view]);
+  }, [playRequested, q, router, sort, toast, videoItems, view]);
 
   useEffect(() => {
     if (view !== "videos") return;
@@ -498,7 +530,7 @@ export default function HomeSearchClient() {
                   <button
                     key={mode}
                     type="button"
-                    onClick={() => setUrlState({ q, view: mode })}
+                    onClick={() => setUrlState({ q, view: mode, sort })}
                     className={
                       isActive
                         ? cx(
@@ -516,6 +548,13 @@ export default function HomeSearchClient() {
                 );
               })}
             </div>
+
+            {view === "videos" ? (
+              <VideoSortToggle
+                sort={sort}
+                onChange={(nextSort) => setUrlState({ q, view, sort: nextSort })}
+              />
+            ) : null}
           </div>
           <p className="text-sm text-muted-foreground">{helper}</p>
         </div>
@@ -630,6 +669,51 @@ export default function HomeSearchClient() {
             </section>
           ) : null}
         </div>
+      ) : null}
+
+      {trendingEnabled ? (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">Trending</h2>
+            <Link
+              href={`/${buildQueryString({ sort: "views" })}`}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+            >
+              See all
+            </Link>
+          </div>
+
+          {trendingList.loading ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className={cx("h-44", ui.skeleton)} />
+              ))}
+            </div>
+          ) : trendingList.error ? (
+            <div className={cx(ui.banner.base, ui.banner.error)}>
+              <div className="font-medium">Trending unavailable</div>
+              <div className="mt-1 text-muted-foreground">{trendingList.error}</div>
+            </div>
+          ) : trendingList.items.length === 0 ? (
+            <div className="rounded-2xl border border-border bg-surface p-6">
+              <div className="text-sm font-medium">No trending videos yet</div>
+              <div className="mt-1 text-sm text-muted-foreground">
+                Trending is based on view counts. Play a few published videos to seed it.
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+              {trendingList.items.map((v) => (
+                <VideoCard
+                  key={v.videoId}
+                  video={v}
+                  href={`/watch/${encodeURIComponent(v.videoId)}`}
+                  showStatus={false}
+                />
+              ))}
+            </div>
+          )}
+        </section>
       ) : null}
 
       {content}

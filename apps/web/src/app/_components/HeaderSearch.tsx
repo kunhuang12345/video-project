@@ -10,6 +10,8 @@ import {
   useState,
 } from "react";
 
+import { extractTagFromSearchQuery, normalizeTag } from "@/lib/p5Discoverability";
+
 const RECENT_SEARCHES_KEY = "vedio.recentSearches";
 const RECENT_SEARCHES_MAX = 8;
 
@@ -114,6 +116,13 @@ export default function HeaderSearch() {
       setFilterDraft(trimmed);
       setOpen(false);
       setActiveIndex(-1);
+
+      const rawTag = extractTagFromSearchQuery(trimmed);
+      const tag = rawTag ? normalizeTag(rawTag) : null;
+      if (tag) {
+        router.push(`/tags/${encodeURIComponent(tag)}`);
+        return;
+      }
 
       router.push(
         `/${buildQueryString({

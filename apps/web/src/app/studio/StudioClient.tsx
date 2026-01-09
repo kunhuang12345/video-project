@@ -13,6 +13,7 @@ import { formatWhen } from "@/lib/formatWhen";
 import { useHybridList } from "@/lib/hybridList";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
+import StudioTagsEditor from "./StudioTagsEditor";
 
 type StatusFilter = "all" | "uploading" | "ready" | "published";
 
@@ -111,6 +112,7 @@ export default function StudioClient() {
   const [busyById, setBusyById] = useState<Record<string, boolean>>({});
   const [selectedById, setSelectedById] = useState<Record<string, boolean>>({});
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [tagsOverrideById, setTagsOverrideById] = useState<Record<string, string[]>>({});
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -144,6 +146,12 @@ export default function StudioClient() {
     return params.toString();
   }, [q, status]);
 
+  const onUnauthorized = useCallback(() => {
+    clearStoredAuthToken();
+    setToken(null);
+    router.replace(loginHref("/studio"));
+  }, [router]);
+
   const list = useHybridList<VideoListItem>({
     enabled: Boolean(authHeader),
     key: `studio:${q}:${status}`,
@@ -152,11 +160,7 @@ export default function StudioClient() {
     pageSize: PAGE_SIZE,
     maxLimit: MAX_LIMIT,
     headers: authHeader ? { Authorization: authHeader } : undefined,
-    onUnauthorized: () => {
-      clearStoredAuthToken();
-      setToken(null);
-      router.replace(loginHref("/studio"));
-    },
+    onUnauthorized,
     extractItems: extractVideoItems,
   });
 
@@ -171,6 +175,7 @@ export default function StudioClient() {
     setDeletedIds({});
     setBulkBusy(false);
     setError(null);
+    setTagsOverrideById({});
   }, [q, status]);
 
   const setUrlState = useCallback(
@@ -465,6 +470,7 @@ export default function StudioClient() {
               const selected = Boolean(selectedById[v.videoId]);
               const when = formatWhen(v.publishedAt) ?? formatWhen(v.createdAt) ?? "—";
               const statusLabel = toStatusLabel(v.status);
+              const tags = tagsOverrideById[v.videoId] ?? (Array.isArray(v.tags) ? v.tags : null);
 
               return (
                 <div
@@ -537,6 +543,19 @@ export default function StudioClient() {
                         Delete
                       </button>
                     </div>
+
+                    {authHeader ? (
+                      <StudioTagsEditor
+                        videoId={v.videoId}
+                        initialTags={tags}
+                        authHeader={authHeader}
+                        disabled={busy}
+                        onUnauthorized={onUnauthorized}
+                        onSaved={(next) =>
+                          setTagsOverrideById((prev) => ({ ...prev, [v.videoId]: next }))
+                        }
+                      />
+                    ) : null}
                   </div>
                 </div>
               );

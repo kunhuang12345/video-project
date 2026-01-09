@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatWhen } from "@/lib/formatWhen";
+import { formatViewCount, shortId } from "@/lib/p5Discoverability";
 import { addToQueue, getQueueItems, playNext } from "@/lib/queue";
 import type { VideoListItem } from "@/lib/videoModels";
+import UserAvatar from "./UserAvatar";
 import VideoCover from "./VideoCover";
 import { highlightText } from "./ui/highlight";
 import { cx, ui } from "./ui/uiClasses";
@@ -40,6 +42,11 @@ export default function VideoCard({
   const { toast } = useToast();
 
   const when = formatWhen(video.publishedAt) ?? formatWhen(video.createdAt) ?? "—";
+  const viewCountLabel = useMemo(() => {
+    const formatted = formatViewCount(video.viewCount);
+    return `${formatted ?? "—"} views`;
+  }, [video.viewCount]);
+
   const title = highlightQuery ? highlightText(video.title, highlightQuery) : video.title;
   const description = video.description
     ? highlightQuery
@@ -114,6 +121,14 @@ export default function VideoCard({
     toast({ variant: "success", title: "Queued as next." });
   }, [closeMenu, currentVideoId, toast, video.thumbnailUrl, video.title, video.videoId]);
 
+  const creatorUserId = (video.creatorUserId ?? "").trim() || null;
+  const creatorName = useMemo(() => {
+    const raw = (video.creatorDisplayName ?? "").trim();
+    if (raw) return raw;
+    if (!creatorUserId) return null;
+    return shortId(creatorUserId);
+  }, [creatorUserId, video.creatorDisplayName]);
+
   return (
     <div className="group relative overflow-hidden rounded-2xl border border-border bg-surface transition hover:border-muted-foreground/40 hover:bg-surface-2">
       <Link
@@ -125,25 +140,44 @@ export default function VideoCard({
           status={video.status}
           showStatus={showStatus}
         />
-
-        <div className="space-y-2 p-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="truncate text-sm font-semibold">{title}</div>
-              <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                {description}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>{when}</span>
-            <span className="text-muted-foreground group-hover:text-foreground">
-              Watch →
-            </span>
-          </div>
-        </div>
       </Link>
+
+      <div className="space-y-2 p-4">
+        <div className="flex items-start justify-between gap-3">
+          <Link
+            href={href}
+            className="min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <div className="truncate text-sm font-semibold">{title}</div>
+          </Link>
+        </div>
+
+        {creatorUserId && creatorName ? (
+          <Link
+            href={`/channel/${encodeURIComponent(creatorUserId)}`}
+            className="inline-flex min-w-0 max-w-full items-center gap-2 text-xs text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <UserAvatar
+              src={video.creatorAvatarUrl ?? null}
+              name={creatorName}
+              alt={creatorName}
+              size={18}
+              className="border-border"
+            />
+            <span className="min-w-0 truncate">{creatorName}</span>
+          </Link>
+        ) : null}
+
+        <div className="line-clamp-2 text-xs text-muted-foreground">{description}</div>
+
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="shrink-0">{when}</span>
+          <span className="min-w-0 truncate">{viewCountLabel}</span>
+          <span className="shrink-0 text-muted-foreground group-hover:text-foreground">
+            Watch →
+          </span>
+        </div>
+      </div>
 
       <details
         ref={detailsRef}

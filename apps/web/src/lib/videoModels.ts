@@ -6,6 +6,11 @@ export type VideoListItem = {
   publishedAt?: string | null;
   createdAt?: string | null;
   thumbnailUrl?: string | null;
+  creatorUserId?: string | null;
+  creatorDisplayName?: string | null;
+  creatorAvatarUrl?: string | null;
+  viewCount?: number | null;
+  tags?: string[] | null;
 };
 
 export type VideoListResponse = {
@@ -27,4 +32,3 @@ export function extractVideoItems(data: unknown): VideoListItem[] {
     return typeof (it as VideoListItem).videoId === "string";
   });
 }
-

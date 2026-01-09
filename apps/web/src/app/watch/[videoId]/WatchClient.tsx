@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import UserAvatar from "@/app/_components/UserAvatar";
 import VideoCover from "@/app/_components/VideoCover";
 import VideoPlayer from "@/app/_components/VideoPlayer";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
@@ -27,6 +28,7 @@ import {
   useQueue,
   useQueueRepeatAll,
 } from "@/lib/queue";
+import { formatViewCount, shortId } from "@/lib/p5Discoverability";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 type Video = {
@@ -35,7 +37,12 @@ type Video = {
   description: string;
   status: string;
   publishedAt?: string | null;
-  createdAt?: string;
+  createdAt?: string | null;
+  creatorUserId?: string | null;
+  creatorDisplayName?: string | null;
+  creatorAvatarUrl?: string | null;
+  viewCount?: number | null;
+  tags?: string[] | null;
 };
 
 type PlaybackUrlResponse = {
@@ -57,6 +64,7 @@ type AutoplayState = "idle" | "playing" | "muted" | "blocked";
 
 const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const PLAYBACK_RATE_STORAGE_KEY = "vedio.playbackRate";
+const VIEWER_ID_STORAGE_KEY = "vedio.viewerId";
 
 const MAX_SHARE_ITEMS = 50;
 const MAX_SHARE_URL_LENGTH = 1800;
@@ -73,6 +81,23 @@ function formatSeconds(seconds: number): string {
   const m = Math.floor(s / 60);
   const r = s % 60;
   return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function getOrCreateViewerId(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const existing = (localStorage.getItem(VIEWER_ID_STORAGE_KEY) ?? "").trim();
+    if (existing) return existing;
+
+    const id =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    localStorage.setItem(VIEWER_ID_STORAGE_KEY, id);
+    return id;
+  } catch {
+    return null;
+  }
 }
 
 type VideoGroupsResponse = { items?: Array<{ groupId?: string; name?: string }> };
@@ -107,6 +132,31 @@ function safeVideoItems(data: unknown): VideoListItem[] {
     publishedAt: v.publishedAt ?? null,
     createdAt: v.createdAt ?? null,
     thumbnailUrl: v.thumbnailUrl ?? null,
+    creatorUserId:
+      typeof (v as { creatorUserId?: unknown }).creatorUserId === "string"
+        ? ((v as { creatorUserId?: unknown }).creatorUserId as string)
+        : null,
+    creatorDisplayName:
+      typeof (v as { creatorDisplayName?: unknown }).creatorDisplayName === "string"
+        ? ((v as { creatorDisplayName?: unknown }).creatorDisplayName as string)
+        : null,
+    creatorAvatarUrl:
+      typeof (v as { creatorAvatarUrl?: unknown }).creatorAvatarUrl === "string"
+        ? ((v as { creatorAvatarUrl?: unknown }).creatorAvatarUrl as string)
+        : null,
+    viewCount: (() => {
+      const raw = (v as { viewCount?: unknown }).viewCount;
+      const n = typeof raw === "number" ? raw : Number(raw);
+      if (!Number.isFinite(n) || n < 0) return null;
+      return Math.floor(n);
+    })(),
+    tags: (() => {
+      const raw = (v as { tags?: unknown }).tags;
+      if (!Array.isArray(raw)) return null;
+      return raw
+        .filter((it): it is string => typeof it === "string" && Boolean(it.trim()))
+        .slice(0, 20);
+    })(),
   }));
 }
 
@@ -184,6 +234,8 @@ export default function WatchClient({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [autoplay, setAutoplay] = useState<AutoplayState>("idle");
   const userPausedRef = useRef(false);
+  const viewerIdRef = useRef<string | null>(null);
+  const viewRecordedRef = useRef(false);
 
   const [resumeAt, setResumeAt] = useState<number | null>(null);
   const resumeAppliedRef = useRef(false);
@@ -349,9 +401,17 @@ export default function WatchClient({
   }, [videoId]);
 
   useEffect(() => {
+    viewRecordedRef.current = false;
+  }, [videoId]);
+
+  useEffect(() => {
     const stored = getStoredAuthToken();
     if (!stored) return;
     setToken(stored);
+  }, []);
+
+  useEffect(() => {
+    viewerIdRef.current = getOrCreateViewerId();
   }, []);
 
   useEffect(() => {
@@ -856,11 +916,44 @@ export default function WatchClient({
     }
   }, [resumeAt, startAtSeconds, toast]);
 
+  const recordView = useCallback(async () => {
+    if (viewRecordedRef.current) return;
+    viewRecordedRef.current = true;
+
+    const viewerId = viewerIdRef.current ?? getOrCreateViewerId();
+    viewerIdRef.current = viewerId;
+
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (viewerId) headers["x-viewer-id"] = viewerId;
+    if (authHeader) headers.Authorization = authHeader;
+
+    try {
+      const res = await fetch(apiPath(`/v1/videos/${encodeURIComponent(videoId)}/views`), {
+        method: "POST",
+        headers,
+      });
+      if (!res.ok) return;
+
+      const data = (await res.json().catch(() => null)) as unknown;
+      if (!data || typeof data !== "object") return;
+      const raw = data as Record<string, unknown>;
+
+      const next = typeof raw.viewCount === "number" ? raw.viewCount : Number(raw.viewCount);
+      if (!Number.isFinite(next) || next < 0) return;
+      setVideo((prev) => (prev ? { ...prev, viewCount: Math.floor(next) } : prev));
+    } catch {
+      // ignore
+    }
+  }, [authHeader, videoId]);
+
   const onPlay = useCallback(() => {
     setAutoplay((prev) => (prev === "idle" ? "playing" : prev));
     setUpNextVisible(false);
     setUpNextCountdownSeconds(null);
-  }, []);
+    recordView().catch(() => {
+      // ignore
+    });
+  }, [recordView]);
 
   const onPause = useCallback(() => {
     const el = videoRef.current;
@@ -1209,6 +1302,16 @@ export default function WatchClient({
     );
   }
 
+  const creatorUserId = (video.creatorUserId ?? "").trim() || null;
+  const creatorDisplayName = (video.creatorDisplayName ?? "").trim();
+  const creatorName = creatorDisplayName || (creatorUserId ? shortId(creatorUserId) : null);
+  const viewCountLabel = `${formatViewCount(video.viewCount) ?? "—"} views`;
+  const tags = Array.isArray(video.tags)
+    ? video.tags
+        .filter((it): it is string => typeof it === "string" && Boolean(it.trim()))
+        .slice(0, 10)
+    : [];
+
   return (
     <div className="space-y-6 lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-6 lg:space-y-0">
       <div className="space-y-6">
@@ -1219,7 +1322,40 @@ export default function WatchClient({
               <span className="rounded-full border border-border bg-surface px-2 py-1 text-[10px] font-medium text-muted-foreground">
                 {video.status === "published" ? "Published" : "Unlisted"}
               </span>
+              <span className="rounded-full border border-border bg-surface px-2 py-1 text-[10px] font-medium text-muted-foreground">
+                {viewCountLabel}
+              </span>
             </div>
+
+            {creatorUserId && creatorName ? (
+              <Link
+                href={`/channel/${encodeURIComponent(creatorUserId)}`}
+                className="inline-flex min-w-0 max-w-full items-center gap-2 pt-1 text-sm text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <UserAvatar
+                  src={video.creatorAvatarUrl ?? null}
+                  name={creatorName}
+                  alt={creatorName}
+                  size={28}
+                />
+                <span className="min-w-0 truncate font-medium">{creatorName}</span>
+              </Link>
+            ) : null}
+
+            {tags.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {tags.map((tag) => (
+                  <Link
+                    key={tag}
+                    href={`/tags/${encodeURIComponent(tag)}`}
+                    className="rounded-full border border-border bg-surface px-2 py-1 text-[11px] font-medium text-muted-foreground transition hover:border-muted-foreground/40 hover:text-foreground"
+                  >
+                    #{tag}
+                  </Link>
+                ))}
+              </div>
+            ) : null}
+
             {video.description ? (
               <div className="text-sm text-muted-foreground">{video.description}</div>
             ) : null}
