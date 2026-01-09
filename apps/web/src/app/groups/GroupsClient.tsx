@@ -47,7 +47,8 @@ export default function GroupsClient() {
   const router = useRouter();
   const { toast } = useToast();
 
-  const [token, setToken] = useState<string | null>(() => getStoredAuthToken());
+  const [token, setToken] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
 
   const [query, setQuery] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -67,11 +68,16 @@ export default function GroupsClient() {
   const [renameBusy, setRenameBusy] = useState(false);
 
   useEffect(() => {
+    setToken(getStoredAuthToken());
+    setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
     if (!token) {
       router.replace(loginHref("/groups"));
-      return;
     }
-  }, [router, token]);
+  }, [hydrated, router, token]);
 
   const authHeader = useMemo(
     () => (token ? bearerToken(token) : null),
@@ -267,6 +273,14 @@ export default function GroupsClient() {
     },
     [authHeader, onCloseRename, onUnauthorized, renameOpen, renameValue, toast],
   );
+
+  if (!hydrated) {
+    return (
+      <div className="rounded-2xl border border-border bg-surface p-6 text-sm text-muted-foreground">
+        Loading…
+      </div>
+    );
+  }
 
   if (!token) {
     return (

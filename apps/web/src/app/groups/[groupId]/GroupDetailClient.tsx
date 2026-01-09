@@ -61,8 +61,12 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
 
   const isPublicView = (searchParams.get("public") ?? "") === "1";
 
-  const [token, setToken] = useState<string | null>(() => getStoredAuthToken());
+  const [token, setToken] = useState<string | null>(null);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
+
+  useEffect(() => {
+    setToken(getStoredAuthToken());
+  }, []);
 
   const [groupName, setGroupName] = useState<string | null>(null);
   const [ownerGroup, setOwnerGroup] = useState<GroupListItem | null>(null);
@@ -88,6 +92,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
 
   const onOwnerUnauthorized = useCallback(() => {
     clearStoredAuthToken();
+    setToken(null);
     router.replace(loginHref(groupPath));
   }, [groupPath, router]);
 
