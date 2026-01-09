@@ -142,7 +142,7 @@ export default function TagsClient() {
         {q ? (
           <button
             type="button"
-            onClick={() => applyQ("")}
+            onClick={() => applyQ("", sort)}
             className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
             Clear
