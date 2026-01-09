@@ -11,6 +11,7 @@ import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
 import { formatWhen } from "@/lib/formatWhen";
 import { useHybridList } from "@/lib/hybridList";
+import { normalizeTag } from "@/lib/p5Discoverability";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import StudioDetailsEditor from "./StudioDetailsEditor";
@@ -93,6 +94,48 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+function normalizeTagList(raw: string[] | null | undefined): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const it of raw) {
+    if (typeof it !== "string") continue;
+    const normalized = normalizeTag(it);
+    if (!normalized) continue;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function parseTagDraft(draft: string): { tags: string[]; hadInvalid: boolean } {
+  const parts = draft
+    .split(",")
+    .map((it) => it.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return { tags: [], hadInvalid: false };
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let hadInvalid = false;
+
+  for (const part of parts) {
+    const normalized = normalizeTag(part);
+    if (!normalized) {
+      hadInvalid = true;
+      continue;
+    }
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length >= 10) break;
+  }
+
+  return { tags: out, hadInvalid };
+}
+
 export default function StudioClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -125,6 +168,8 @@ export default function StudioClient() {
   const [detailsOverrideById, setDetailsOverrideById] = useState<
     Record<string, { title: string; description: string }>
   >({});
+  const [bulkTagsMode, setBulkTagsMode] = useState<"append" | "remove" | "replace">("append");
+  const [bulkTagsDraft, setBulkTagsDraft] = useState("");
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -408,6 +453,280 @@ export default function StudioClient() {
     }
   }, [authHeader, bulkBusy, deleteVideo, deletedIds, selectedIds, toast]);
 
+  const onBulkEditTags = useCallback(async () => {
+    if (!authHeader) return;
+    if (bulkBusy) return;
+
+    const ids = selectedIds.filter((id) => !deletedIds[id]);
+    if (ids.length === 0) {
+      toast({ variant: "info", title: "No videos selected." });
+      return;
+    }
+
+    const parsed = parseTagDraft(bulkTagsDraft);
+    if (parsed.tags.length === 0) {
+      toast({ variant: "error", title: "Enter at least one tag." });
+      return;
+    }
+    if (parsed.hadInvalid) {
+      toast({ variant: "info", title: "Some invalid tags were ignored." });
+    }
+
+    setBulkBusy(true);
+    setError(null);
+
+    const itemById = new Map(items.map((it) => [it.videoId, it]));
+    const queue = [...ids];
+
+    let updated = 0;
+    let skipped = 0;
+    let failed = 0;
+    let aborted = false;
+
+    const workers = Array.from({ length: Math.min(3, queue.length) }).map(async () => {
+      while (queue.length > 0) {
+        if (aborted) return;
+        const id = queue.shift();
+        if (!id) return;
+
+        const currentItem = itemById.get(id) ?? null;
+        const currentRaw = tagsOverrideById[id] ?? (Array.isArray(currentItem?.tags) ? currentItem?.tags : null);
+        const current = normalizeTagList(currentRaw);
+        const draftTags = parsed.tags;
+
+        const next = (() => {
+          if (bulkTagsMode === "replace") return normalizeTagList(draftTags);
+          if (bulkTagsMode === "remove") return current.filter((t) => !draftTags.includes(t));
+
+          const merged: string[] = [];
+          const seen = new Set<string>();
+          for (const t of current) {
+            if (seen.has(t)) continue;
+            seen.add(t);
+            merged.push(t);
+            if (merged.length >= 10) return merged;
+          }
+          for (const t of draftTags) {
+            if (seen.has(t)) continue;
+            seen.add(t);
+            merged.push(t);
+            if (merged.length >= 10) break;
+          }
+          return merged;
+        })();
+
+        if (next.length === current.length && next.every((t, i) => t === current[i])) {
+          skipped += 1;
+          continue;
+        }
+
+        try {
+          const res = await fetch(apiPath(`/v1/me/videos/${encodeURIComponent(id)}`), {
+            method: "PATCH",
+            headers: {
+              accept: "application/json",
+              "content-type": "application/json",
+              Authorization: authHeader,
+            },
+            body: JSON.stringify({ tags: next }),
+          });
+
+          if (res.status === 401 || res.status === 403) {
+            aborted = true;
+            onUnauthorized();
+            return;
+          }
+
+          if (!res.ok) {
+            failed += 1;
+            continue;
+          }
+
+          updated += 1;
+          setTagsOverrideById((prev) => ({ ...prev, [id]: next }));
+        } catch {
+          failed += 1;
+        }
+      }
+    });
+
+    try {
+      await Promise.all(workers);
+      toast({
+        variant: failed ? "error" : "success",
+        title: "Bulk tag edit finished.",
+        description: [`${updated} updated`, skipped ? `${skipped} skipped` : null, failed ? `${failed} failed` : null]
+          .filter(Boolean)
+          .join(" · "),
+        durationMs: failed ? 7_000 : 4_000,
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [
+    authHeader,
+    bulkBusy,
+    bulkTagsDraft,
+    bulkTagsMode,
+    deletedIds,
+    items,
+    onUnauthorized,
+    selectedIds,
+    tagsOverrideById,
+    toast,
+  ]);
+
+  const onBulkRequestPublish = useCallback(
+    async (action: "publish" | "unpublish") => {
+      if (!authHeader) return;
+      if (bulkBusy) return;
+
+      const ids = selectedIds.filter((id) => !deletedIds[id]);
+      if (ids.length === 0) {
+        toast({ variant: "info", title: "No videos selected." });
+        return;
+      }
+
+      if (
+        !confirm(
+          action === "publish"
+            ? `Request publish for ${ids.length} selected video(s)?`
+            : `Request unpublish for ${ids.length} selected video(s)?`,
+        )
+      ) {
+        return;
+      }
+
+      const itemById = new Map(items.map((it) => [it.videoId, it]));
+      const queue = [...ids];
+
+      let requested = 0;
+      let skipped = 0;
+      let failed = 0;
+      let aborted = false;
+      let notAvailable = false;
+
+      setBulkBusy(true);
+      setError(null);
+
+      const workers = Array.from({ length: Math.min(3, queue.length) }).map(async () => {
+        while (queue.length > 0) {
+          if (aborted) return;
+          const id = queue.shift();
+          if (!id) return;
+
+          const currentItem = itemById.get(id) ?? null;
+          if (!currentItem) {
+            skipped += 1;
+            continue;
+          }
+
+          if (action === "publish" && currentItem.status !== "ready") {
+            skipped += 1;
+            continue;
+          }
+          if (action === "unpublish" && currentItem.status !== "published") {
+            skipped += 1;
+            continue;
+          }
+
+          const requestOverride = publishRequestOverrideById[id] ?? null;
+          const requestStatusRaw = (requestOverride?.status ?? currentItem.publishRequestStatus ?? "")
+            .trim()
+            .toLowerCase();
+          const requestPending =
+            Boolean(requestStatusRaw && requestStatusRaw !== "none") &&
+            (requestStatusRaw.includes("pending") || requestStatusRaw.includes("requested"));
+          if (requestPending) {
+            skipped += 1;
+            continue;
+          }
+
+          const endpoint =
+            action === "publish"
+              ? `/v1/me/videos/${encodeURIComponent(id)}/request-publish`
+              : `/v1/me/videos/${encodeURIComponent(id)}/request-unpublish`;
+
+          try {
+            const res = await fetch(apiPath(endpoint), {
+              method: "POST",
+              headers: { accept: "application/json", Authorization: authHeader },
+            });
+
+            if (res.status === 401 || res.status === 403) {
+              aborted = true;
+              onUnauthorized();
+              return;
+            }
+
+            if (res.status === 404) {
+              notAvailable = true;
+              aborted = true;
+              return;
+            }
+
+            if (!res.ok) {
+              failed += 1;
+              continue;
+            }
+
+            requested += 1;
+            const now = new Date().toISOString();
+            setPublishRequestOverrideById((prev) => ({
+              ...prev,
+              [id]: {
+                status: action === "publish" ? "pending_publish" : "pending_unpublish",
+                requestedAt: now,
+              },
+            }));
+          } catch {
+            failed += 1;
+          }
+        }
+      });
+
+      try {
+        await Promise.all(workers);
+
+        if (notAvailable) {
+          toast({
+            variant: "info",
+            title: "Publish requests not available yet.",
+            description: "This server doesn’t support creator-initiated publish requests yet.",
+          });
+          return;
+        }
+
+        toast({
+          variant: failed ? "error" : "success",
+          title: action === "publish" ? "Bulk publish request finished." : "Bulk unpublish request finished.",
+          description: [
+            `${requested} requested`,
+            skipped ? `${skipped} skipped` : null,
+            failed ? `${failed} failed` : null,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          durationMs: failed ? 7_000 : 4_000,
+        });
+
+        if (requested > 0) setReloadNonce((n) => n + 1);
+      } finally {
+        setBulkBusy(false);
+      }
+    },
+    [
+      authHeader,
+      bulkBusy,
+      deletedIds,
+      items,
+      onUnauthorized,
+      publishRequestOverrideById,
+      selectedIds,
+      toast,
+    ],
+  );
+
   if (!authChecked) {
     return <div className={cx("h-44", ui.skeleton)} />;
   }
@@ -520,6 +839,76 @@ export default function StudioClient() {
           </button>
         </div>
       </div>
+
+      {selectedIds.length > 0 ? (
+        <div className="rounded-2xl border border-border bg-surface p-4">
+          <div className="grid gap-4 lg:grid-cols-2">
+            <div className="space-y-3">
+              <div className="text-sm font-medium">Bulk tags</div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <select
+                  value={bulkTagsMode}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setBulkTagsMode(raw === "remove" || raw === "replace" ? raw : "append");
+                  }}
+                  className={cx(ui.control.base, "h-10 sm:w-40")}
+                  disabled={bulkBusy}
+                  aria-label="Bulk tag edit mode"
+                >
+                  <option value="append">Append</option>
+                  <option value="remove">Remove</option>
+                  <option value="replace">Replace</option>
+                </select>
+                <input
+                  value={bulkTagsDraft}
+                  onChange={(e) => setBulkTagsDraft(e.target.value)}
+                  placeholder="Tags (comma-separated)…"
+                  className={cx(ui.control.base, "h-10 sm:flex-1")}
+                  disabled={bulkBusy}
+                />
+                <button
+                  type="button"
+                  onClick={() => void onBulkEditTags()}
+                  disabled={bulkBusy}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  {bulkBusy ? "Working…" : "Apply"}
+                </button>
+              </div>
+              <div className="text-xs text-muted-foreground">
+                Max 10 tags · 1–24 chars · normalized lowercase
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div className="text-sm font-medium">Bulk publish requests</div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onBulkRequestPublish("publish")}
+                  disabled={bulkBusy}
+                  className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                >
+                  {bulkBusy ? "Working…" : "Request publish"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onBulkRequestPublish("unpublish")}
+                  disabled={bulkBusy}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  {bulkBusy ? "Working…" : "Request unpublish"}
+                </button>
+              </div>
+              <div className="text-xs text-muted-foreground">
+                Only <span className="text-foreground">Ready</span> videos can request publish; only{" "}
+                <span className="text-foreground">Published</span> videos can request unpublish.
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {error ? <ErrorState title="Studio error" message={error} /> : null}
 
