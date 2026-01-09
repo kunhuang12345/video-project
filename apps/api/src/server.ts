@@ -25,6 +25,11 @@ const tagValueSchema = z
   .transform((s) => s.toLowerCase());
 const tagParamsSchema = z.object({ tag: tagValueSchema });
 const videoTagsPatchBodySchema = z.object({ tags: z.array(tagValueSchema).max(10) });
+const meVideoPatchBodySchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().trim().max(5000).optional(),
+  tags: z.array(tagValueSchema).max(10).optional()
+});
 
 type VideoRow = {
   id: string;
@@ -1200,8 +1205,8 @@ export function buildServer(deps: AppDeps) {
 	    if (!user) return;
 
 	    const { videoId } = videoIdParamsSchema.parse(req.params);
-	    const body = videoTagsPatchBodySchema.parse(req.body ?? {});
-	    const tags = dedupeTags(body.tags);
+	    const body = meVideoPatchBodySchema.parse(req.body ?? {});
+	    const tags = body.tags ? dedupeTags(body.tags) : null;
 
 	    const { rows } = await deps.pool.query<{ created_by_user_id: string | null }>(
 	      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
@@ -1211,20 +1216,49 @@ export function buildServer(deps: AppDeps) {
 	    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
 	    if (row.created_by_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
 
+	    let outTitle = "";
+	    let outDescription = "";
+	    let outTags: string[] = [];
+
 	    await deps.pool.query("BEGIN");
 	    try {
-	      await deps.pool.query(`DELETE FROM video_tags WHERE video_id = $1`, [videoId]);
-	      if (tags.length) {
-	        await deps.pool.query(`INSERT INTO video_tags (video_id, tag) SELECT $1, unnest($2::text[])`, [videoId, tags]);
+	      if (tags !== null) {
+	        await deps.pool.query(`DELETE FROM video_tags WHERE video_id = $1`, [videoId]);
+	        if (tags.length) {
+	          await deps.pool.query(`INSERT INTO video_tags (video_id, tag) SELECT $1, unnest($2::text[])`, [videoId, tags]);
+	        }
+	        outTags = tags;
+	      } else {
+	        const { rows: tagRows } = await deps.pool.query<{ tag: string }>(
+	          `SELECT tag FROM video_tags WHERE video_id = $1 ORDER BY tag ASC`,
+	          [videoId]
+	        );
+	        outTags = tagRows.map((r) => r.tag);
 	      }
-	      await deps.pool.query(`UPDATE videos SET updated_at = now() WHERE id = $1`, [videoId]);
+
+	      const { rows: updatedRows } = await deps.pool.query<{ title: string; description: string }>(
+	        `
+	          UPDATE videos
+	          SET title = COALESCE($2::text, title),
+	              description = COALESCE($3::text, description),
+	              updated_at = now()
+	          WHERE id = $1
+	          RETURNING title, description
+	        `,
+	        [videoId, body.title ?? null, body.description ?? null]
+	      );
+	      const updated = updatedRows[0];
+	      if (!updated) throw new Error("NOT_FOUND");
+	      outTitle = updated.title;
+	      outDescription = updated.description;
+
 	      await deps.pool.query("COMMIT");
 	    } catch (err) {
 	      await deps.pool.query("ROLLBACK");
 	      throw err;
 	    }
 
-	    return reply.code(200).send({ ok: true, videoId, tags });
+	    return reply.code(200).send({ ok: true, videoId, title: outTitle, description: outDescription, tags: outTags });
 	  });
 
 		  app.get("/v1/videos", async (req, reply) => {
@@ -1822,6 +1856,35 @@ export function buildServer(deps: AppDeps) {
       bucket: row.bucket,
       key: row.object_key,
       responseContentType: row.content_type || "video/mp4",
+      expiresInSeconds: 60 * 60
+    });
+
+    return { url: signed.url, expiresAt: signed.expiresAt };
+  });
+
+  app.get("/v1/videos/:videoId/download-url", async (req, reply) => {
+    const { videoId } = videoIdParamsSchema.parse(req.params);
+
+    const { rows } = await deps.pool.query<VideoFileRow>(
+      `
+        SELECT bucket, object_key, content_type
+        FROM video_files
+        WHERE video_id = $1
+        LIMIT 1
+      `,
+      [videoId]
+    );
+    const row = rows[0];
+    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    const exists = await objectExists(deps.s3.internal, row.bucket, row.object_key);
+    if (!exists) return reply.code(409).send({ error: "OBJECT_MISSING" });
+
+    const signed = await presignGet(deps.s3.public, {
+      bucket: row.bucket,
+      key: row.object_key,
+      responseContentType: row.content_type || "video/mp4",
+      responseContentDisposition: "attachment",
       expiresInSeconds: 60 * 60
     });
 
