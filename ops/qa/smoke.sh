@@ -91,6 +91,13 @@ EXPECT_ITER3_FEATURED="${EXPECT_ITER3_FEATURED:-0}"
 EXPECT_ITER3_ADMIN_FEATURED="${EXPECT_ITER3_ADMIN_FEATURED:-0}"
 EXPECT_ITER3_PLAYLISTS="${EXPECT_ITER3_PLAYLISTS:-0}"
 
+# Iteration 4 opt-in gates (disabled by default).
+EXPECT_ITER4_PLAYLIST_VISIBILITY="${EXPECT_ITER4_PLAYLIST_VISIBILITY:-0}"
+EXPECT_ITER4_NEW_RELEASES="${EXPECT_ITER4_NEW_RELEASES:-0}"
+EXPECT_ITER4_TAG_BUNDLES="${EXPECT_ITER4_TAG_BUNDLES:-0}"
+EXPECT_ITER4_FEATURED_VIDEO="${EXPECT_ITER4_FEATURED_VIDEO:-0}"
+EXPECT_ITER4_MODERATION_HIDE="${EXPECT_ITER4_MODERATION_HIDE:-0}"
+
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
@@ -367,6 +374,11 @@ echo "EXPECT_ITER3_USER_TOP_TAGS=${EXPECT_ITER3_USER_TOP_TAGS}"
 echo "EXPECT_ITER3_FEATURED=${EXPECT_ITER3_FEATURED}"
 echo "EXPECT_ITER3_ADMIN_FEATURED=${EXPECT_ITER3_ADMIN_FEATURED}"
 echo "EXPECT_ITER3_PLAYLISTS=${EXPECT_ITER3_PLAYLISTS}"
+echo "EXPECT_ITER4_PLAYLIST_VISIBILITY=${EXPECT_ITER4_PLAYLIST_VISIBILITY}"
+echo "EXPECT_ITER4_NEW_RELEASES=${EXPECT_ITER4_NEW_RELEASES}"
+echo "EXPECT_ITER4_TAG_BUNDLES=${EXPECT_ITER4_TAG_BUNDLES}"
+echo "EXPECT_ITER4_FEATURED_VIDEO=${EXPECT_ITER4_FEATURED_VIDEO}"
+echo "EXPECT_ITER4_MODERATION_HIDE=${EXPECT_ITER4_MODERATION_HIDE}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -1851,6 +1863,266 @@ if [ "${EXPECT_ITER3_PLAYLISTS}" = "1" ]; then
   curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${group_id}" -H "${auth_header}" >/dev/null
 fi
 
+########################################
+# Iter-4 opt-in gates (API-stability only)
+########################################
+
+if [ "${EXPECT_ITER4_PLAYLIST_VISIBILITY}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER4_PLAYLIST_VISIBILITY=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-4 playlist visibility (opt-in): groups.visibility private|unlisted|public + no-leak discovery"
+
+  stamp="$(date +%s)"
+
+  g_private_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"qa-smoke-iter4-private-${stamp}\",\"visibility\":\"private\"}")"
+  g_private_id="$(extract_json_string groupId "${g_private_json}")"
+  [ -n "${g_private_id}" ] || { echo "❌ iter4 visibility: could not extract groupId (private)" >&2; echo "${g_private_json}" >&2; exit 1; }
+  printf '%s' "${g_private_json}" | tr -d '\n' | grep -q '"visibility":"private"' || {
+    echo "❌ iter4 visibility: expected create private group to return visibility=private" >&2
+    echo "${g_private_json}" >&2
+    exit 1
+  }
+
+  g_unlisted_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"qa-smoke-iter4-unlisted-${stamp}\",\"visibility\":\"unlisted\"}")"
+  g_unlisted_id="$(extract_json_string groupId "${g_unlisted_json}")"
+  [ -n "${g_unlisted_id}" ] || { echo "❌ iter4 visibility: could not extract groupId (unlisted)" >&2; echo "${g_unlisted_json}" >&2; exit 1; }
+
+  g_public_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"qa-smoke-iter4-public-${stamp}\",\"visibility\":\"public\"}")"
+  g_public_id="$(extract_json_string groupId "${g_public_json}")"
+  [ -n "${g_public_id}" ] || { echo "❌ iter4 visibility: could not extract groupId (public)" >&2; echo "${g_public_json}" >&2; exit 1; }
+
+  # Ensure public/unlisted visibility checks run against groups that contain at least one published video.
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${g_private_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${g_unlisted_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${g_public_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+
+  [ "$(http_code "${API_BASE_URL}/v1/groups/${g_private_id}")" = "404" ] || {
+    echo "❌ iter4 visibility: expected 404 for anonymous GET /v1/groups/:id (private)" >&2
+    exit 1
+  }
+  [ "$(http_code "${API_BASE_URL}/v1/groups/${g_unlisted_id}")" = "200" ] || {
+    echo "❌ iter4 visibility: expected 200 for anonymous GET /v1/groups/:id (unlisted)" >&2
+    exit 1
+  }
+  [ "$(http_code "${API_BASE_URL}/v1/groups/${g_public_id}")" = "200" ] || {
+    echo "❌ iter4 visibility: expected 200 for anonymous GET /v1/groups/:id (public)" >&2
+    exit 1
+  }
+
+  g_list_json="$(curl -fsS "${API_BASE_URL}/v1/groups?limit=200")"
+  if printf '%s' "${g_list_json}" | grep -q "\"groupId\":\"${g_private_id}\""; then
+    echo "❌ iter4 visibility: private group must not appear in public list" >&2
+    echo "${g_list_json}" >&2
+    exit 1
+  fi
+  if printf '%s' "${g_list_json}" | grep -q "\"groupId\":\"${g_unlisted_id}\""; then
+    echo "❌ iter4 visibility: unlisted group must not appear in public list" >&2
+    echo "${g_list_json}" >&2
+    exit 1
+  fi
+  printf '%s' "${g_list_json}" | grep -q "\"groupId\":\"${g_public_id}\"" || {
+    echo "❌ iter4 visibility: public group must appear in public list" >&2
+    echo "${g_list_json}" >&2
+    exit 1
+  }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_private_id}" -H "${auth_header}" >/dev/null
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_unlisted_id}" -H "${auth_header}" >/dev/null
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_public_id}" -H "${auth_header}" >/dev/null
+fi
+
+if [ "${EXPECT_ITER4_NEW_RELEASES}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER4_NEW_RELEASES=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-4 new releases (opt-in): GET /v1/videos?publishedWithinDays=7 + cursor binding + BAD_CURSOR"
+
+  nr_vid="$(create_ready_video "qa-smoke-iter4-new-releases-$(date +%s)")" || exit 1
+  admin_curl -X POST "${API_BASE_URL}/v1/videos/${nr_vid}/publish" >/dev/null
+
+  out="${tmpdir}/iter4.new-releases.list.json"
+  code="$(fetch_code_and_body "${out}" "${API_BASE_URL}/v1/videos?publishedWithinDays=7&limit=1")"
+  if [ "${code}" != "200" ]; then
+    echo "❌ iter4 new releases: expected 200, got ${code}" >&2
+    cat "${out}" >&2 || true
+    exit 1
+  fi
+  body="$(cat "${out}")"
+  cursor="$(extract_json_string nextCursor "${body}")"
+  if [ -z "${cursor}" ]; then
+    echo "❌ iter4 new releases: expected nextCursor to be present (need >=2 items for limit=1)" >&2
+    echo "${body}" >&2
+    exit 1
+  fi
+
+  ok_code="$(http_code "${API_BASE_URL}/v1/videos?publishedWithinDays=7&limit=1&cursor=${cursor}")"
+  [ "${ok_code}" = "200" ] || { echo "❌ iter4 new releases: expected 200 when reusing cursor with same filter, got ${ok_code}" >&2; exit 1; }
+
+  p7_expect_bad_cursor "iter4 new releases cursor mismatch" "${tmpdir}/iter4.new-releases.badcursor.json" \
+    "${API_BASE_URL}/v1/videos?publishedWithinDays=8&limit=1&cursor=${cursor}"
+
+  [ "$(http_code "${API_BASE_URL}/v1/videos?publishedWithinDays=0")" = "400" ] || {
+    echo "❌ iter4 new releases: expected 400 for publishedWithinDays=0" >&2
+    exit 1
+  }
+
+  admin_curl -X DELETE "${API_BASE_URL}/v1/admin/videos/${nr_vid}" >/dev/null
+fi
+
+if [ "${EXPECT_ITER4_TAG_BUNDLES}" = "1" ]; then
+  echo "▶ Iter-4 tag bundles (opt-in): public list + admin CRUD + validation"
+
+  stamp="$(date +%s)"
+  create_json="$(admin_curl -X POST "${API_BASE_URL}/v1/admin/tag-bundles" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"qa-smoke-iter4-bundle-${stamp}\",\"description\":\"smoke\",\"tags\":[\"travel\",\"Travel\",\"music\",\"travel\"]}")"
+  bundle_id="$(extract_json_string bundleId "${create_json}")"
+  [ -n "${bundle_id}" ] || { echo "❌ iter4 tag bundles: could not extract bundleId" >&2; echo "${create_json}" >&2; exit 1; }
+
+  admin_list_json="$(admin_curl "${API_BASE_URL}/v1/admin/tag-bundles")"
+  printf '%s' "${admin_list_json}" | grep -q "\"bundleId\":\"${bundle_id}\"" || {
+    echo "❌ iter4 tag bundles: expected created bundle to appear in admin list" >&2
+    echo "${admin_list_json}" >&2
+    exit 1
+  }
+
+  public_list_json="$(curl -fsS "${API_BASE_URL}/v1/tag-bundles")"
+  printf '%s' "${public_list_json}" | grep -q "\"bundleId\":\"${bundle_id}\"" || {
+    echo "❌ iter4 tag bundles: expected created bundle to appear in public list" >&2
+    echo "${public_list_json}" >&2
+    exit 1
+  }
+  printf '%s' "${public_list_json}" | grep -q "\"travel\"" || { echo "❌ iter4 tag bundles: expected normalized tags to include 'travel'" >&2; echo "${public_list_json}" >&2; exit 1; }
+  printf '%s' "${public_list_json}" | grep -q "\"music\"" || { echo "❌ iter4 tag bundles: expected tags to include 'music'" >&2; echo "${public_list_json}" >&2; exit 1; }
+
+  bad_tags=""
+  i=1
+  while [ "${i}" -le 21 ]; do
+    if [ -n "${bad_tags}" ]; then bad_tags="${bad_tags},"; fi
+    bad_tags="${bad_tags}\"t${i}\""
+    i=$((i + 1))
+  done
+  too_many_code="$(admin_http_code -X POST "${API_BASE_URL}/v1/admin/tag-bundles" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"qa-smoke-iter4-too-many-${stamp}\",\"tags\":[${bad_tags}]}")"
+  [ "${too_many_code}" = "400" ] || { echo "❌ iter4 tag bundles: expected 400 for >20 tags, got ${too_many_code}" >&2; exit 1; }
+
+  reorder_code="$(admin_http_code -X PATCH "${API_BASE_URL}/v1/admin/tag-bundles/${bundle_id}" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"position":0}')"
+  [ "${reorder_code}" = "200" ] || { echo "❌ iter4 tag bundles: expected 200 for reorder PATCH, got ${reorder_code}" >&2; exit 1; }
+
+  admin_curl -X DELETE "${API_BASE_URL}/v1/admin/tag-bundles/${bundle_id}" >/dev/null
+fi
+
+if [ "${EXPECT_ITER4_FEATURED_VIDEO}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER4_FEATURED_VIDEO=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-4 featured video (opt-in): PATCH /v1/profile/me featuredVideoId + GET /v1/users/:id includes"
+
+  me_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/profile/me")"
+  me_uid="$(extract_json_string userId "${me_json}")"
+  [ -n "${me_uid}" ] || { echo "❌ iter4 featured video: could not extract userId from /v1/profile/me" >&2; echo "${me_json}" >&2; exit 1; }
+
+  set_code="$(http_code -X PATCH "${API_BASE_URL}/v1/profile/me" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"featuredVideoId\":\"${video_id}\"}")"
+  [ "${set_code}" = "200" ] || { echo "❌ iter4 featured video: expected 200 setting featuredVideoId, got ${set_code}" >&2; exit 1; }
+
+  user_json="$(curl -fsS "${API_BASE_URL}/v1/users/${me_uid}")"
+  printf '%s' "${user_json}" | grep -q "\"featuredVideoId\":\"${video_id}\"" || {
+    echo "❌ iter4 featured video: expected GET /v1/users/:id to include featuredVideoId" >&2
+    echo "${user_json}" >&2
+    exit 1
+  }
+
+  missing_code="$(http_code -X PATCH "${API_BASE_URL}/v1/profile/me" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"featuredVideoId":"00000000-0000-4000-8000-000000000099"}')"
+  [ "${missing_code}" = "404" ] || { echo "❌ iter4 featured video: expected 404 for missing featuredVideoId, got ${missing_code}" >&2; exit 1; }
+
+  nonpub_vid="$(create_ready_video "qa-smoke-iter4-featured-nonpub-$(date +%s)")" || exit 1
+  nonpub_code="$(http_code -X PATCH "${API_BASE_URL}/v1/profile/me" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"featuredVideoId\":\"${nonpub_vid}\"}")"
+  [ "${nonpub_code}" = "400" ] || { echo "❌ iter4 featured video: expected 400 for non-published featuredVideoId, got ${nonpub_code}" >&2; exit 1; }
+  admin_curl -X DELETE "${API_BASE_URL}/v1/admin/videos/${nonpub_vid}" >/dev/null
+
+  curl -fsS -X PATCH "${API_BASE_URL}/v1/profile/me" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"featuredVideoId":null}' >/dev/null
+fi
+
+if [ "${EXPECT_ITER4_MODERATION_HIDE}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER4_MODERATION_HIDE=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-4 moderation hide (opt-in): admin hide/unhide for videos+groups + public exclusion + 404 no-leak"
+
+  hide_vid_code="$(admin_http_code -X POST "${API_BASE_URL}/v1/admin/videos/${video_id}/hide" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"reason":"smoke"}')"
+  [ "${hide_vid_code}" = "200" ] || { echo "❌ iter4 moderation: expected 200 hiding video, got ${hide_vid_code}" >&2; exit 1; }
+
+  [ "$(http_code "${API_BASE_URL}/v1/videos/${video_id}")" = "404" ] || { echo "❌ iter4 moderation: expected 404 for public GET /v1/videos/:id when hidden" >&2; exit 1; }
+  [ "$(http_code "${API_BASE_URL}/v1/videos/${video_id}/playback-url")" = "404" ] || { echo "❌ iter4 moderation: expected 404 for playback-url when hidden" >&2; exit 1; }
+  if curl -fsS "${API_BASE_URL}/v1/videos?limit=200" | grep -q "\"videoId\":\"${video_id}\""; then
+    echo "❌ iter4 moderation: expected hidden video to be excluded from public list" >&2
+    exit 1
+  fi
+
+  unhide_vid_code="$(admin_http_code -X POST "${API_BASE_URL}/v1/admin/videos/${video_id}/unhide" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{}')"
+  [ "${unhide_vid_code}" = "200" ] || { echo "❌ iter4 moderation: expected 200 unhiding video, got ${unhide_vid_code}" >&2; exit 1; }
+  [ "$(http_code "${API_BASE_URL}/v1/videos/${video_id}")" = "200" ] || { echo "❌ iter4 moderation: expected 200 for public GET /v1/videos/:id after unhide" >&2; exit 1; }
+
+  stamp="$(date +%s)"
+  g_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"qa-smoke-iter4-hide-group-${stamp}\",\"visibility\":\"public\"}")"
+  g_id="$(extract_json_string groupId "${g_json}")"
+  [ -n "${g_id}" ] || { echo "❌ iter4 moderation: could not extract groupId" >&2; echo "${g_json}" >&2; exit 1; }
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${g_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+
+  [ "$(http_code "${API_BASE_URL}/v1/groups/${g_id}")" = "200" ] || { echo "❌ iter4 moderation: expected 200 for public GET /v1/groups/:id before hide" >&2; exit 1; }
+
+  hide_group_code="$(admin_http_code -X POST "${API_BASE_URL}/v1/admin/groups/${g_id}/hide" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"reason":"smoke"}')"
+  [ "${hide_group_code}" = "200" ] || { echo "❌ iter4 moderation: expected 200 hiding group, got ${hide_group_code}" >&2; exit 1; }
+
+  [ "$(http_code "${API_BASE_URL}/v1/groups/${g_id}")" = "404" ] || { echo "❌ iter4 moderation: expected 404 for public GET /v1/groups/:id when hidden" >&2; exit 1; }
+  if curl -fsS "${API_BASE_URL}/v1/groups?limit=200" | grep -q "\"groupId\":\"${g_id}\""; then
+    echo "❌ iter4 moderation: expected hidden group to be excluded from public list" >&2
+    exit 1
+  fi
+
+  unhide_group_code="$(admin_http_code -X POST "${API_BASE_URL}/v1/admin/groups/${g_id}/unhide" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{}')"
+  [ "${unhide_group_code}" = "200" ] || { echo "❌ iter4 moderation: expected 200 unhiding group, got ${unhide_group_code}" >&2; exit 1; }
+  [ "$(http_code "${API_BASE_URL}/v1/groups/${g_id}")" = "200" ] || { echo "❌ iter4 moderation: expected 200 for public GET /v1/groups/:id after unhide" >&2; exit 1; }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_id}" -H "${auth_header}" >/dev/null
+fi
+
 if [ "${EXPECT_ITER1_TAGS}" = "1" ]; then
   if [ -z "${auth_header}" ]; then
     echo "❌ EXPECT_ITER1_TAGS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
@@ -2036,7 +2308,7 @@ if [ "${EXPECT_P7_GROUP_COVER}" = "1" ]; then
 
   group_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
     -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
-    -d "{\"name\":\"${group_name}\"}")"
+    -d "{\"name\":\"${group_name}\",\"visibility\":\"public\"}")"
   group_id="$(extract_json_string groupId "${group_json}")"
   if [ -z "${group_id}" ]; then
     echo "❌ could not extract groupId from create group response" >&2

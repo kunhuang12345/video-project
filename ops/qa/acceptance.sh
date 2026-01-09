@@ -53,6 +53,11 @@ Optional:
   --iter3-featured Enable Iter-3 featured shelf API gate in smoke (GET /v1/featured).
   --iter3-admin-featured Enable Iter-3 featured admin API gate in smoke (GET/PUT /v1/admin/featured).
   --iter3-playlists Enable Iter-3 playlists rule gate in smoke (allow saving published non-owned videos into groups).
+  --iter4-playlist-visibility Enable Iter-4 playlist visibility gate in smoke (groups.visibility private|unlisted|public).
+  --iter4-new-releases Enable Iter-4 new releases filter gate in smoke (GET /v1/videos?publishedWithinDays=7 + cursor binding).
+  --iter4-tag-bundles Enable Iter-4 tag bundles gate in smoke (GET /v1/tag-bundles + admin CRUD under /v1/admin/tag-bundles).
+  --iter4-featured-video Enable Iter-4 channel featured video gate in smoke (PATCH /v1/profile/me featuredVideoId + GET /v1/users/:id includes).
+  --iter4-moderation-hide Enable Iter-4 moderation hide/unhide gate in smoke (admin hide/unhide for videos+groups + public 404/exclusion).
   --no-build     Skip --build on bring-up.
   --no-up        Skip bring-up (assume stack already running; script will not start/modify services).
 
@@ -101,6 +106,11 @@ ITER3_USER_TOP_TAGS=0
 ITER3_FEATURED=0
 ITER3_ADMIN_FEATURED=0
 ITER3_PLAYLISTS=0
+ITER4_PLAYLIST_VISIBILITY=0
+ITER4_NEW_RELEASES=0
+ITER4_TAG_BUNDLES=0
+ITER4_FEATURED_VIDEO=0
+ITER4_MODERATION_HIDE=0
 NO_BUILD=0
 NO_UP=0
 ENV_FILE=""
@@ -161,6 +171,11 @@ while [[ $# -gt 0 ]]; do
     --iter3-featured) ITER3_FEATURED=1; shift ;;
     --iter3-admin-featured) ITER3_ADMIN_FEATURED=1; shift ;;
     --iter3-playlists) ITER3_PLAYLISTS=1; shift ;;
+    --iter4-playlist-visibility) ITER4_PLAYLIST_VISIBILITY=1; shift ;;
+    --iter4-new-releases) ITER4_NEW_RELEASES=1; shift ;;
+    --iter4-tag-bundles) ITER4_TAG_BUNDLES=1; shift ;;
+    --iter4-featured-video) ITER4_FEATURED_VIDEO=1; shift ;;
+    --iter4-moderation-hide) ITER4_MODERATION_HIDE=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --no-up) NO_UP=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -461,6 +476,21 @@ if [[ "$ITER3_ADMIN_FEATURED" == "1" ]]; then
 fi
 if [[ "$ITER3_PLAYLISTS" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_ITER3_PLAYLISTS=1")
+fi
+if [[ "$ITER4_PLAYLIST_VISIBILITY" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER4_PLAYLIST_VISIBILITY=1")
+fi
+if [[ "$ITER4_NEW_RELEASES" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER4_NEW_RELEASES=1")
+fi
+if [[ "$ITER4_TAG_BUNDLES" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER4_TAG_BUNDLES=1")
+fi
+if [[ "$ITER4_FEATURED_VIDEO" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER4_FEATURED_VIDEO=1")
+fi
+if [[ "$ITER4_MODERATION_HIDE" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER4_MODERATION_HIDE=1")
 fi
 
 if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" || "$P7_ADMIN" == "1" ) ]]; then

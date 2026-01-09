@@ -490,11 +490,12 @@ export function buildServer(deps: AppDeps) {
       display_name: string | null;
       bio: string | null;
       links_json: unknown | null;
+      featured_video_id: string | null;
       avatar_bucket: string | null;
       avatar_object_key: string | null;
       avatar_content_type: string | null;
     }>(
-      `SELECT email, display_name, bio, links_json, avatar_bucket, avatar_object_key, avatar_content_type FROM users WHERE id = $1 LIMIT 1`,
+      `SELECT email, display_name, bio, links_json, featured_video_id, avatar_bucket, avatar_object_key, avatar_content_type FROM users WHERE id = $1 LIMIT 1`,
       [user.userId]
     );
     const row = rows[0];
@@ -517,6 +518,7 @@ export function buildServer(deps: AppDeps) {
 	      displayName: row.display_name,
 	      bio: row.bio,
 	      links: Array.isArray(row.links_json) ? row.links_json : [],
+	      featuredVideoId: row.featured_video_id,
 	      avatarUrl
 	    });
 	  });
@@ -529,6 +531,7 @@ export function buildServer(deps: AppDeps) {
 	      display_name: string | null;
 	      bio: string | null;
 	      links_json: unknown | null;
+	      featured_video_id: string | null;
 	      avatar_bucket: string | null;
 	      avatar_object_key: string | null;
 	      avatar_content_type: string | null;
@@ -539,11 +542,13 @@ export function buildServer(deps: AppDeps) {
 	               u.display_name,
 	               u.bio,
 	               u.links_json,
+	               fv.id AS featured_video_id,
 	               u.avatar_bucket,
 	               u.avatar_object_key,
 	               u.avatar_content_type,
-	               (SELECT count(*)::int FROM videos v WHERE v.created_by_user_id = u.id AND v.status = 'published') AS published_video_count
+	               (SELECT count(*)::int FROM videos v WHERE v.created_by_user_id = u.id AND v.status = 'published' AND v.hidden_at IS NULL) AS published_video_count
 	        FROM users u
+	        LEFT JOIN videos fv ON fv.id = u.featured_video_id AND fv.status = 'published' AND fv.hidden_at IS NULL
 	        WHERE u.id = $1
 	        LIMIT 1
 	      `,
@@ -564,7 +569,8 @@ export function buildServer(deps: AppDeps) {
 	      avatarUrl,
 	      publishedVideoCount: row.published_video_count,
 	      bio: row.bio,
-	      links: Array.isArray(row.links_json) ? row.links_json : []
+	      links: Array.isArray(row.links_json) ? row.links_json : [],
+	      featuredVideoId: row.featured_video_id
 	    });
 	  });
 
@@ -585,7 +591,7 @@ export function buildServer(deps: AppDeps) {
 	        SELECT vt.tag, COUNT(*)::int AS published_video_count
 	        FROM videos v
 	        JOIN video_tags vt ON vt.video_id = v.id
-	        WHERE v.created_by_user_id = $1 AND v.status = 'published'
+	        WHERE v.created_by_user_id = $1 AND v.status = 'published' AND v.hidden_at IS NULL
 	        GROUP BY vt.tag
 	        ORDER BY published_video_count DESC, vt.tag ASC
 	        LIMIT $2
@@ -618,7 +624,8 @@ export function buildServer(deps: AppDeps) {
 	  const profilePatchBodySchema = z.object({
 	    displayName: z.string().trim().max(100).optional(),
 	    bio: z.string().trim().max(2000).optional(),
-	    links: z.array(profileLinkSchema).max(5).optional()
+	    links: z.array(profileLinkSchema).max(5).optional(),
+	    featuredVideoId: z.string().uuid().nullable().optional()
 	  });
 
 	  app.patch("/v1/profile/me", async (req, reply) => {
@@ -629,8 +636,9 @@ export function buildServer(deps: AppDeps) {
 	    const displayName = body.displayName?.trim();
 	    const bio = body.bio?.trim();
 	    const links = body.links;
+	    const featuredVideoId = body.featuredVideoId;
 
-	    if (displayName === undefined && bio === undefined && links === undefined) {
+	    if (displayName === undefined && bio === undefined && links === undefined && featuredVideoId === undefined) {
 	      return reply.code(400).send({ error: "BAD_REQUEST" });
 	    }
 
@@ -647,6 +655,24 @@ export function buildServer(deps: AppDeps) {
 	    if (links !== undefined) {
 	      params.push(JSON.stringify(links));
 	      sets.push(`links_json = $${params.length}::jsonb`);
+	    }
+	    if (featuredVideoId !== undefined) {
+	      if (featuredVideoId === null) {
+	        params.push(null);
+	        sets.push(`featured_video_id = $${params.length}::uuid`);
+	      } else {
+	        const { rows: vRows } = await deps.pool.query<{ created_by_user_id: string | null; status: string; hidden_at: Date | null }>(
+	          `SELECT created_by_user_id, status, hidden_at FROM videos WHERE id = $1 LIMIT 1`,
+	          [featuredVideoId]
+	        );
+	        const v = vRows[0];
+	        if (!v) return reply.code(404).send({ error: "NOT_FOUND" });
+	        if (v.status !== "published" || v.hidden_at) return reply.code(400).send({ error: "BAD_REQUEST" });
+	        if (!user.isAdmin && v.created_by_user_id !== user.userId) return reply.code(400).send({ error: "BAD_REQUEST" });
+
+	        params.push(featuredVideoId);
+	        sets.push(`featured_video_id = $${params.length}::uuid`);
+	      }
 	    }
 
 	    await deps.pool.query(`UPDATE users SET ${sets.join(", ")} WHERE id = $1`, params);
@@ -1126,7 +1152,8 @@ export function buildServer(deps: AppDeps) {
 		      q: z.string().trim().min(1).max(200).optional(),
 		      sort: z.enum(["new", "views"]).optional(),
 		      duration: z.enum(["short", "medium", "long"]).optional(),
-		      uploaded: z.enum(["today", "week", "month", "year"]).optional()
+		      uploaded: z.enum(["today", "week", "month", "year"]).optional(),
+		      publishedWithinDays: z.coerce.number().int().positive().max(365).optional()
 		    })
 		    .passthrough();
 
@@ -1506,6 +1533,7 @@ export function buildServer(deps: AppDeps) {
 		    const sort = query.sort ?? "new";
 		    const duration = query.duration ?? null;
 		    const uploaded = query.uploaded ?? null;
+		    const publishedWithinDays = query.publishedWithinDays ?? null;
 
 		    let cursorCreatedAt: string | null = null;
 		    let cursorId: string | null = null;
@@ -1526,13 +1554,18 @@ export function buildServer(deps: AppDeps) {
 		          : undefined;
 		      const cursorUploaded =
 		        decoded && typeof decoded === "object" && "uploaded" in decoded ? (decoded as { uploaded?: unknown }).uploaded : undefined;
+		      const cursorPublishedWithinDays =
+		        decoded && typeof decoded === "object" && "publishedWithinDays" in decoded
+		          ? (decoded as { publishedWithinDays?: unknown }).publishedWithinDays
+		          : undefined;
 		      if (
 		        !decoded ||
 		        decoded.t !== "videos_public" ||
 		        decoded.q !== (q ?? undefined) ||
 		        (cursorSort ?? "new") !== sort ||
 		        (cursorDuration ?? undefined) !== (duration ?? undefined) ||
-		        (cursorUploaded ?? undefined) !== (uploaded ?? undefined)
+		        (cursorUploaded ?? undefined) !== (uploaded ?? undefined) ||
+		        (cursorPublishedWithinDays ?? undefined) !== (publishedWithinDays ?? undefined)
 		      ) {
 		        badCursor(reply);
 		        return;
@@ -1553,10 +1586,13 @@ export function buildServer(deps: AppDeps) {
 	    }
 
 		    const params: Array<string | number> = [];
-		    let where = `WHERE v.status = 'published'`;
+		    let where = `WHERE v.status = 'published' AND v.hidden_at IS NULL`;
 		    if (q) {
 		      params.push(`%${q}%`);
 		      where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+		    }
+		    if (publishedWithinDays) {
+		      where += ` AND v.published_at IS NOT NULL AND v.published_at >= now() - interval '${publishedWithinDays} days'`;
 		    }
 		    if (uploaded) {
 		      const interval =
@@ -1641,7 +1677,8 @@ export function buildServer(deps: AppDeps) {
 		          viewCount: sort === "views" ? last.view_count : undefined,
 		          q: q ?? undefined,
 		          duration: duration ?? undefined,
-		          uploaded: uploaded ?? undefined
+		          uploaded: uploaded ?? undefined,
+		          publishedWithinDays: publishedWithinDays ?? undefined
 		        })
 		      : null;
 
@@ -1698,7 +1735,7 @@ export function buildServer(deps: AppDeps) {
 		    }
 
 		    const params: Array<string | number> = [userId];
-		    let where = `WHERE v.status = 'published' AND v.created_by_user_id = $1`;
+		    let where = `WHERE v.status = 'published' AND v.hidden_at IS NULL AND v.created_by_user_id = $1`;
 		    if (q) {
 		      params.push(`%${q}%`);
 		      where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
@@ -1798,7 +1835,7 @@ export function buildServer(deps: AppDeps) {
 		    }
 
 		    const params: Array<string | number> = [];
-		    let innerWhere = `WHERE v.status = 'published'`;
+		    let innerWhere = `WHERE v.status = 'published' AND v.hidden_at IS NULL`;
 		    if (q) {
 		      params.push(`%${q}%`);
 		      innerWhere += ` AND vt.tag ILIKE $${params.length}`;
@@ -1851,6 +1888,232 @@ export function buildServer(deps: AppDeps) {
 		    return reply.code(200).send({ items, nextCursor });
 		  });
 
+		  // Iter-4 (F057): tag bundles (public).
+		  app.get("/v1/tag-bundles", async (_req, reply) => {
+		    const { rows } = await deps.pool.query<{
+		      id: string;
+		      title: string;
+		      description: string | null;
+		      tags: string[];
+		    }>(
+		      `
+		        SELECT id, title, description, tags
+		        FROM tag_bundles
+		        ORDER BY position ASC, created_at DESC, id DESC
+		        LIMIT 200
+		      `
+		    );
+
+		    const items = rows.map((r) => ({
+		      bundleId: r.id,
+		      title: r.title,
+		      description: r.description,
+		      tags: Array.isArray(r.tags) ? r.tags : []
+		    }));
+		    return reply.code(200).send({ items });
+		  });
+
+		  // Iter-4 (F058): tag bundles admin endpoints.
+		  const tagBundleIdParamsSchema = z.object({ bundleId: z.string().uuid() });
+
+		  const tagBundleTitleSchema = z.string().trim().min(1).max(100);
+		  const tagBundleDescriptionSchema = z.string().trim().max(500);
+		  const tagBundleTagsSchema = z.array(tagValueSchema).max(20);
+
+		  app.get("/v1/admin/tag-bundles", async (req, reply) => {
+		    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+		    const { rows } = await deps.pool.query<{
+		      id: string;
+		      title: string;
+		      description: string | null;
+		      tags: string[];
+		      position: number;
+		    }>(
+		      `
+		        SELECT id, title, description, tags, position
+		        FROM tag_bundles
+		        ORDER BY position ASC, created_at DESC, id DESC
+		        LIMIT 500
+		      `
+		    );
+
+		    const items = rows.map((r) => ({
+		      bundleId: r.id,
+		      title: r.title,
+		      description: r.description,
+		      tags: Array.isArray(r.tags) ? r.tags : [],
+		      position: r.position
+		    }));
+		    return reply.code(200).send({ items });
+		  });
+
+		  app.post("/v1/admin/tag-bundles", async (req, reply) => {
+		    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+		    const body = z
+		      .object({
+		        title: tagBundleTitleSchema,
+		        description: tagBundleDescriptionSchema.optional(),
+		        tags: tagBundleTagsSchema
+		      })
+		      .passthrough()
+		      .parse(req.body ?? {});
+
+		    const id = randomUUID();
+		    const tags = dedupeTags(body.tags);
+		    const title = body.title.trim();
+		    const description = body.description?.trim() || null;
+
+		    const { rows } = await deps.pool.query<{ next: number }>(`SELECT COALESCE(MAX(position), -1) + 1 AS next FROM tag_bundles`);
+		    const position = rows[0]?.next ?? 0;
+
+		    await deps.pool.query(
+		      `
+		        INSERT INTO tag_bundles (id, title, description, tags, position)
+		        VALUES ($1, $2, $3, $4::text[], $5)
+		      `,
+		      [id, title, description, tags, position]
+		    );
+
+		    await insertAdminAuditLog({
+		      headers: req.headers as Record<string, unknown>,
+		      action: "tag_bundle.create",
+		      targetType: "tag_bundle",
+		      targetId: id,
+		      meta: { title, tagCount: tags.length }
+		    });
+
+		    return reply.code(200).send({ bundleId: id, position });
+		  });
+
+		  app.patch("/v1/admin/tag-bundles/:bundleId", async (req, reply) => {
+		    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+		    const { bundleId } = tagBundleIdParamsSchema.parse(req.params);
+		    const body = z
+		      .object({
+		        title: tagBundleTitleSchema.optional(),
+		        description: tagBundleDescriptionSchema.nullable().optional(),
+		        tags: tagBundleTagsSchema.optional(),
+		        position: z.coerce.number().int().nonnegative().optional()
+		      })
+		      .passthrough()
+		      .parse(req.body ?? {});
+
+		    if (body.title === undefined && body.description === undefined && body.tags === undefined && body.position === undefined) {
+		      return reply.code(400).send({ error: "BAD_REQUEST" });
+		    }
+
+		    const { rows: existingRows } = await deps.pool.query<{ position: number }>(
+		      `SELECT position FROM tag_bundles WHERE id = $1 LIMIT 1`,
+		      [bundleId]
+		    );
+		    const existing = existingRows[0];
+		    if (!existing) return reply.code(404).send({ error: "NOT_FOUND" });
+
+		    await deps.pool.query("BEGIN");
+		    try {
+		      if (body.position !== undefined && body.position !== existing.position) {
+		        const newPos = body.position;
+		        const oldPos = existing.position;
+
+		        const { rows: maxRows } = await deps.pool.query<{ max: number }>(`SELECT COALESCE(MAX(position), 0) AS max FROM tag_bundles`);
+		        const maxPos = maxRows[0]?.max ?? 0;
+		        const clamped = Math.min(newPos, maxPos);
+
+		        if (clamped < oldPos) {
+		          await deps.pool.query(
+		            `
+		              UPDATE tag_bundles
+		              SET position = position + 1, updated_at = now()
+		              WHERE id <> $1 AND position >= $2 AND position < $3
+		            `,
+		            [bundleId, clamped, oldPos]
+		          );
+		        } else if (clamped > oldPos) {
+		          await deps.pool.query(
+		            `
+		              UPDATE tag_bundles
+		              SET position = position - 1, updated_at = now()
+		              WHERE id <> $1 AND position > $2 AND position <= $3
+		            `,
+		            [bundleId, oldPos, clamped]
+		          );
+		        }
+
+		        await deps.pool.query(`UPDATE tag_bundles SET position = $2, updated_at = now() WHERE id = $1`, [bundleId, clamped]);
+		      }
+
+		      const sets: string[] = [];
+		      const params: Array<string | string[] | null> = [bundleId];
+		      if (body.title !== undefined) {
+		        params.push(body.title.trim());
+		        sets.push(`title = $${params.length}::text`);
+		      }
+		      if (body.description !== undefined) {
+		        params.push(body.description === null ? null : body.description.trim() || null);
+		        sets.push(`description = $${params.length}::text`);
+		      }
+		      if (body.tags !== undefined) {
+		        params.push(dedupeTags(body.tags));
+		        sets.push(`tags = $${params.length}::text[]`);
+		      }
+		      if (sets.length > 0) {
+		        sets.push("updated_at = now()");
+		        await deps.pool.query(`UPDATE tag_bundles SET ${sets.join(", ")} WHERE id = $1`, params);
+		      }
+
+		      await deps.pool.query("COMMIT");
+		    } catch (err) {
+		      await deps.pool.query("ROLLBACK");
+		      throw err;
+		    }
+
+		    await insertAdminAuditLog({
+		      headers: req.headers as Record<string, unknown>,
+		      action: "tag_bundle.update",
+		      targetType: "tag_bundle",
+		      targetId: bundleId
+		    });
+
+		    return reply.code(200).send({ ok: true });
+		  });
+
+		  app.delete("/v1/admin/tag-bundles/:bundleId", async (req, reply) => {
+		    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+		    const { bundleId } = tagBundleIdParamsSchema.parse(req.params);
+
+		    const { rows: existingRows } = await deps.pool.query<{ position: number }>(
+		      `SELECT position FROM tag_bundles WHERE id = $1 LIMIT 1`,
+		      [bundleId]
+		    );
+		    const existing = existingRows[0];
+		    if (!existing) return reply.code(404).send({ error: "NOT_FOUND" });
+
+		    await deps.pool.query("BEGIN");
+		    try {
+		      await deps.pool.query(`DELETE FROM tag_bundles WHERE id = $1`, [bundleId]);
+		      await deps.pool.query(`UPDATE tag_bundles SET position = position - 1, updated_at = now() WHERE position > $1`, [
+		        existing.position
+		      ]);
+		      await deps.pool.query("COMMIT");
+		    } catch (err) {
+		      await deps.pool.query("ROLLBACK");
+		      throw err;
+		    }
+
+		    await insertAdminAuditLog({
+		      headers: req.headers as Record<string, unknown>,
+		      action: "tag_bundle.delete",
+		      targetType: "tag_bundle",
+		      targetId: bundleId
+		    });
+
+		    return reply.code(200).send({ ok: true });
+		  });
+
 		  // Iter-3 (F035): search typeahead suggestions (published-only).
 		  app.get("/v1/search/suggest", async (req, reply) => {
 		    const query = searchSuggestQuerySchema.parse(req.query ?? {});
@@ -1863,7 +2126,7 @@ export function buildServer(deps: AppDeps) {
 		          SELECT vt.tag, COUNT(*)::int AS published_video_count
 		          FROM video_tags vt
 		          JOIN videos v ON v.id = vt.video_id
-		          WHERE v.status = 'published' AND vt.tag ILIKE $1
+		          WHERE v.status = 'published' AND v.hidden_at IS NULL AND vt.tag ILIKE $1
 		          GROUP BY vt.tag
 		          ORDER BY published_video_count DESC, vt.tag ASC
 		          LIMIT 8
@@ -1881,7 +2144,7 @@ export function buildServer(deps: AppDeps) {
 		          SELECT u.id, u.display_name, u.avatar_bucket, u.avatar_object_key, u.avatar_content_type
 		          FROM users u
 		          WHERE u.display_name ILIKE $1
-		            AND EXISTS (SELECT 1 FROM videos v WHERE v.created_by_user_id = u.id AND v.status = 'published')
+		            AND EXISTS (SELECT 1 FROM videos v WHERE v.created_by_user_id = u.id AND v.status = 'published' AND v.hidden_at IS NULL)
 		          ORDER BY u.display_name ASC NULLS LAST, u.id ASC
 		          LIMIT 8
 		        `,
@@ -1898,7 +2161,7 @@ export function buildServer(deps: AppDeps) {
 		          SELECT v.id, v.title, t.bucket AS thumb_bucket, t.object_key AS thumb_object_key, t.content_type AS thumb_content_type
 		          FROM videos v
 		          LEFT JOIN video_thumbnails t ON t.video_id = v.id
-		          WHERE v.status = 'published' AND v.title ILIKE $1
+		          WHERE v.status = 'published' AND v.hidden_at IS NULL AND v.title ILIKE $1
 		          ORDER BY v.created_at DESC, v.id DESC
 		          LIMIT 8
 		        `,
@@ -1957,7 +2220,7 @@ export function buildServer(deps: AppDeps) {
 		        FROM video_tags vt
 		        JOIN videos v ON v.id = vt.video_id
 		        JOIN users u ON u.id = v.created_by_user_id
-		        WHERE vt.tag = $1 AND v.status = 'published' AND v.created_by_user_id IS NOT NULL
+		        WHERE vt.tag = $1 AND v.status = 'published' AND v.hidden_at IS NULL AND v.created_by_user_id IS NOT NULL
 		        GROUP BY v.created_by_user_id, u.display_name, u.avatar_bucket, u.avatar_object_key, u.avatar_content_type
 		        ORDER BY published_video_count DESC, user_id ASC
 		        LIMIT $2
@@ -1998,7 +2261,7 @@ export function buildServer(deps: AppDeps) {
 		            WHERE vt.video_id = v.id
 		          ) vt ON TRUE
 		          LEFT JOIN users u ON u.id = v.created_by_user_id
-		          WHERE fi.kind = 'video' AND v.status = 'published'
+		          WHERE fi.kind = 'video' AND v.status = 'published' AND v.hidden_at IS NULL
 		          ORDER BY fi.position ASC, fi.created_at DESC, v.id ASC
 		          LIMIT 200
 		        `
@@ -2025,13 +2288,13 @@ export function buildServer(deps: AppDeps) {
 		            SELECT COUNT(*) AS published_count
 		            FROM group_videos gv
 		            JOIN videos v ON v.id = gv.video_id
-		            WHERE gv.group_id = g.id AND v.status = 'published'
+		            WHERE gv.group_id = g.id AND v.status = 'published' AND v.hidden_at IS NULL
 		          ) pub ON TRUE
 		          LEFT JOIN LATERAL (
 		            SELECT v.id AS cover_video_id
 		            FROM group_videos gv
 		            JOIN videos v ON v.id = gv.video_id
-		            WHERE gv.group_id = g.id AND g.cover_video_id IS NOT NULL AND v.id = g.cover_video_id AND v.status = 'published'
+		            WHERE gv.group_id = g.id AND g.cover_video_id IS NOT NULL AND v.id = g.cover_video_id AND v.status = 'published' AND v.hidden_at IS NULL
 		            LIMIT 1
 		          ) selected_cover ON TRUE
 		          LEFT JOIN video_thumbnails vt_selected ON vt_selected.video_id = selected_cover.cover_video_id
@@ -2039,12 +2302,12 @@ export function buildServer(deps: AppDeps) {
 		            SELECT v.id AS cover_video_id
 		            FROM group_videos gv
 		            JOIN videos v ON v.id = gv.video_id
-		            WHERE gv.group_id = g.id AND v.status = 'published'
+		            WHERE gv.group_id = g.id AND v.status = 'published' AND v.hidden_at IS NULL
 		            ORDER BY gv.created_at ASC, v.id ASC
 		            LIMIT 1
 		          ) fallback_cover ON TRUE
 		          LEFT JOIN video_thumbnails vt_fallback ON vt_fallback.video_id = fallback_cover.cover_video_id
-		          WHERE fi.kind = 'group' AND pub.published_count > 0
+		          WHERE fi.kind = 'group' AND pub.published_count > 0 AND g.hidden_at IS NULL AND g.visibility = 'public'
 		          ORDER BY fi.position ASC, fi.created_at DESC, g.id ASC
 		          LIMIT 200
 		        `
@@ -2078,7 +2341,7 @@ export function buildServer(deps: AppDeps) {
 		          SELECT fi.target_id AS video_id, fi.position
 		          FROM featured_items fi
 		          JOIN videos v ON v.id = fi.target_id
-		          WHERE fi.kind = 'video' AND v.status = 'published'
+		          WHERE fi.kind = 'video' AND v.status = 'published' AND v.hidden_at IS NULL
 		          ORDER BY fi.position ASC, fi.created_at DESC, fi.target_id ASC
 		        `
 		      ),
@@ -2088,11 +2351,13 @@ export function buildServer(deps: AppDeps) {
 		          FROM featured_items fi
 		          JOIN groups g ON g.id = fi.target_id
 		          WHERE fi.kind = 'group'
+		            AND g.hidden_at IS NULL
+		            AND g.visibility = 'public'
 		            AND EXISTS (
 		              SELECT 1
 		              FROM group_videos gv
 		              JOIN videos v ON v.id = gv.video_id
-		              WHERE gv.group_id = g.id AND v.status = 'published'
+		              WHERE gv.group_id = g.id AND v.status = 'published' AND v.hidden_at IS NULL
 		            )
 		          ORDER BY fi.position ASC, fi.created_at DESC, fi.target_id ASC
 		        `
@@ -2124,14 +2389,15 @@ export function buildServer(deps: AppDeps) {
 		    if (groupIdSet.size !== groups.length) return reply.code(400).send({ error: "BAD_REQUEST" });
 
 		    if (videos.length > 0) {
-		      const { rows } = await deps.pool.query<{ id: string; status: string }>(
-		        `SELECT id, status FROM videos WHERE id = ANY($1::uuid[])`,
+		      const { rows } = await deps.pool.query<{ id: string; status: string; hidden_at: Date | null }>(
+		        `SELECT id, status, hidden_at FROM videos WHERE id = ANY($1::uuid[])`,
 		        [videos.map((v) => v.videoId)]
 		      );
-		      const byId = new Map(rows.map((r) => [r.id, r.status]));
+		      const byId = new Map(rows.map((r) => [r.id, { status: r.status, hiddenAt: r.hidden_at }]));
 		      if (byId.size !== videos.length) return reply.code(404).send({ error: "NOT_FOUND" });
 		      for (const v of videos) {
-		        if (byId.get(v.videoId) !== "published") return reply.code(400).send({ error: "BAD_REQUEST" });
+		        const info = byId.get(v.videoId);
+		        if (!info || info.status !== "published" || info.hiddenAt) return reply.code(400).send({ error: "BAD_REQUEST" });
 		      }
 		    }
 
@@ -2145,11 +2411,13 @@ export function buildServer(deps: AppDeps) {
 		          SELECT g.id
 		          FROM groups g
 		          WHERE g.id = ANY($1::uuid[])
+		            AND g.hidden_at IS NULL
+		            AND g.visibility = 'public'
 		            AND EXISTS (
 		              SELECT 1
 		              FROM group_videos gv
 		              JOIN videos v ON v.id = gv.video_id
-		              WHERE gv.group_id = g.id AND v.status = 'published'
+		              WHERE gv.group_id = g.id AND v.status = 'published' AND v.hidden_at IS NULL
 		            )
 		        `,
 		        [ids]
@@ -2290,7 +2558,7 @@ export function buildServer(deps: AppDeps) {
 		    }
 
 		    const params: Array<string | number> = [tag];
-		    let where = `WHERE vt.tag = $1 AND v.status = 'published'`;
+		    let where = `WHERE vt.tag = $1 AND v.status = 'published' AND v.hidden_at IS NULL`;
 		    if (q) {
 		      params.push(`%${q}%`);
 		      where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
@@ -2581,9 +2849,10 @@ export function buildServer(deps: AppDeps) {
 
 		  app.get("/v1/videos/:videoId", async (req, reply) => {
 		    const { videoId } = videoIdParamsSchema.parse(req.params);
-		    const { rows } = await deps.pool.query<VideoListRow>(
+		    const viewer = await authenticate(req.headers as Record<string, unknown>);
+		    const { rows } = await deps.pool.query<VideoListRow & { hidden_at: Date | null }>(
 	      `
-	        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+	        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count, v.hidden_at,
 	               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
 	               COALESCE(vt.tags, '{}') as tags,
                u.id as creator_user_id,
@@ -2606,6 +2875,7 @@ export function buildServer(deps: AppDeps) {
 	    );
 	    const row = rows[0];
 	    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+	    if (row.hidden_at && !viewer?.isAdmin) return reply.code(404).send({ error: "NOT_FOUND" });
 
 	    const [{ rows: tagRows }, base] = await Promise.all([
 	      deps.pool.query<{ tag: string }>(`SELECT tag FROM video_tags WHERE video_id = $1 ORDER BY tag ASC`, [videoId]),
@@ -2639,7 +2909,7 @@ export function buildServer(deps: AppDeps) {
 		        WITH target AS (
 		          SELECT id
 		          FROM videos
-		          WHERE id = $1 AND status = 'published'
+		          WHERE id = $1 AND status = 'published' AND hidden_at IS NULL
 		          LIMIT 1
 		        ),
 		        upsert AS (
@@ -2678,6 +2948,15 @@ export function buildServer(deps: AppDeps) {
 
 	  app.get("/v1/videos/:videoId/playback-url", async (req, reply) => {
 	    const { videoId } = videoIdParamsSchema.parse(req.params);
+	    const viewer = await authenticate(req.headers as Record<string, unknown>);
+
+	    const { rows: vRows } = await deps.pool.query<{ hidden_at: Date | null }>(
+	      `SELECT hidden_at FROM videos WHERE id = $1 LIMIT 1`,
+	      [videoId]
+	    );
+	    const v = vRows[0];
+	    if (!v) return reply.code(404).send({ error: "NOT_FOUND" });
+	    if (v.hidden_at && !viewer?.isAdmin) return reply.code(404).send({ error: "NOT_FOUND" });
 
     const { rows } = await deps.pool.query<VideoFileRow>(
       `
@@ -2706,6 +2985,15 @@ export function buildServer(deps: AppDeps) {
 
   app.get("/v1/videos/:videoId/download-url", async (req, reply) => {
     const { videoId } = videoIdParamsSchema.parse(req.params);
+    const viewer = await authenticate(req.headers as Record<string, unknown>);
+
+    const { rows: vRows } = await deps.pool.query<{ hidden_at: Date | null }>(
+      `SELECT hidden_at FROM videos WHERE id = $1 LIMIT 1`,
+      [videoId]
+    );
+    const v = vRows[0];
+    if (!v) return reply.code(404).send({ error: "NOT_FOUND" });
+    if (v.hidden_at && !viewer?.isAdmin) return reply.code(404).send({ error: "NOT_FOUND" });
 
     const { rows } = await deps.pool.query<VideoFileRow>(
       `
@@ -2944,12 +3232,13 @@ export function buildServer(deps: AppDeps) {
 		    const { videoId } = videoIdParamsSchema.parse(req.params);
 		    const viewer = await authenticate(req.headers as Record<string, unknown>);
 
-		    const { rows: videoRows } = await deps.pool.query<{ status: string; created_by_user_id: string | null }>(
-		      `SELECT status, created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+		    const { rows: videoRows } = await deps.pool.query<{ status: string; created_by_user_id: string | null; hidden_at: Date | null }>(
+		      `SELECT status, created_by_user_id, hidden_at FROM videos WHERE id = $1 LIMIT 1`,
 		      [videoId]
 		    );
 		    const video = videoRows[0];
 		    if (!video) return reply.code(404).send({ error: "NOT_FOUND" });
+		    if (video.hidden_at && !viewer?.isAdmin) return reply.code(404).send({ error: "NOT_FOUND" });
 
 		    const canRead = video.status === "published" || Boolean(viewer && (viewer.isAdmin || viewer.userId === video.created_by_user_id));
 		    if (!canRead) return reply.code(404).send({ error: "NOT_FOUND" });
@@ -2972,12 +3261,13 @@ export function buildServer(deps: AppDeps) {
 		    const { videoId } = videoIdParamsSchema.parse(req.params);
 		    const viewer = await authenticate(req.headers as Record<string, unknown>);
 
-		    const { rows: videoRows } = await deps.pool.query<{ status: string; created_by_user_id: string | null }>(
-		      `SELECT status, created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+		    const { rows: videoRows } = await deps.pool.query<{ status: string; created_by_user_id: string | null; hidden_at: Date | null }>(
+		      `SELECT status, created_by_user_id, hidden_at FROM videos WHERE id = $1 LIMIT 1`,
 		      [videoId]
 		    );
 		    const video = videoRows[0];
 		    if (!video) return reply.code(404).send({ error: "NOT_FOUND" });
+		    if (video.hidden_at && !viewer?.isAdmin) return reply.code(404).send({ error: "NOT_FOUND" });
 
 		    const canRead = video.status === "published" || Boolean(viewer && (viewer.isAdmin || viewer.userId === video.created_by_user_id));
 		    if (!canRead) return reply.code(404).send({ error: "NOT_FOUND" });
@@ -3010,9 +3300,15 @@ export function buildServer(deps: AppDeps) {
 		  // Iter-2 (F021): storyboard endpoint (gracefully empty when not ready).
 		  app.get("/v1/videos/:videoId/storyboard", async (req, reply) => {
 		    const { videoId } = videoIdParamsSchema.parse(req.params);
+		    const viewer = await authenticate(req.headers as Record<string, unknown>);
 
-		    const { rowCount } = await deps.pool.query(`SELECT 1 FROM videos WHERE id = $1 LIMIT 1`, [videoId]);
-		    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+		    const { rows: vRows } = await deps.pool.query<{ hidden_at: Date | null }>(
+		      `SELECT hidden_at FROM videos WHERE id = $1 LIMIT 1`,
+		      [videoId]
+		    );
+		    const v = vRows[0];
+		    if (!v) return reply.code(404).send({ error: "NOT_FOUND" });
+		    if (v.hidden_at && !viewer?.isAdmin) return reply.code(404).send({ error: "NOT_FOUND" });
 
 		    const { rows: sbRows } = await deps.pool.query<{ interval_seconds: number; width: number; height: number }>(
 		      `
@@ -3128,7 +3424,7 @@ export function buildServer(deps: AppDeps) {
     };
   });
 
-  app.post("/v1/videos/:videoId/upload-complete", async (req, reply) => {
+	  app.post("/v1/videos/:videoId/upload-complete", async (req, reply) => {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
     if (!user) return;
     const { videoId } = videoIdParamsSchema.parse(req.params);
@@ -3174,6 +3470,78 @@ export function buildServer(deps: AppDeps) {
 	    await deps.pool.query(`UPDATE videos SET status = 'ready', updated_at = now() WHERE id = $1`, [videoId]);
 
 	    return { videoId, status: "ready" };
+	  });
+
+	  // Iter-4 (F060): moderation hide/unhide for videos.
+	  const adminVideoHideBodySchema = z
+	    .object({
+	      reason: z.string().trim().min(1).max(500).optional()
+	    })
+	    .passthrough();
+
+	  app.post("/v1/admin/videos/:videoId/hide", async (req, reply) => {
+	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
+	    const body = adminVideoHideBodySchema.parse(req.body ?? {});
+	    const reason = body.reason?.trim() || null;
+
+	    const { rows } = await deps.pool.query<{ id: string }>(
+	      `
+	        UPDATE videos
+	        SET hidden_at = now(), hidden_reason = $2::text, updated_at = now()
+	        WHERE id = $1 AND hidden_at IS NULL
+	        RETURNING id
+	      `,
+	      [videoId, reason]
+	    );
+	    const row = rows[0];
+	    if (!row) {
+	      const { rowCount } = await deps.pool.query(`SELECT 1 FROM videos WHERE id = $1 LIMIT 1`, [videoId]);
+	      if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+	      return reply.code(200).send({ ok: true });
+	    }
+
+	    await insertAdminAuditLog({
+	      headers: req.headers as Record<string, unknown>,
+	      action: "video.hide",
+	      targetType: "video",
+	      targetId: videoId,
+	      meta: reason ? { reason } : undefined
+	    });
+
+	    return reply.code(200).send({ ok: true });
+	  });
+
+	  app.post("/v1/admin/videos/:videoId/unhide", async (req, reply) => {
+	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
+
+	    const { rows } = await deps.pool.query<{ id: string }>(
+	      `
+	        UPDATE videos
+	        SET hidden_at = NULL, hidden_reason = NULL, updated_at = now()
+	        WHERE id = $1 AND hidden_at IS NOT NULL
+	        RETURNING id
+	      `,
+	      [videoId]
+	    );
+	    const row = rows[0];
+	    if (!row) {
+	      const { rowCount } = await deps.pool.query(`SELECT 1 FROM videos WHERE id = $1 LIMIT 1`, [videoId]);
+	      if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+	      return reply.code(200).send({ ok: true });
+	    }
+
+	    await insertAdminAuditLog({
+	      headers: req.headers as Record<string, unknown>,
+	      action: "video.unhide",
+	      targetType: "video",
+	      targetId: videoId
+	    });
+
+	    return reply.code(200).send({ ok: true });
 	  });
 
 	  app.post("/v1/admin/videos/:videoId/approve-publish-request", async (req, reply) => {

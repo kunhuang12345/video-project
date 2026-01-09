@@ -37,6 +37,7 @@ function badCursor(reply: { code: (c: number) => any; send: (p: any) => any }): 
 
 const groupIdParamsSchema = z.object({ groupId: z.string().uuid() });
 const groupVideoParamsSchema = z.object({ groupId: z.string().uuid(), videoId: z.string().uuid() });
+const groupVisibilitySchema = z.enum(["private", "unlisted", "public"]);
 
 function normalizeQ(raw: string | undefined): string | null {
   const q = raw?.trim();
@@ -111,6 +112,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     const { rows } = await deps.pool.query<{
       id: string;
       name: string;
+      visibility: string;
       created_at: Date;
       video_count: number;
       cover_bucket: string | null;
@@ -121,6 +123,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
         SELECT
           g.id,
           g.name,
+          g.visibility,
           g.created_at,
           COALESCE(vc.video_count, 0)::int AS video_count,
           COALESCE(vt_selected.bucket, vt_fallback.bucket) AS cover_bucket,
@@ -166,6 +169,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
       page.map(async (r) => ({
         groupId: r.id,
         name: r.name,
+        visibility: r.visibility,
         videoCount: r.video_count,
         coverThumbnailUrl: await signThumbnailUrl(
           deps,
@@ -183,18 +187,23 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     const user = await auth.requireUser(req, reply);
     if (!user) return;
 
-    const body = z.object({ name: z.string().trim().min(1).max(200) }).parse(req.body ?? {});
+    const body = z
+      .object({
+        name: z.string().trim().min(1).max(200),
+        visibility: groupVisibilitySchema.optional()
+      })
+      .parse(req.body ?? {});
     const groupId = randomUUID();
 
     await deps.pool.query(
       `
-        INSERT INTO groups (id, owner_user_id, name)
-        VALUES ($1, $2, $3)
+        INSERT INTO groups (id, owner_user_id, name, visibility)
+        VALUES ($1, $2, $3, $4)
       `,
-      [groupId, user.userId, body.name.trim()]
+      [groupId, user.userId, body.name.trim(), body.visibility ?? "private"]
     );
 
-    return { groupId, name: body.name.trim() };
+    return { groupId, name: body.name.trim(), visibility: body.visibility ?? "private" };
   });
 
   app.patch("/v1/me/groups/:groupId", async (req, reply) => {
@@ -205,6 +214,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     const body = z
       .object({
         name: z.string().trim().min(1).max(200).optional(),
+        visibility: groupVisibilitySchema.optional(),
         coverVideoId: z.string().uuid().nullable().optional()
       })
       .parse(req.body ?? {});
@@ -216,7 +226,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     if (!g) return reply.code(404).send({ error: "NOT_FOUND" });
     if (g.owner_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
 
-    if (body.name === undefined && body.coverVideoId === undefined) {
+    if (body.name === undefined && body.visibility === undefined && body.coverVideoId === undefined) {
       return reply.code(400).send({ error: "BAD_REQUEST" });
     }
 
@@ -234,24 +244,28 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
       params.push(body.name?.trim() ?? null);
       sets.push(`name = $${params.length}::text`);
     }
+    if (body.visibility !== undefined) {
+      params.push(body.visibility);
+      sets.push(`visibility = $${params.length}::text`);
+    }
     if (body.coverVideoId !== undefined) {
       params.push(body.coverVideoId);
       sets.push(`cover_video_id = $${params.length}::uuid`);
     }
 
-    const { rows: updatedRows } = await deps.pool.query<{ name: string }>(
+    const { rows: updatedRows } = await deps.pool.query<{ name: string; visibility: string }>(
       `
         UPDATE groups
         SET ${sets.join(", ")}
         WHERE id = $1
-        RETURNING name
+        RETURNING name, visibility
       `,
       params
     );
     const updated = updatedRows[0];
     if (!updated) return reply.code(404).send({ error: "NOT_FOUND" });
 
-    return reply.code(200).send({ ok: true, groupId, name: updated.name });
+    return reply.code(200).send({ ok: true, groupId, name: updated.name, visibility: updated.visibility });
   });
 
   app.delete("/v1/me/groups/:groupId", async (req, reply) => {
@@ -543,11 +557,11 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     }
 
     const params: Array<string | number> = [];
-    let where = `WHERE EXISTS (
+    let where = `WHERE g.visibility = 'public' AND g.hidden_at IS NULL AND EXISTS (
       SELECT 1
       FROM group_videos gvx
       JOIN videos vx ON vx.id = gvx.video_id
-      WHERE gvx.group_id = g.id AND vx.status = 'published'
+      WHERE gvx.group_id = g.id AND vx.status = 'published' AND vx.hidden_at IS NULL
     )`;
     if (q) {
       params.push(`%${q}%`);
@@ -582,13 +596,13 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
           SELECT COUNT(*) AS published_count
           FROM group_videos gv
           JOIN videos v ON v.id = gv.video_id
-          WHERE gv.group_id = g.id AND v.status = 'published'
+          WHERE gv.group_id = g.id AND v.status = 'published' AND v.hidden_at IS NULL
         ) pub ON TRUE
         LEFT JOIN LATERAL (
           SELECT v.id AS cover_video_id
           FROM group_videos gv
           JOIN videos v ON v.id = gv.video_id
-          WHERE gv.group_id = g.id AND g.cover_video_id IS NOT NULL AND v.id = g.cover_video_id AND v.status = 'published'
+          WHERE gv.group_id = g.id AND g.cover_video_id IS NOT NULL AND v.id = g.cover_video_id AND v.status = 'published' AND v.hidden_at IS NULL
           LIMIT 1
         ) selected_cover ON TRUE
         LEFT JOIN video_thumbnails vt_selected ON vt_selected.video_id = selected_cover.cover_video_id
@@ -596,7 +610,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
           SELECT v.id AS cover_video_id
           FROM group_videos gv
           JOIN videos v ON v.id = gv.video_id
-          WHERE gv.group_id = g.id AND v.status = 'published'
+          WHERE gv.group_id = g.id AND v.status = 'published' AND v.hidden_at IS NULL
           ORDER BY gv.created_at ASC, v.id ASC
           LIMIT 1
         ) fallback_cover ON TRUE
@@ -643,11 +657,14 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     const query = publicGroupVideosQuerySchema.parse(req.query ?? {});
     const limit = parseLimit(query.limit, 50);
 
-    const { rows: groupRows } = await deps.pool.query<{ id: string; name: string }>(`SELECT id, name FROM groups WHERE id = $1 LIMIT 1`, [
-      groupId
-    ]);
+    const { rows: groupRows } = await deps.pool.query<{ id: string; name: string; visibility: string; hidden_at: Date | null }>(
+      `SELECT id, name, visibility, hidden_at FROM groups WHERE id = $1 LIMIT 1`,
+      [groupId]
+    );
     const g = groupRows[0];
     if (!g) return reply.code(404).send({ error: "NOT_FOUND" });
+    if (g.hidden_at) return reply.code(404).send({ error: "NOT_FOUND" });
+    if (g.visibility !== "public" && g.visibility !== "unlisted") return reply.code(404).send({ error: "NOT_FOUND" });
 
     // Public visibility lock: 0 published => 404.
     const { rows: countRows } = await deps.pool.query<{ c: number }>(
@@ -655,7 +672,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
         SELECT COUNT(*)::int AS c
         FROM group_videos gv
         JOIN videos v ON v.id = gv.video_id
-        WHERE gv.group_id = $1 AND v.status = 'published'
+        WHERE gv.group_id = $1 AND v.status = 'published' AND v.hidden_at IS NULL
       `,
       [groupId]
     );
@@ -688,7 +705,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     }
 
     const params: Array<string | number> = [groupId];
-    let where = `WHERE gv.group_id = $1 AND v.status = 'published'`;
+    let where = `WHERE gv.group_id = $1 AND v.status = 'published' AND v.hidden_at IS NULL`;
     if (cursorPosition !== null && cursorCreatedAt && cursorId) {
       params.push(cursorPosition, cursorCreatedAt, cursorId);
       where += ` AND (gv.position > $2::int OR (gv.position = $2::int AND (gv.created_at, v.id) < ($3::timestamptz, $4::uuid)))`;
@@ -821,6 +838,8 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     const { rows } = await deps.pool.query<{
       id: string;
       name: string;
+      visibility: string;
+      hidden_at: Date | null;
       created_at: Date;
       owner_email: string;
       video_count: number;
@@ -830,6 +849,8 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
         SELECT
           g.id,
           g.name,
+          g.visibility,
+          g.hidden_at,
           g.created_at,
           u.email AS owner_email,
           COALESCE(allc.video_count, 0)::int AS video_count,
@@ -870,12 +891,73 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     const items = page.map((r) => ({
       groupId: r.id,
       name: r.name,
+      visibility: r.visibility,
+      hiddenAt: r.hidden_at ? r.hidden_at.toISOString() : null,
       ownerEmail: r.owner_email,
       videoCount: r.video_count,
       publishedCount: r.published_count
     }));
 
     return { items, groups: items, nextCursor };
+  });
+
+  // Iter-4 (F060): moderation hide/unhide for groups.
+  const adminHideBodySchema = z
+    .object({
+      reason: z.string().trim().min(1).max(500).optional()
+    })
+    .passthrough();
+
+  app.post("/v1/admin/groups/:groupId/hide", async (req, reply) => {
+    const admin = await auth.requireAdmin(req, reply);
+    if (!admin) return;
+
+    const { groupId } = groupIdParamsSchema.parse(req.params);
+    const body = adminHideBodySchema.parse(req.body ?? {});
+    const reason = body.reason?.trim() || null;
+
+    const { rows } = await deps.pool.query<{ id: string }>(
+      `
+        UPDATE groups
+        SET hidden_at = now(), hidden_reason = $2::text, updated_at = now()
+        WHERE id = $1 AND hidden_at IS NULL
+        RETURNING id
+      `,
+      [groupId, reason]
+    );
+    const row = rows[0];
+    if (!row) {
+      const { rowCount } = await deps.pool.query(`SELECT 1 FROM groups WHERE id = $1 LIMIT 1`, [groupId]);
+      if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+      return reply.code(200).send({ ok: true });
+    }
+
+    return reply.code(200).send({ ok: true });
+  });
+
+  app.post("/v1/admin/groups/:groupId/unhide", async (req, reply) => {
+    const admin = await auth.requireAdmin(req, reply);
+    if (!admin) return;
+
+    const { groupId } = groupIdParamsSchema.parse(req.params);
+
+    const { rows } = await deps.pool.query<{ id: string }>(
+      `
+        UPDATE groups
+        SET hidden_at = NULL, hidden_reason = NULL, updated_at = now()
+        WHERE id = $1 AND hidden_at IS NOT NULL
+        RETURNING id
+      `,
+      [groupId]
+    );
+    const row = rows[0];
+    if (!row) {
+      const { rowCount } = await deps.pool.query(`SELECT 1 FROM groups WHERE id = $1 LIMIT 1`, [groupId]);
+      if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+      return reply.code(200).send({ ok: true });
+    }
+
+    return reply.code(200).send({ ok: true });
   });
 
   app.post("/v1/admin/groups/:groupId/publish-all", async (req, reply) => {

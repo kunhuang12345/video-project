@@ -289,6 +289,31 @@ export async function migrate(pool: pg.Pool): Promise<void> {
     );
   `);
 
+  // Iter-4 (F053): playlist visibility
+  await pool.query(`ALTER TABLE groups ADD COLUMN IF NOT EXISTS visibility text NOT NULL DEFAULT 'private';`);
+
+  // Iter-4 (F060): moderation hide/unhide (videos + groups)
+  await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS hidden_at timestamptz NULL;`);
+  await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS hidden_reason text NULL;`);
+  await pool.query(`ALTER TABLE groups ADD COLUMN IF NOT EXISTS hidden_at timestamptz NULL;`);
+  await pool.query(`ALTER TABLE groups ADD COLUMN IF NOT EXISTS hidden_reason text NULL;`);
+
+  // Iter-4 (F057/F058): tag bundles
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS tag_bundles (
+      id uuid PRIMARY KEY,
+      title text NOT NULL,
+      description text NULL,
+      tags text[] NOT NULL,
+      position integer NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+
+  // Iter-4 (F059): featured video on channel
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS featured_video_id uuid NULL;`);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS video_uploads_video_id_idx ON video_uploads(video_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_at_idx ON videos(created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_status_idx ON videos(status);`);
@@ -313,6 +338,10 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS admin_audit_log_created_idx ON admin_audit_log(created_at DESC, id DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS video_chapters_video_id_idx ON video_chapters(video_id, t_seconds ASC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS featured_items_kind_position_idx ON featured_items(kind, position ASC, created_at DESC, target_id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS videos_hidden_at_idx ON videos(hidden_at DESC, id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS groups_visibility_created_idx ON groups(visibility, created_at DESC, id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS groups_hidden_at_idx ON groups(hidden_at DESC, id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS tag_bundles_position_idx ON tag_bundles(position ASC, created_at DESC, id DESC);`);
 }
 
 export async function postgresOk(pool: pg.Pool): Promise<boolean> {

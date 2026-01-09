@@ -20,6 +20,7 @@ export type CursorPayload = {
   status?: string;
   duration?: "short" | "medium" | "long";
   uploaded?: "today" | "week" | "month" | "year";
+  publishedWithinDays?: number;
   ownerEmail?: string;
   userId?: string;
   tag?: string;
@@ -38,6 +39,7 @@ const cursorSchema = z.object({
   status: z.string().optional(),
   duration: z.enum(["short", "medium", "long"]).optional(),
   uploaded: z.enum(["today", "week", "month", "year"]).optional(),
+  publishedWithinDays: z.number().int().positive().optional(),
   ownerEmail: z.string().optional(),
   userId: z.string().uuid().optional(),
   tag: z.string().min(1).optional(),
