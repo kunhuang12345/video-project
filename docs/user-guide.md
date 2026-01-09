@@ -118,6 +118,17 @@ Keyboard navigation on Watch:
 - When the player is focused: `Space`/`Enter` toggles play/pause; `←/→` seeks; `↑/↓` adjusts volume
 - For the full list, open the player **Settings** (gear) → **Keyboard shortcuts**
 
+## Keyboard shortcuts (Watch player)
+
+When the player is focused (and no modal is open):
+- `?`: show shortcuts help
+- `K`: play / pause
+- `J` / `L`: seek -10s / +10s
+- `0`–`9`: jump to 0%–90% of the video
+- `Shift`+`<` / `Shift`+`>`: speed down / up
+- `M`: mute / unmute
+- `F`: fullscreen
+
 ## 7) One-shot acceptance (for developers)
 
 Final DONE gate (PASS = P0–P7 delivered):

@@ -43,6 +43,8 @@ type ContinueWatchingApiItem = VideoApiItem & {
 
 type WatchLaterListResponse = { items?: WatchLaterApiItem[] };
 type ContinueWatchingListResponse = { items?: ContinueWatchingApiItem[] };
+type FollowedTagsApiItem = { tag?: string; createdAt?: string };
+type FollowedTagsListResponse = { items?: FollowedTagsApiItem[] };
 
 function normalizeVideoListItem(raw: VideoApiItem): VideoListItem {
   return {
@@ -87,6 +89,9 @@ export default function LibraryClient() {
   const [watchLater, setWatchLater] = useState<VideoListItem[] | null>(null);
   const [continueWatching, setContinueWatching] =
     useState<ContinueWatchingItem[] | null>(null);
+  const [followedTags, setFollowedTags] = useState<Array<{ tag: string; createdAt: string }> | null>(
+    null,
+  );
   const [removingWatchLater, setRemovingWatchLater] = useState<string | null>(null);
   const [clearingWatchLater, setClearingWatchLater] = useState(false);
   const [clearingProgress, setClearingProgress] = useState<string | null>(null);
@@ -185,16 +190,26 @@ export default function LibraryClient() {
     setLoading(true);
     setError(null);
     try {
-      const [wlRes, cwRes] = await Promise.all([
+      const [wlRes, cwRes, tagsRes] = await Promise.all([
         fetch(apiPath("/v1/me/watch-later"), {
           headers: { accept: "application/json", Authorization: authHeader },
         }),
         fetch(apiPath("/v1/me/continue-watching"), {
           headers: { accept: "application/json", Authorization: authHeader },
         }),
+        fetch(apiPath("/v1/me/followed-tags"), {
+          headers: { accept: "application/json", Authorization: authHeader },
+        }),
       ]);
 
-      if (wlRes.status === 401 || wlRes.status === 403 || cwRes.status === 401 || cwRes.status === 403) {
+      if (
+        wlRes.status === 401 ||
+        wlRes.status === 403 ||
+        cwRes.status === 401 ||
+        cwRes.status === 403 ||
+        tagsRes.status === 401 ||
+        tagsRes.status === 403
+      ) {
         clearStoredAuthToken();
         setToken(null);
         router.replace(loginHref("/library"));
@@ -232,6 +247,24 @@ export default function LibraryClient() {
       } else {
         setContinueWatching([]);
         errors.push(`Continue Watching failed (${cwRes.status})`);
+      }
+
+      if (tagsRes.ok) {
+        const data = (await tagsRes.json()) as FollowedTagsListResponse;
+        const items = Array.isArray(data.items) ? data.items : [];
+        const parsed = items.flatMap((raw) => {
+          const tag = typeof raw.tag === "string" ? raw.tag.trim() : "";
+          if (!tag) return [];
+          const createdAt =
+            typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString();
+          return [{ tag, createdAt }];
+        });
+        setFollowedTags(parsed);
+      } else if (tagsRes.status === 404) {
+        setFollowedTags([]);
+      } else {
+        setFollowedTags([]);
+        errors.push(`Followed tags failed (${tagsRes.status})`);
       }
 
       if (errors.length > 0) setError(errors.join(" · "));
@@ -488,6 +521,28 @@ export default function LibraryClient() {
             </section>
           ) : null}
 
+          {tab === "all" && followedTags && followedTags.length > 0 ? (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold">Followed tags</h2>
+                <span className="text-xs text-muted-foreground">
+                  {followedTags.length} tags
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {followedTags.map((it) => (
+                  <Link
+                    key={it.tag}
+                    href={`/tags/${encodeURIComponent(it.tag)}`}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  >
+                    #{it.tag}
+                  </Link>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
           {tab === "all" || tab === "continue" ? (
             <section className="space-y-3">
               <div className="flex items-center justify-between">
@@ -500,7 +555,14 @@ export default function LibraryClient() {
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                   {continueWatching.map((item) => (
                     <div key={item.videoId} className="space-y-2">
-                      <VideoCard video={item} href={`/watch/${item.videoId}`} />
+                      <VideoCard
+                        video={item}
+                        href={`/watch/${item.videoId}`}
+                        progress={{
+                          positionSeconds: item.positionSeconds,
+                          durationSeconds: item.durationSeconds,
+                        }}
+                      />
                       <div className="space-y-2">
                         <div className="flex items-center justify-between text-xs text-muted-foreground">
                           <span>

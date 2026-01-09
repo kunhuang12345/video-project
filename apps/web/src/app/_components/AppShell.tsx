@@ -15,6 +15,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const isAdmin = useMemo(() => pathname === "/admin" || pathname.startsWith("/admin/"), [
     pathname,
   ]);
+  const isEmbed = useMemo(() => pathname === "/embed" || pathname.startsWith("/embed/"), [
+    pathname,
+  ]);
 
   useEffect(() => {
     if (isAdmin) return;
@@ -36,6 +39,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </Suspense>
       </ToastProvider>
     );
+  }
+
+  if (isEmbed) {
+    return <ToastProvider>{children}</ToastProvider>;
   }
 
   return (

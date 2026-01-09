@@ -19,7 +19,30 @@ type PublicUserResponse = {
   displayName?: string | null;
   avatarUrl?: string | null;
   publishedVideoCount?: number | null;
+  bio?: string | null;
+  links?: unknown;
 };
+
+type ProfileLink = { label: string; url: string };
+
+function normalizeLinks(raw: unknown): ProfileLink[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .flatMap((it): ProfileLink[] => {
+      if (typeof it === "string") {
+        const url = it.trim();
+        if (!url) return [];
+        return [{ label: "", url }];
+      }
+      if (!it || typeof it !== "object") return [];
+      const obj = it as Record<string, unknown>;
+      const url = typeof obj.url === "string" ? obj.url.trim() : "";
+      if (!url) return [];
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      return [{ label, url }];
+    })
+    .slice(0, 5);
+}
 
 function buildQueryString(params: Record<string, string | null | undefined>) {
   const sp = new URLSearchParams();
@@ -75,6 +98,12 @@ export default function ChannelClient({ userId }: { userId: string }) {
     const raw = (profile?.displayName ?? "").trim();
     return raw ? raw : shortId(userId);
   }, [profile?.displayName, userId]);
+
+  const bio = useMemo(() => (typeof profile?.bio === "string" ? profile.bio.trim() : ""), [
+    profile?.bio,
+  ]);
+
+  const links = useMemo(() => normalizeLinks(profile?.links), [profile?.links]);
 
   const publishedCountLabel = useMemo(() => {
     const n = typeof profile?.publishedVideoCount === "number"
@@ -157,6 +186,30 @@ export default function ChannelClient({ userId }: { userId: string }) {
 
           {profileError ? (
             <div className="text-xs text-muted-foreground">{profileError}</div>
+          ) : null}
+
+          {bio || links.length > 0 ? (
+            <div className="rounded-2xl border border-border bg-surface p-4">
+              {bio ? <div className="whitespace-pre-wrap text-sm">{bio}</div> : null}
+              {links.length > 0 ? (
+                <div className={bio ? "mt-3" : ""}>
+                  <div className="text-xs font-medium text-muted-foreground">Links</div>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {links.map((l) => (
+                      <a
+                        key={l.url}
+                        href={l.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                      >
+                        {l.label || l.url}
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
           ) : null}
         </div>
 

@@ -140,28 +140,28 @@ export default function AdminShell({
         <aside className="hidden w-72 shrink-0 border-r border-border bg-surface/30 md:block">
           <nav className="p-3 text-sm">
             {[
-              { href: "/admin", label: "Videos" },
-              { href: "/admin?mode=groups", label: "Groups" },
-            ].map((item) => {
-              const active = item.href.includes("mode=groups")
-                ? mode === "groups"
-                : mode === "videos";
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={[
-                    "flex items-center justify-between rounded-xl px-3 py-2 font-medium transition",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    active
-                      ? "bg-surface-2 text-foreground shadow-sm"
-                      : "text-muted-foreground hover:bg-surface hover:text-foreground",
-                  ].join(" ")}
-                >
-                  {item.label}
-                </Link>
-              );
-            })}
+              {
+                href: "/admin",
+                label: "Videos",
+                active: pathname === "/admin" && mode === "videos",
+              },
+              { href: "/admin?mode=groups", label: "Groups", active: pathname === "/admin" && mode === "groups" },
+              { href: "/admin/audit-log", label: "Audit log", active: pathname.startsWith("/admin/audit-log") },
+            ].map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={[
+                  "flex items-center justify-between rounded-xl px-3 py-2 font-medium transition",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  item.active
+                    ? "bg-surface-2 text-foreground shadow-sm"
+                    : "text-muted-foreground hover:bg-surface hover:text-foreground",
+                ].join(" ")}
+              >
+                {item.label}
+              </Link>
+            ))}
 
             <div className="mt-4 rounded-xl border border-border bg-surface p-3 text-xs text-muted-foreground">
               Admin is a separate mode. Exit to return to normal browsing.

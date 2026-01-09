@@ -646,6 +646,67 @@ export default function AdminPage() {
     [authHeader, busyById, router, setBusy],
   );
 
+  const runPublishRequestAction = useCallback(
+    async (videoId: string, action: "approve" | "reject") => {
+      if (!authHeader) return;
+      if (busyById[videoId]) return;
+
+      setBusy(videoId, true);
+      setError(null);
+      setNotice(null);
+
+      try {
+        const endpoint =
+          action === "approve"
+            ? `/v1/admin/videos/${encodeURIComponent(videoId)}/approve-publish-request`
+            : `/v1/admin/videos/${encodeURIComponent(videoId)}/reject-publish-request`;
+
+        const reason =
+          action === "reject" ? (prompt("Reject reason (optional):") ?? "").trim() : "";
+
+        const res = await fetch(apiPath(endpoint), {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            ...(action === "reject" ? { "content-type": "application/json" } : {}),
+            Authorization: authHeader,
+          },
+          ...(action === "reject" ? { body: JSON.stringify(reason ? { reason } : {}) } : {}),
+        });
+
+        if (res.status === 404) {
+          setNotice("Publish-request review isn’t available yet.");
+          return;
+        }
+
+        if (res.status === 401) {
+          clearStoredAuthToken();
+          router.replace(loginHref("/admin"));
+          return;
+        }
+
+        if (res.status === 403) {
+          setForbidden(true);
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Request action failed: ${res.status}`);
+
+        setNotice(action === "approve" ? "Request approved." : "Request rejected.");
+        setPage(1);
+        setVideoCursor(null);
+        setVideoNextCursor(null);
+        setVideoCursorSupported(null);
+        setReloadNonce((n) => n + 1);
+      } catch (e) {
+        setError((e as Error).message || "Request action failed");
+      } finally {
+        setBusy(videoId, false);
+      }
+    },
+    [authHeader, busyById, router, setBusy],
+  );
+
   const loadInviteCodes = useCallback(async () => {
     if (!authHeader || inviteLoading) return;
     setInviteLoading(true);
@@ -1110,6 +1171,13 @@ export default function AdminPage() {
           const canDelete = v.status !== "deleted";
           const selected = Boolean(selectedById[v.videoId]);
 
+          const requestStatusRaw = (v.publishRequestStatus ?? "").trim();
+          const requestStatus = requestStatusRaw.toLowerCase();
+          const showRequestStatus = Boolean(requestStatus && requestStatus !== "none");
+          const requestPending =
+            showRequestStatus &&
+            (requestStatus.includes("pending") || requestStatus.includes("requested"));
+
           return (
             <div
               key={v.videoId}
@@ -1177,10 +1245,38 @@ export default function AdminPage() {
 	                      Delete
 	                    </button>
 
+                      {requestPending ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => runPublishRequestAction(v.videoId, "approve")}
+                            className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+                            title="Approve creator publish/unpublish request"
+                          >
+                            Approve request
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => runPublishRequestAction(v.videoId, "reject")}
+                            className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                            title="Reject creator publish/unpublish request"
+                          >
+                            Reject
+                          </button>
+                        </>
+                      ) : null}
+
                     <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
                       <span className="rounded-full border border-border bg-surface-2 px-2 py-1">
                         {statusLabel(v.status)}
                       </span>
+                      {showRequestStatus ? (
+                        <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-1 text-[10px] font-semibold text-foreground">
+                          Request: {requestStatusRaw}
+                        </span>
+                      ) : null}
                       <span className="font-mono">{v.videoId}</span>
                     </div>
                   </div>
@@ -1237,6 +1333,7 @@ export default function AdminPage() {
     toggleSelected,
     videoCursorSupported,
     videoNextCursor,
+    runPublishRequestAction,
   ]);
 
   const invitePanel = useMemo(() => {

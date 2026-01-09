@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
+import VideoCover from "@/app/_components/VideoCover";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
@@ -52,6 +53,35 @@ function parseVideoId(value: string): string | null {
   return trimmed;
 }
 
+function reorderList(ids: string[], fromId: string, toId: string): string[] {
+  if (fromId === toId) return ids;
+  const fromIdx = ids.indexOf(fromId);
+  const toIdx = ids.indexOf(toId);
+  if (fromIdx < 0 || toIdx < 0) return ids;
+  const next = ids.slice();
+  next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, fromId);
+  return next;
+}
+
+function orderedVideos(items: VideoListItem[], orderIds: string[]): VideoListItem[] {
+  if (orderIds.length === 0) return items;
+  const byId = new Map(items.map((it) => [it.videoId, it] as const));
+  const next: VideoListItem[] = [];
+  const seen = new Set<string>();
+  for (const id of orderIds) {
+    const item = byId.get(id);
+    if (!item) continue;
+    next.push(item);
+    seen.add(id);
+  }
+  for (const item of items) {
+    if (seen.has(item.videoId)) continue;
+    next.push(item);
+  }
+  return next;
+}
+
 export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -84,6 +114,17 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
 
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const [ownerOrderIds, setOwnerOrderIds] = useState<string[]>([]);
+  const [orderTouched, setOrderTouched] = useState(false);
+  const [orderBusy, setOrderBusy] = useState(false);
+  const [draggingVideoId, setDraggingVideoId] = useState<string | null>(null);
+
+  const [coverVideoId, setCoverVideoId] = useState<string | null>(null);
+  const [coverThumbnailOverride, setCoverThumbnailOverride] = useState<string | null>(
+    null,
+  );
+  const [coverBusyId, setCoverBusyId] = useState<string | null>(null);
 
   const ownerListHeaders = useMemo(
     () => (authHeader ? { Authorization: authHeader } : undefined),
@@ -165,6 +206,170 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     onUnauthorized: onOwnerUnauthorized,
     extractItems: safeVideoItems,
   });
+
+  const ownerBaselineIds = useMemo(
+    () => ownerVideos.items.map((v) => v.videoId),
+    [ownerVideos.items],
+  );
+
+  useEffect(() => {
+    if (orderTouched) return;
+    setOwnerOrderIds(ownerBaselineIds);
+  }, [orderTouched, ownerBaselineIds]);
+
+  const orderDirty = useMemo(() => {
+    if (!orderTouched) return false;
+    if (ownerOrderIds.length !== ownerBaselineIds.length) return true;
+    for (let i = 0; i < ownerBaselineIds.length; i += 1) {
+      if (ownerOrderIds[i] !== ownerBaselineIds[i]) return true;
+    }
+    return false;
+  }, [orderTouched, ownerBaselineIds, ownerOrderIds]);
+
+  const ownerOrderedVideos = useMemo(
+    () => orderedVideos(ownerVideos.items, ownerOrderIds),
+    [ownerOrderIds, ownerVideos.items],
+  );
+
+  const onMoveVideo = useCallback(
+    (videoId: string, direction: -1 | 1) => {
+      setOwnerOrderIds((prev) => {
+        const idx = prev.indexOf(videoId);
+        if (idx < 0) return prev;
+        const nextIdx = idx + direction;
+        if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+        const next = prev.slice();
+        const swap = next[nextIdx];
+        next[nextIdx] = videoId;
+        next[idx] = swap;
+        return next;
+      });
+      setOrderTouched(true);
+    },
+    [],
+  );
+
+  const onSaveOrder = useCallback(async () => {
+    if (!authHeader) return;
+    if (orderBusy) return;
+    if (!orderDirty) return;
+
+    setOrderBusy(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const res = await fetch(
+        apiPath(`/v1/me/groups/${encodeURIComponent(groupId)}/videos/order`),
+        {
+          method: "PATCH",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({ orderedVideoIds: ownerOrderIds }),
+        },
+      );
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref(groupPath));
+        return;
+      }
+
+      if (res.status === 404) {
+        toast({
+          variant: "info",
+          title: "Reordering not available yet.",
+          description: "This server doesn’t support saved group ordering yet.",
+        });
+        return;
+      }
+
+      if (!res.ok) throw new Error(`Save order failed: ${res.status}`);
+
+      toast({ variant: "success", title: "Order saved." });
+      setOrderTouched(false);
+      setReloadNonce((n) => n + 1);
+    } catch (e) {
+      toast({
+        variant: "error",
+        title: "Save failed.",
+        description: (e as Error).message || "Failed to save order",
+      });
+    } finally {
+      setOrderBusy(false);
+    }
+  }, [
+    authHeader,
+    groupId,
+    groupPath,
+    orderBusy,
+    orderDirty,
+    ownerOrderIds,
+    router,
+    toast,
+  ]);
+
+  const onResetOrder = useCallback(() => {
+    setOwnerOrderIds(ownerBaselineIds);
+    setOrderTouched(false);
+  }, [ownerBaselineIds]);
+
+  const onSetCover = useCallback(
+    async (video: VideoListItem) => {
+      if (!authHeader) return;
+      if (coverBusyId) return;
+
+      setCoverBusyId(video.videoId);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await fetch(apiPath(`/v1/me/groups/${encodeURIComponent(groupId)}`), {
+          method: "PATCH",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({ coverVideoId: video.videoId }),
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          router.replace(loginHref(groupPath));
+          return;
+        }
+
+        if (res.status === 404) {
+          toast({
+            variant: "info",
+            title: "Cover selection not available yet.",
+            description: "This server doesn’t support custom group covers yet.",
+          });
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Set cover failed: ${res.status}`);
+
+        setCoverVideoId(video.videoId);
+        setCoverThumbnailOverride(video.thumbnailUrl ?? null);
+        toast({ variant: "success", title: "Cover updated." });
+      } catch (e) {
+        toast({
+          variant: "error",
+          title: "Cover update failed.",
+          description: (e as Error).message || "Failed to set cover",
+        });
+      } finally {
+        setCoverBusyId(null);
+      }
+    },
+    [authHeader, coverBusyId, groupId, groupPath, router, toast],
+  );
 
   const onTogglePublicView = useCallback(
     (next: boolean) => {
@@ -641,8 +846,157 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
             </div>
           ) : (
             <div className="space-y-6">
+              <div className="rounded-2xl border border-border bg-surface p-5">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+                  <div>
+                    <div className="text-sm font-semibold">Order & cover</div>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      Drag to reorder, or use the arrow buttons. Set a video as the group cover.
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void onSaveOrder()}
+                      disabled={!orderDirty || orderBusy}
+                      className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                    >
+                      {orderBusy ? "Saving…" : orderDirty ? "Save order" : "Order saved"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onResetOrder}
+                      disabled={!orderDirty || orderBusy}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid gap-4 lg:grid-cols-[260px,1fr]">
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      Cover preview
+                    </div>
+                    <VideoCover
+                      thumbnailUrl={
+                        coverThumbnailOverride ?? ownerGroup.coverThumbnailUrl ?? null
+                      }
+                    />
+                    <div className="text-xs text-muted-foreground">
+                      Public cover may fall back if the selected video isn’t published.
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      Reorder list
+                    </div>
+
+                    <ul className="space-y-2">
+                      {ownerOrderedVideos.map((v, idx) => {
+                        const isCover = coverVideoId === v.videoId;
+                        const dragging = draggingVideoId === v.videoId;
+                        const busy = orderBusy || coverBusyId === v.videoId;
+
+                        return (
+                          <li
+                            key={v.videoId}
+                            draggable={!busy}
+                            onDragStart={() => {
+                              if (busy) return;
+                              setDraggingVideoId(v.videoId);
+                            }}
+                            onDragEnd={() => setDraggingVideoId(null)}
+                            onDragOver={(e) => {
+                              if (!draggingVideoId) return;
+                              e.preventDefault();
+                            }}
+                            onDrop={() => {
+                              const fromId = draggingVideoId;
+                              setDraggingVideoId(null);
+                              if (!fromId) return;
+                              setOwnerOrderIds((prev) => reorderList(prev, fromId, v.videoId));
+                              setOrderTouched(true);
+                            }}
+                            className={cx(
+                              "flex items-center gap-3 rounded-xl border border-border bg-surface-2/40 px-3 py-2",
+                              dragging ? "opacity-60" : "",
+                            )}
+                          >
+                            <span
+                              className="cursor-grab select-none text-muted-foreground"
+                              aria-hidden="true"
+                              title="Drag to reorder"
+                            >
+                              ⋮⋮
+                            </span>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-sm font-medium">
+                                {v.title || v.videoId}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                <span className="font-mono">{v.videoId}</span>
+                                {isCover ? (
+                                  <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-foreground">
+                                    Cover
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onMoveVideo(v.videoId, -1)}
+                                disabled={busy || idx === 0}
+                                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                                aria-label="Move up"
+                                title="Move up"
+                              >
+                                ↑
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onMoveVideo(v.videoId, 1)}
+                                disabled={busy || idx === ownerOrderedVideos.length - 1}
+                                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                                aria-label="Move down"
+                                title="Move down"
+                              >
+                                ↓
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void onSetCover(v)}
+                                disabled={busy}
+                                className={cx(
+                                  ui.button.base,
+                                  ui.button.secondary,
+                                  ui.button.xs,
+                                  isCover ? "border-accent/40 bg-accent/10" : "",
+                                )}
+                              >
+                                {coverBusyId === v.videoId
+                                  ? "Saving…"
+                                  : isCover
+                                    ? "Cover"
+                                    : "Set cover"}
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-                {ownerVideos.items.map((v) => (
+                {ownerOrderedVideos.map((v) => (
                   <div key={v.videoId} className="space-y-2">
                     <VideoCard
                       video={v}

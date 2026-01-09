@@ -19,6 +19,8 @@ type ProfileMe = {
   email: string;
   displayName?: string | null;
   avatarUrl?: string | null;
+  bio?: string | null;
+  links?: unknown;
 };
 
 type AuthMe = {
@@ -46,6 +48,28 @@ const ALLOWED_AVATAR_TYPES = new Set([
 
 const AVATAR_MAX_BYTES = 5_000_000;
 const AVATAR_MAX_DIMENSION = 512;
+const PROFILE_LINK_LIMIT = 5;
+
+type ProfileLink = { label: string; url: string };
+
+function normalizeLinks(raw: unknown): ProfileLink[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .flatMap((it): ProfileLink[] => {
+      if (typeof it === "string") {
+        const url = it.trim();
+        if (!url) return [];
+        return [{ label: "", url }];
+      }
+      if (!it || typeof it !== "object") return [];
+      const obj = it as Record<string, unknown>;
+      const url = typeof obj.url === "string" ? obj.url.trim() : "";
+      if (!url) return [];
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      return [{ label, url }];
+    })
+    .slice(0, PROFILE_LINK_LIMIT);
+}
 
 function loginHref(next: string): string {
   const params = new URLSearchParams();
@@ -132,6 +156,8 @@ export default function ProfileClient() {
   const [isAdmin, setIsAdmin] = useState(false);
 
   const [displayName, setDisplayName] = useState("");
+  const [bio, setBio] = useState("");
+  const [links, setLinks] = useState<ProfileLink[]>([]);
   const [savingProfile, setSavingProfile] = useState(false);
 
   const [currentPassword, setCurrentPassword] = useState("");
@@ -182,6 +208,8 @@ export default function ProfileClient() {
         const loadedMe = (await meRes.json()) as ProfileMe;
         setMe(loadedMe);
         setDisplayName(loadedMe.displayName?.trim() ?? "");
+        setBio(typeof loadedMe.bio === "string" ? loadedMe.bio : "");
+        setLinks(normalizeLinks(loadedMe.links));
 
         if (authRes.ok) {
           const auth = (await authRes.json()) as AuthMe;
@@ -225,6 +253,19 @@ export default function ProfileClient() {
     setNotice(null);
 
     try {
+      const fullBody = {
+        displayName: displayName.trim() || null,
+        bio: bio.trim() || null,
+        links: links
+          .map((it) => ({ label: it.label.trim() || null, url: it.url.trim() || null }))
+          .filter((it) => Boolean(it.url))
+          .slice(0, PROFILE_LINK_LIMIT),
+      };
+
+      const requestedExtendedFields =
+        Boolean(fullBody.bio) || (fullBody.links?.length ?? 0) > 0;
+
+      let noticeOverride: string | null = null;
       const res = await fetch(apiPath("/v1/profile/me"), {
         method: "PATCH",
         headers: {
@@ -232,24 +273,76 @@ export default function ProfileClient() {
           accept: "application/json",
           Authorization: authHeader,
         },
-        body: JSON.stringify({ displayName: displayName.trim() || null }),
+        body: JSON.stringify(fullBody),
       });
       if (res.status === 401 || res.status === 403) {
         clearStoredAuthToken();
         router.replace(loginHref("/profile"));
         return;
       }
-      if (!res.ok) throw new Error(`Save failed: ${res.status}`);
-      const updated = (await res.json()) as ProfileMe;
-      setMe(updated);
-      setDisplayName(updated.displayName?.trim() ?? "");
-      setNotice("Profile saved.");
+
+      if (!res.ok) {
+        const canFallback = res.status === 400 || res.status === 422;
+
+        if (canFallback) {
+          const fallbackRes = await fetch(apiPath("/v1/profile/me"), {
+            method: "PATCH",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json",
+              Authorization: authHeader,
+            },
+            body: JSON.stringify({ displayName: fullBody.displayName }),
+          });
+
+          if (fallbackRes.status === 401 || fallbackRes.status === 403) {
+            clearStoredAuthToken();
+            router.replace(loginHref("/profile"));
+            return;
+          }
+
+          if (!fallbackRes.ok) {
+            throw new Error(`Save failed: ${res.status}`);
+          }
+
+          noticeOverride = requestedExtendedFields
+            ? "Saved display name. Bio/links aren’t available yet on this server."
+            : "Profile saved.";
+        } else {
+          throw new Error(`Save failed: ${res.status}`);
+        }
+      }
+
+      const json = (await res.json().catch(() => null)) as unknown;
+      const updated =
+        json && typeof json === "object" && "userId" in (json as Record<string, unknown>)
+          ? (json as ProfileMe)
+          : null;
+
+      if (updated?.email) {
+        setMe(updated);
+        setDisplayName(updated.displayName?.trim() ?? "");
+        setBio(typeof updated.bio === "string" ? updated.bio : bio);
+        setLinks(normalizeLinks(updated.links ?? links));
+      } else {
+        const meRes = await fetch(apiPath("/v1/profile/me"), {
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+        if (meRes.ok) {
+          const refreshed = (await meRes.json()) as ProfileMe;
+          setMe(refreshed);
+          setDisplayName(refreshed.displayName?.trim() ?? "");
+          setBio(typeof refreshed.bio === "string" ? refreshed.bio : "");
+          setLinks(normalizeLinks(refreshed.links));
+        }
+      }
+      setNotice(noticeOverride ?? "Profile saved.");
     } catch (e) {
       setError((e as Error).message || "Save failed");
     } finally {
       setSavingProfile(false);
     }
-  }, [authHeader, displayName, router, savingProfile]);
+  }, [authHeader, bio, displayName, links, router, savingProfile]);
 
   const changePassword = useCallback(async () => {
     if (!authHeader || savingPassword) return;
@@ -502,6 +595,93 @@ export default function ProfileClient() {
               className={ui.control.base}
             />
           </label>
+
+          <label className="grid gap-2">
+            <span className="text-sm font-medium">Bio</span>
+            <textarea
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              placeholder="Tell viewers about your channel…"
+              disabled={savingProfile}
+              rows={4}
+              className={cx(ui.control.base, "resize-y")}
+            />
+          </label>
+
+          <div className="grid gap-2">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-medium">Links</span>
+              <span className="text-xs text-muted-foreground">Up to {PROFILE_LINK_LIMIT}</span>
+            </div>
+
+            <div className="grid gap-3">
+              {links.length === 0 ? (
+                <div className="text-xs text-muted-foreground">No links added yet.</div>
+              ) : null}
+
+              {links.map((it, idx) => (
+                <div key={idx} className="grid gap-2 rounded-xl border border-border bg-surface-2/40 p-3 sm:grid-cols-5">
+                  <label className="grid gap-1 sm:col-span-2">
+                    <span className="text-xs font-medium text-muted-foreground">Label</span>
+                    <input
+                      value={it.label}
+                      onChange={(e) =>
+                        setLinks((prev) =>
+                          prev.map((p, i) => (i === idx ? { ...p, label: e.target.value } : p)),
+                        )
+                      }
+                      disabled={savingProfile}
+                      className={ui.control.base}
+                      placeholder="Website"
+                    />
+                  </label>
+                  <label className="grid gap-1 sm:col-span-3">
+                    <span className="text-xs font-medium text-muted-foreground">URL</span>
+                    <input
+                      value={it.url}
+                      onChange={(e) =>
+                        setLinks((prev) =>
+                          prev.map((p, i) => (i === idx ? { ...p, url: e.target.value } : p)),
+                        )
+                      }
+                      disabled={savingProfile}
+                      className={ui.control.base}
+                      placeholder="https://example.com"
+                    />
+                  </label>
+                  <div className="sm:col-span-5 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLinks((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      disabled={savingProfile}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              <div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLinks((prev) =>
+                      prev.length >= PROFILE_LINK_LIMIT
+                        ? prev
+                        : [...prev, { label: "", url: "" }],
+                    )
+                  }
+                  disabled={savingProfile || links.length >= PROFILE_LINK_LIMIT}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  Add link
+                </button>
+              </div>
+            </div>
+          </div>
 
           <button
             type="button"

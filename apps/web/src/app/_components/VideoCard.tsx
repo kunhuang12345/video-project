@@ -32,12 +32,14 @@ export default function VideoCard({
   showStatus = false,
   highlightQuery,
   currentVideoId,
+  progress,
 }: {
   video: VideoListItem;
   href: string;
   showStatus?: boolean;
   highlightQuery?: string;
   currentVideoId?: string | null;
+  progress?: { positionSeconds: number; durationSeconds: number } | null;
 }) {
   const { toast } = useToast();
 
@@ -129,6 +131,15 @@ export default function VideoCard({
     return shortId(creatorUserId);
   }, [creatorUserId, video.creatorDisplayName]);
 
+  const progressPercent = useMemo(() => {
+    if (!progress) return null;
+    const pos = Number(progress.positionSeconds);
+    const dur = Number(progress.durationSeconds);
+    if (!Number.isFinite(pos) || !Number.isFinite(dur)) return null;
+    if (pos <= 0 || dur <= 0) return null;
+    return Math.max(0, Math.min(1, pos / dur));
+  }, [progress]);
+
   return (
     <div className="group relative overflow-hidden rounded-2xl border border-border bg-surface transition hover:border-muted-foreground/40 hover:bg-surface-2">
       <Link
@@ -139,6 +150,7 @@ export default function VideoCard({
           thumbnailUrl={video.thumbnailUrl}
           status={video.status}
           showStatus={showStatus}
+          progressPercent={progressPercent}
         />
       </Link>
 

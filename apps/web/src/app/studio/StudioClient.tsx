@@ -15,6 +15,7 @@ import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import StudioDetailsEditor from "./StudioDetailsEditor";
 import StudioTagsEditor from "./StudioTagsEditor";
+import StudioCaptionsManager from "./StudioCaptionsManager";
 
 type StatusFilter = "all" | "uploading" | "ready" | "published";
 
@@ -108,9 +109,16 @@ export default function StudioClient() {
   const [authChecked, setAuthChecked] = useState(false);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
 
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [deletedIds, setDeletedIds] = useState<Record<string, boolean>>({});
   const [busyById, setBusyById] = useState<Record<string, boolean>>({});
+  const [publishRequestBusyById, setPublishRequestBusyById] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [publishRequestOverrideById, setPublishRequestOverrideById] = useState<
+    Record<string, { status: string; requestedAt: string }>
+  >({});
   const [selectedById, setSelectedById] = useState<Record<string, boolean>>({});
   const [bulkBusy, setBulkBusy] = useState(false);
   const [tagsOverrideById, setTagsOverrideById] = useState<Record<string, string[]>>({});
@@ -156,9 +164,76 @@ export default function StudioClient() {
     router.replace(loginHref("/studio"));
   }, [router]);
 
+  const requestPublish = useCallback(
+    async (videoId: string, action: "publish" | "unpublish") => {
+      if (!authHeader) return;
+      if (publishRequestBusyById[videoId]) return;
+
+      setPublishRequestBusyById((prev) => ({ ...prev, [videoId]: true }));
+      setError(null);
+
+      try {
+        const endpoint =
+          action === "publish"
+            ? `/v1/me/videos/${encodeURIComponent(videoId)}/request-publish`
+            : `/v1/me/videos/${encodeURIComponent(videoId)}/request-unpublish`;
+
+        const res = await fetch(apiPath(endpoint), {
+          method: "POST",
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          onUnauthorized();
+          return;
+        }
+
+        if (res.status === 404) {
+          toast({
+            variant: "info",
+            title: "Publish requests not available yet.",
+            description: "This server doesn’t support creator-initiated publish requests yet.",
+          });
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+        const now = new Date().toISOString();
+        setPublishRequestOverrideById((prev) => ({
+          ...prev,
+          [videoId]: {
+            status: action === "publish" ? "pending_publish" : "pending_unpublish",
+            requestedAt: now,
+          },
+        }));
+
+        toast({
+          variant: "success",
+          title: action === "publish" ? "Publish requested." : "Unpublish requested.",
+        });
+
+        setReloadNonce((n) => n + 1);
+      } catch (e) {
+        toast({
+          variant: "error",
+          title: "Request failed.",
+          description: (e as Error).message || "Failed to submit request",
+        });
+      } finally {
+        setPublishRequestBusyById((prev) => {
+          const next = { ...prev };
+          delete next[videoId];
+          return next;
+        });
+      }
+    },
+    [authHeader, onUnauthorized, publishRequestBusyById, toast],
+  );
+
   const list = useHybridList<VideoListItem>({
     enabled: Boolean(authHeader),
-    key: `studio:${q}:${status}`,
+    key: `studio:${reloadNonce}:${q}:${status}`,
     endpoint: "/v1/me/videos",
     baseQuery,
     pageSize: PAGE_SIZE,
@@ -176,12 +251,14 @@ export default function StudioClient() {
   useEffect(() => {
     setSelectedById({});
     setBusyById({});
+    setPublishRequestBusyById({});
+    setPublishRequestOverrideById({});
     setDeletedIds({});
     setBulkBusy(false);
     setError(null);
     setTagsOverrideById({});
     setDetailsOverrideById({});
-  }, [q, status]);
+  }, [q, reloadNonce, status]);
 
   const setUrlState = useCallback(
     (next: { q: string; status: StatusFilter }) => {
@@ -471,7 +548,19 @@ export default function StudioClient() {
         <div className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
             {items.map((v) => {
-              const busy = Boolean(busyById[v.videoId]) || bulkBusy;
+              const requestOverride = publishRequestOverrideById[v.videoId] ?? null;
+              const requestStatusRaw = (requestOverride?.status ?? v.publishRequestStatus ?? "")
+                .trim()
+                .toLowerCase();
+              const showRequestStatus = Boolean(requestStatusRaw && requestStatusRaw !== "none");
+              const requestPending =
+                showRequestStatus &&
+                (requestStatusRaw.includes("pending") || requestStatusRaw.includes("requested"));
+
+              const busy =
+                Boolean(busyById[v.videoId]) ||
+                Boolean(publishRequestBusyById[v.videoId]) ||
+                bulkBusy;
               const selected = Boolean(selectedById[v.videoId]);
               const when = formatWhen(v.publishedAt) ?? formatWhen(v.createdAt) ?? "—";
               const statusLabel = toStatusLabel(v.status);
@@ -517,14 +606,21 @@ export default function StudioClient() {
 
                     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                       <span>{when}</span>
-                      <span
-                        className={cx(
-                          "rounded-full border px-2 py-1 font-medium",
-                          statusBadgeClass(v.status),
-                        )}
-                      >
-                        {statusLabel}
-                      </span>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {showRequestStatus ? (
+                          <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-1 text-[10px] font-semibold text-foreground">
+                            Request: {requestStatusRaw}
+                          </span>
+                        ) : null}
+                        <span
+                          className={cx(
+                            "rounded-full border px-2 py-1 font-medium",
+                            statusBadgeClass(v.status),
+                          )}
+                        >
+                          {statusLabel}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-1">
@@ -534,6 +630,34 @@ export default function StudioClient() {
                       >
                         Open
                       </Link>
+                      {v.status === "ready" ? (
+                        <button
+                          type="button"
+                          onClick={() => void requestPublish(v.videoId, "publish")}
+                          className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+                          disabled={busy || requestPending}
+                        >
+                          {publishRequestBusyById[v.videoId]
+                            ? "Requesting…"
+                            : requestPending
+                              ? "Requested"
+                              : "Request publish"}
+                        </button>
+                      ) : null}
+                      {v.status === "published" ? (
+                        <button
+                          type="button"
+                          onClick={() => void requestPublish(v.videoId, "unpublish")}
+                          className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                          disabled={busy || requestPending}
+                        >
+                          {publishRequestBusyById[v.videoId]
+                            ? "Requesting…"
+                            : requestPending
+                              ? "Requested"
+                              : "Request unpublish"}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => void onCopyLink(v.videoId)}
@@ -576,6 +700,15 @@ export default function StudioClient() {
                         onSaved={(next) =>
                           setTagsOverrideById((prev) => ({ ...prev, [v.videoId]: next }))
                         }
+                      />
+                    ) : null}
+
+                    {authHeader ? (
+                      <StudioCaptionsManager
+                        videoId={v.videoId}
+                        authHeader={authHeader}
+                        disabled={busy}
+                        onUnauthorized={onUnauthorized}
                       />
                     ) : null}
                   </div>

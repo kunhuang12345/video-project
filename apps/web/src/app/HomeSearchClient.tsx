@@ -24,6 +24,8 @@ import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/upl
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 type ViewMode = "videos" | "groups";
+type DurationFilter = "" | "short" | "medium" | "long";
+type UploadedFilter = "" | "today" | "week" | "month" | "year";
 
 const PAGE_SIZE = 24;
 const MAX_LIMIT = 100;
@@ -92,6 +94,16 @@ function buildQueryString(params: Record<string, string | null | undefined>) {
   return qs ? `?${qs}` : "";
 }
 
+function parseDurationFilter(raw: string | null): DurationFilter {
+  const v = (raw ?? "").trim().toLowerCase();
+  return v === "short" || v === "medium" || v === "long" ? v : "";
+}
+
+function parseUploadedFilter(raw: string | null): UploadedFilter {
+  const v = (raw ?? "").trim().toLowerCase();
+  return v === "today" || v === "week" || v === "month" || v === "year" ? v : "";
+}
+
 
 export default function HomeSearchClient() {
   const router = useRouter();
@@ -102,6 +114,8 @@ export default function HomeSearchClient() {
   const viewParam = (searchParams.get("view") ?? "videos").toLowerCase();
   const view: ViewMode = viewParam === "groups" ? "groups" : "videos";
   const sort: VideoSort = parseVideoSort(searchParams.get("sort"));
+  const duration: DurationFilter = parseDurationFilter(searchParams.get("duration"));
+  const uploaded: UploadedFilter = parseUploadedFilter(searchParams.get("uploaded"));
   const play = (searchParams.get("play") ?? "").trim();
   const playRequested = play === "1";
 
@@ -115,31 +129,47 @@ export default function HomeSearchClient() {
   }, []);
 
   const setUrlState = useCallback(
-    (next: { q: string; view: ViewMode; sort: VideoSort }) => {
+    (next: {
+      q: string;
+      view: ViewMode;
+      sort: VideoSort;
+      duration: DurationFilter;
+      uploaded: UploadedFilter;
+    }) => {
       router.push(
         `/${buildQueryString({
           q: next.q.trim() ? next.q.trim() : null,
           view: next.view !== "videos" ? next.view : null,
           sort: next.view === "videos" ? sortToParam(next.sort) : null,
+          duration: next.view === "videos" && next.duration ? next.duration : null,
+          uploaded: next.view === "videos" && next.uploaded ? next.uploaded : null,
         })}`,
       );
     },
     [router],
   );
 
-  const baseQuery = useMemo(() => {
+  const videoBaseQuery = useMemo(() => {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
     const sortParam = sortToParam(sort);
     if (sortParam) params.set("sort", sortParam);
+    if (duration) params.set("duration", duration);
+    if (uploaded) params.set("uploaded", uploaded);
     return params.toString();
-  }, [q, sort]);
+  }, [duration, q, sort, uploaded]);
+
+  const groupBaseQuery = useMemo(() => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    return params.toString();
+  }, [q]);
 
   const videoList = useHybridList<VideoListItem>({
     enabled: view === "videos",
-    key: `videos:${q}:${sort}`,
+    key: `videos:${q}:${sort}:${duration}:${uploaded}`,
     endpoint: "/v1/videos",
-    baseQuery,
+    baseQuery: videoBaseQuery,
     pageSize: PAGE_SIZE,
     maxLimit: MAX_LIMIT,
     extractItems: extractVideoItems,
@@ -166,7 +196,7 @@ export default function HomeSearchClient() {
     enabled: view === "groups",
     key: `groups:${q}`,
     endpoint: "/v1/groups",
-    baseQuery,
+    baseQuery: groupBaseQuery,
     pageSize: PAGE_SIZE,
     maxLimit: MAX_LIMIT,
     notFoundMessage: "Groups aren’t available yet.",
@@ -530,7 +560,7 @@ export default function HomeSearchClient() {
                   <button
                     key={mode}
                     type="button"
-                    onClick={() => setUrlState({ q, view: mode, sort })}
+                    onClick={() => setUrlState({ q, view: mode, sort, duration, uploaded })}
                     className={
                       isActive
                         ? cx(
@@ -552,8 +582,71 @@ export default function HomeSearchClient() {
             {view === "videos" ? (
               <VideoSortToggle
                 sort={sort}
-                onChange={(nextSort) => setUrlState({ q, view, sort: nextSort })}
+                onChange={(nextSort) =>
+                  setUrlState({ q, view, sort: nextSort, duration, uploaded })
+                }
               />
+            ) : null}
+
+            {view === "videos" ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="sr-only">Duration</span>
+                  <select
+                    value={duration}
+                    onChange={(e) =>
+                      setUrlState({
+                        q,
+                        view,
+                        sort,
+                        duration: parseDurationFilter(e.target.value),
+                        uploaded,
+                      })
+                    }
+                    className={cx(ui.control.base, "h-9 py-2 text-sm")}
+                    aria-label="Duration filter"
+                  >
+                    <option value="">Any duration</option>
+                    <option value="short">Short</option>
+                    <option value="medium">Medium</option>
+                    <option value="long">Long</option>
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="sr-only">Upload time</span>
+                  <select
+                    value={uploaded}
+                    onChange={(e) =>
+                      setUrlState({
+                        q,
+                        view,
+                        sort,
+                        duration,
+                        uploaded: parseUploadedFilter(e.target.value),
+                      })
+                    }
+                    className={cx(ui.control.base, "h-9 py-2 text-sm")}
+                    aria-label="Upload time filter"
+                  >
+                    <option value="">Any time</option>
+                    <option value="today">Today</option>
+                    <option value="week">This week</option>
+                    <option value="month">This month</option>
+                    <option value="year">This year</option>
+                  </select>
+                </label>
+
+                {duration || uploaded ? (
+                  <button
+                    type="button"
+                    onClick={() => setUrlState({ q, view, sort, duration: "", uploaded: "" })}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                  >
+                    Clear filters
+                  </button>
+                ) : null}
+              </div>
             ) : null}
           </div>
           <p className="text-sm text-muted-foreground">{helper}</p>
@@ -621,7 +714,14 @@ export default function HomeSearchClient() {
               <div className="flex gap-4 overflow-x-auto pb-2">
                 {continueRail.map((item) => (
                   <div key={item.videoId} className="w-72 shrink-0 space-y-2">
-                    <VideoCard video={item} href={`/watch/${item.videoId}`} />
+                    <VideoCard
+                      video={item}
+                      href={`/watch/${item.videoId}`}
+                      progress={{
+                        positionSeconds: item.positionSeconds,
+                        durationSeconds: item.durationSeconds,
+                      }}
+                    />
                     <div className="space-y-1 text-xs text-muted-foreground">
                       <div className="flex items-center justify-between gap-2">
                         <span>Resume at {formatSeconds(item.positionSeconds)}</span>

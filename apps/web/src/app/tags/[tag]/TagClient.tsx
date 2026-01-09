@@ -2,14 +2,17 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type FormEvent, useCallback, useMemo, useRef } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
 import VideoSortToggle from "@/app/_components/VideoSortToggle";
 import { EmptyState, ErrorState } from "@/app/_components/ui/states";
+import { useToast } from "@/app/_components/ui/toast";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { apiPath } from "@/lib/apiBasePath";
 import { useHybridList } from "@/lib/hybridList";
 import { parseVideoSort, sortToParam, type VideoSort } from "@/lib/p5Discoverability";
+import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 function buildQueryString(params: Record<string, string | null | undefined>) {
@@ -25,12 +28,128 @@ function buildQueryString(params: Record<string, string | null | undefined>) {
 export default function TagClient({ tag }: { tag: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { toast } = useToast();
 
   const q = (searchParams.get("q") ?? "").trim();
   const sort: VideoSort = useMemo(
     () => parseVideoSort(searchParams.get("sort")),
     [searchParams],
   );
+
+  const [token, setToken] = useState<string | null>(null);
+  const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
+  const [followed, setFollowed] = useState<boolean | null>(null);
+  const [followBusy, setFollowBusy] = useState(false);
+  const [followSupported, setFollowSupported] = useState(true);
+
+  useEffect(() => {
+    queueMicrotask(() => setToken(getStoredAuthToken()));
+  }, []);
+
+  useEffect(() => {
+    if (!authHeader) {
+      setFollowed(null);
+      return;
+    }
+    if (!followSupported) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(apiPath("/v1/me/followed-tags"), {
+          signal: ac.signal,
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          setFollowed(null);
+          return;
+        }
+
+        if (res.status === 404) {
+          setFollowSupported(false);
+          setFollowed(null);
+          return;
+        }
+
+        if (!res.ok) return;
+        const data = (await res.json()) as unknown;
+        const items =
+          data && typeof data === "object" && "items" in data
+            ? ((data as { items?: unknown }).items as unknown)
+            : [];
+        const tags = Array.isArray(items)
+          ? items
+              .map((it) => (it && typeof it === "object" ? (it as Record<string, unknown>).tag : null))
+              .filter((t): t is string => typeof t === "string")
+          : [];
+        setFollowed(tags.some((t) => t.trim().toLowerCase() === tag.trim().toLowerCase()));
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, followSupported, tag]);
+
+  const loginHref = useMemo(() => {
+    const params = new URLSearchParams();
+    params.set("next", `/tags/${encodeURIComponent(tag)}`);
+    return `/login?${params.toString()}`;
+  }, [tag]);
+
+  const toggleFollow = useCallback(async () => {
+    if (!authHeader) {
+      router.push(loginHref);
+      return;
+    }
+    if (!followSupported) {
+      toast({ variant: "info", title: "Following tags isn’t available yet." });
+      return;
+    }
+    if (followBusy) return;
+
+    setFollowBusy(true);
+    try {
+      const isFollowed = Boolean(followed);
+      const res = await fetch(apiPath(`/v1/me/followed-tags/${encodeURIComponent(tag)}`), {
+        method: isFollowed ? "DELETE" : "PUT",
+        headers: { accept: "application/json", Authorization: authHeader },
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        setFollowed(null);
+        router.push(loginHref);
+        return;
+      }
+
+      if (res.status === 404) {
+        setFollowSupported(false);
+        toast({ variant: "info", title: "Following tags isn’t available yet." });
+        return;
+      }
+
+      if (!res.ok) throw new Error(`Follow failed: ${res.status}`);
+
+      setFollowed(!isFollowed);
+      toast({
+        variant: "success",
+        title: !isFollowed ? "Tag followed." : "Tag unfollowed.",
+      });
+    } catch (e) {
+      toast({
+        variant: "error",
+        title: "Action failed.",
+        description: (e as Error).message || "Follow failed",
+      });
+    } finally {
+      setFollowBusy(false);
+    }
+  }, [authHeader, followBusy, followSupported, followed, loginHref, router, tag, toast]);
 
   const baseQuery = useMemo(() => {
     const params = new URLSearchParams();
@@ -92,6 +211,25 @@ export default function TagClient({ tag }: { tag: string }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void toggleFollow()}
+            disabled={followBusy || (Boolean(authHeader) && !followSupported)}
+            className={cx(
+              ui.button.base,
+              followed ? ui.button.secondary : ui.button.primary,
+              ui.button.sm,
+            )}
+            title={followSupported ? "Follow this tag" : "Not available yet"}
+          >
+            {followBusy
+              ? "Working…"
+              : !authHeader
+                ? "Log in to follow"
+                : followed
+                  ? "Unfollow"
+                  : "Follow"}
+          </button>
           <VideoSortToggle sort={sort} onChange={onChangeSort} />
           <Link
             href="/"
