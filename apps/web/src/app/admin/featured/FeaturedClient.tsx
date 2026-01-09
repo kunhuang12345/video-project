@@ -22,7 +22,8 @@ function parseFeaturedIds(data: unknown): { videos: FeaturedListItem[]; groups: 
       .flatMap((it) => {
         if (!it || typeof it !== "object") return [];
         const obj = it as Record<string, unknown>;
-        const id = typeof obj[key] === "string" ? obj[key].trim() : "";
+        const rawId = obj[key];
+        const id = typeof rawId === "string" ? rawId.trim() : "";
         const position = typeof obj.position === "number" ? obj.position : Number(obj.position ?? NaN);
         if (!id) return [];
         return [{ id, position }];
