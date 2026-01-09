@@ -17,6 +17,7 @@ import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/upl
 import StudioDetailsEditor from "./StudioDetailsEditor";
 import StudioTagsEditor from "./StudioTagsEditor";
 import StudioCaptionsManager from "./StudioCaptionsManager";
+import StudioChaptersEditor from "./StudioChaptersEditor";
 
 type StatusFilter = "all" | "uploading" | "ready" | "published";
 
@@ -1094,6 +1095,15 @@ export default function StudioClient() {
 
                     {authHeader ? (
                       <StudioCaptionsManager
+                        videoId={v.videoId}
+                        authHeader={authHeader}
+                        disabled={busy}
+                        onUnauthorized={onUnauthorized}
+                      />
+                    ) : null}
+
+                    {authHeader ? (
+                      <StudioChaptersEditor
                         videoId={v.videoId}
                         authHeader={authHeader}
                         disabled={busy}
