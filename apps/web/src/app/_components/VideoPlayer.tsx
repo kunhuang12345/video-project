@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useToast } from "./ui/toast";
@@ -1069,13 +1068,15 @@ export default function VideoPlayer(props: VideoPlayerProps) {
                   >
                     <div className="w-40 overflow-hidden rounded-lg bg-black/80 text-[11px] font-medium text-white shadow-sm">
                       {hoverStoryboardItem ? (
-                        <Image
+                        <img
                           src={hoverStoryboardItem.url}
                           alt=""
                           className="block aspect-video w-full object-cover"
                           width={storyboard?.width ?? 160}
                           height={storyboard?.height ?? 90}
-                          unoptimized
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          draggable={false}
                         />
                       ) : null}
                       <div className="px-2 py-1">{formatSeconds(hoverSeconds)}</div>
