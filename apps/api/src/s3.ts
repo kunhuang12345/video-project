@@ -61,14 +61,21 @@ export async function presignPut(
 
 export async function presignGet(
   client: S3Client,
-  args: { bucket: string; key: string; responseContentType: string; expiresInSeconds: number }
+  args: {
+    bucket: string;
+    key: string;
+    responseContentType: string;
+    responseContentDisposition?: string;
+    expiresInSeconds: number;
+  }
 ): Promise<{ url: string; expiresAt: string }> {
   const url = await getSignedUrl(
     client,
     new GetObjectCommand({
       Bucket: args.bucket,
       Key: args.key,
-      ResponseContentType: args.responseContentType
+      ResponseContentType: args.responseContentType,
+      ResponseContentDisposition: args.responseContentDisposition
     }),
     { expiresIn: args.expiresInSeconds }
   );
