@@ -43,6 +43,7 @@ type VideoWithThumbRow = VideoRow & {
 type VideoListRow = VideoWithThumbRow & {
   published_at: Date | null;
   view_count: number;
+  tags: string[];
   creator_user_id: string | null;
   creator_display_name: string | null;
   creator_avatar_bucket: string | null;
@@ -238,6 +239,7 @@ export function buildServer(deps: AppDeps) {
     createdAt: Date;
     publishedAt: Date | null;
     viewCount: number;
+    tags: string[];
     thumbnailUrl: string | null;
     creatorUserId: string | null;
     creatorDisplayName: string | null;
@@ -264,6 +266,7 @@ export function buildServer(deps: AppDeps) {
       createdAt: r.created_at,
       publishedAt: r.published_at,
       viewCount: r.view_count,
+      tags: r.tags,
       thumbnailUrl,
       creatorUserId: r.creator_user_id,
       creatorDisplayName: displayNameOrShortId(r.creator_display_name, r.creator_user_id),
@@ -1089,19 +1092,25 @@ export function buildServer(deps: AppDeps) {
 	    }
 	    params.push(limit);
 
-	    const { rows } = await deps.pool.query<VideoListRow>(
-	      `
-	        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-	               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-	               u.id as creator_user_id,
-	               u.display_name as creator_display_name,
-	               u.avatar_bucket as creator_avatar_bucket,
-	               u.avatar_object_key as creator_avatar_object_key,
-	               u.avatar_content_type as creator_avatar_content_type
-	        FROM videos v
-	        LEFT JOIN video_thumbnails t ON t.video_id = v.id
-	        LEFT JOIN users u ON u.id = v.created_by_user_id
-	        ${where}
+    const { rows } = await deps.pool.query<VideoListRow>(
+      `
+        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+               COALESCE(vt.tags, '{}') as tags,
+               u.id as creator_user_id,
+               u.display_name as creator_display_name,
+               u.avatar_bucket as creator_avatar_bucket,
+               u.avatar_object_key as creator_avatar_object_key,
+               u.avatar_content_type as creator_avatar_content_type
+        FROM videos v
+        LEFT JOIN video_thumbnails t ON t.video_id = v.id
+        LEFT JOIN LATERAL (
+          SELECT array_agg(tag ORDER BY tag) AS tags
+          FROM video_tags vt
+          WHERE vt.video_id = v.id
+        ) vt ON TRUE
+        LEFT JOIN users u ON u.id = v.created_by_user_id
+        ${where}
 	        ORDER BY ${
 	          sort === "views"
 	            ? "v.view_count DESC, v.created_at DESC, v.id DESC"
@@ -1127,7 +1136,25 @@ export function buildServer(deps: AppDeps) {
 	        })
 	      : null;
 
-	    const items = await Promise.all(page.map((r) => buildVideoListItem(r)));
+	    const videoIds = page.map((r) => r.id);
+	    const tagsByVideoId = new Map<string, string[]>();
+	    if (videoIds.length > 0) {
+	      const { rows: tagRows } = await deps.pool.query<{ video_id: string; tags: string[] }>(
+	        `
+	          SELECT video_id, array_agg(tag ORDER BY tag ASC) AS tags
+	          FROM video_tags
+	          WHERE video_id = ANY($1::uuid[])
+	          GROUP BY video_id
+	        `,
+	        [videoIds]
+	      );
+	      for (const row of tagRows) {
+	        tagsByVideoId.set(row.video_id, Array.isArray(row.tags) ? row.tags : []);
+	      }
+	    }
+
+	    const baseItems = await Promise.all(page.map((r) => buildVideoListItem(r)));
+	    const items = baseItems.map((it) => ({ ...it, tags: tagsByVideoId.get(it.videoId) ?? [] }));
 
 	    return { items, videos: items, nextCursor };
 	  });
@@ -1259,19 +1286,25 @@ export function buildServer(deps: AppDeps) {
 	    }
 	    params.push(limit);
 
-	    const { rows } = await deps.pool.query<VideoListRow>(
-	      `
-	        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-	               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-	               u.id as creator_user_id,
-	               u.display_name as creator_display_name,
-	               u.avatar_bucket as creator_avatar_bucket,
-	               u.avatar_object_key as creator_avatar_object_key,
-	               u.avatar_content_type as creator_avatar_content_type
-	        FROM videos v
-	        LEFT JOIN video_thumbnails t ON t.video_id = v.id
-	        LEFT JOIN users u ON u.id = v.created_by_user_id
-	        ${where}
+    const { rows } = await deps.pool.query<VideoListRow>(
+      `
+        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+               COALESCE(vt.tags, '{}') as tags,
+               u.id as creator_user_id,
+               u.display_name as creator_display_name,
+               u.avatar_bucket as creator_avatar_bucket,
+               u.avatar_object_key as creator_avatar_object_key,
+               u.avatar_content_type as creator_avatar_content_type
+        FROM videos v
+        LEFT JOIN video_thumbnails t ON t.video_id = v.id
+        LEFT JOIN LATERAL (
+          SELECT array_agg(tag ORDER BY tag) AS tags
+          FROM video_tags vt
+          WHERE vt.video_id = v.id
+        ) vt ON TRUE
+        LEFT JOIN users u ON u.id = v.created_by_user_id
+        ${where}
 	        ORDER BY ${
 	          sort === "views"
 	            ? "v.view_count DESC, v.created_at DESC, v.id DESC"
