@@ -36,6 +36,15 @@ Optional:
   --iter1-tags   Enable Iter-1 tags index API gate in smoke (GET /v1/tags + BAD_CURSOR + q filter).
   --iter1-download-url Enable Iter-1 download-url API gate in smoke (GET /v1/videos/:videoId/download-url).
   --iter1-studio-edit Alias of --p3-studio-edit (PATCH /v1/me/videos/:videoId title/description).
+  --iter2-group-order Enable Iter-2 groups reorder API gate in smoke (PATCH /v1/me/groups/:groupId/videos/order).
+  --iter2-group-cover Enable Iter-2 groups custom cover API gate in smoke (PATCH /v1/me/groups/:groupId {coverVideoId}).
+  --iter2-publish-requests Enable Iter-2 publish request flow gate in smoke (POST /v1/me/videos/:id/request-publish + POST /v1/admin/videos/:id/approve-publish-request).
+  --iter2-captions Enable Iter-2 captions upload+list API gate in smoke (POST /v1/me/videos/:id/captions/upload-url + upload-complete + GET /v1/videos/:id/captions).
+  --iter2-storyboard Enable Iter-2 storyboard API gate in smoke (GET /v1/videos/:id/storyboard).
+  --iter2-search-filters Enable Iter-2 search filters API gate in smoke (GET /v1/videos?duration=&uploaded=).
+  --iter2-followed-tags Enable Iter-2 followed tags API gate in smoke (PUT/DELETE/GET /v1/me/followed-tags).
+  --iter2-channel-profile Enable Iter-2 channel bio/links API gate in smoke (PATCH /v1/profile/me bio/links + GET /v1/users/:id includes fields).
+  --iter2-audit-log Enable Iter-2 admin audit log API gate in smoke (GET /v1/admin/audit-log).
   --no-build     Skip --build on bring-up.
   --no-up        Skip bring-up (assume stack already running; script will not start/modify services).
 
@@ -67,6 +76,15 @@ P0_P7=0
 ITER1_TAGS=0
 ITER1_DOWNLOAD_URL=0
 ITER1_STUDIO_EDIT=0
+ITER2_GROUP_ORDER=0
+ITER2_GROUP_COVER=0
+ITER2_PUBLISH_REQUESTS=0
+ITER2_CAPTIONS=0
+ITER2_STORYBOARD=0
+ITER2_SEARCH_FILTERS=0
+ITER2_FOLLOWED_TAGS=0
+ITER2_CHANNEL_PROFILE=0
+ITER2_AUDIT_LOG=0
 NO_BUILD=0
 NO_UP=0
 ENV_FILE=""
@@ -110,6 +128,15 @@ while [[ $# -gt 0 ]]; do
     --iter1-tags) ITER1_TAGS=1; shift ;;
     --iter1-download-url) ITER1_DOWNLOAD_URL=1; shift ;;
     --iter1-studio-edit) ITER1_STUDIO_EDIT=1; shift ;;
+    --iter2-group-order) ITER2_GROUP_ORDER=1; shift ;;
+    --iter2-group-cover) ITER2_GROUP_COVER=1; shift ;;
+    --iter2-publish-requests) ITER2_PUBLISH_REQUESTS=1; shift ;;
+    --iter2-captions) ITER2_CAPTIONS=1; shift ;;
+    --iter2-storyboard) ITER2_STORYBOARD=1; shift ;;
+    --iter2-search-filters) ITER2_SEARCH_FILTERS=1; shift ;;
+    --iter2-followed-tags) ITER2_FOLLOWED_TAGS=1; shift ;;
+    --iter2-channel-profile) ITER2_CHANNEL_PROFILE=1; shift ;;
+    --iter2-audit-log) ITER2_AUDIT_LOG=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --no-up) NO_UP=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -208,6 +235,15 @@ echo "P0_P7=$P0_P7"
 echo "ITER1_TAGS=$ITER1_TAGS"
 echo "ITER1_DOWNLOAD_URL=$ITER1_DOWNLOAD_URL"
 echo "ITER1_STUDIO_EDIT=$ITER1_STUDIO_EDIT"
+echo "ITER2_GROUP_ORDER=$ITER2_GROUP_ORDER"
+echo "ITER2_GROUP_COVER=$ITER2_GROUP_COVER"
+echo "ITER2_PUBLISH_REQUESTS=$ITER2_PUBLISH_REQUESTS"
+echo "ITER2_CAPTIONS=$ITER2_CAPTIONS"
+echo "ITER2_STORYBOARD=$ITER2_STORYBOARD"
+echo "ITER2_SEARCH_FILTERS=$ITER2_SEARCH_FILTERS"
+echo "ITER2_FOLLOWED_TAGS=$ITER2_FOLLOWED_TAGS"
+echo "ITER2_CHANNEL_PROFILE=$ITER2_CHANNEL_PROFILE"
+echo "ITER2_AUDIT_LOG=$ITER2_AUDIT_LOG"
 
 ADMIN_LOGIN_EMAIL="${ADMIN_LOGIN_EMAIL:-$(env_file_value ADMIN_LOGIN_EMAIL)}"
 ADMIN_LOGIN_PASSWORD="${ADMIN_LOGIN_PASSWORD:-$(env_file_value ADMIN_LOGIN_PASSWORD)}"
@@ -274,6 +310,31 @@ if [[ "$ITER1_STUDIO_EDIT" == "1" ]]; then
   P3_STUDIO_EDIT=1
 fi
 
+if [[ "$ITER2_GROUP_ORDER" == "1" || "$ITER2_GROUP_COVER" == "1" || "$ITER2_PUBLISH_REQUESTS" == "1" || "$ITER2_CAPTIONS" == "1" || "$ITER2_FOLLOWED_TAGS" == "1" || "$ITER2_CHANNEL_PROFILE" == "1" ]]; then
+  if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
+    echo "❌ Iter-2 opt-in gates require AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
+    exit 1
+  fi
+fi
+
+if [[ "$ITER2_PUBLISH_REQUESTS" == "1" || "$ITER2_AUDIT_LOG" == "1" ]]; then
+  has_admin_bearer="0"
+  if [[ -n "$ADMIN_BEARER_TOKEN" || ( -n "$ADMIN_LOGIN_EMAIL" && -n "$ADMIN_LOGIN_PASSWORD" ) ]]; then
+    has_admin_bearer="1"
+  fi
+
+  if [[ "$has_admin_bearer" != "1" ]]; then
+    if [[ "$NO_ADMIN_KEY" == "1" ]]; then
+      echo "❌ Iter-2 admin opt-in gates require bearer admin auth when --no-admin-key is enabled (set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN)" >&2
+      exit 1
+    fi
+    if [[ -z "$ADMIN_KEY_IN_ENV_FILE" ]]; then
+      echo "❌ Iter-2 admin opt-in gates require admin auth: set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN (preferred), or legacy ADMIN_KEY in .env (only when not using --no-admin-key)" >&2
+      exit 1
+    fi
+  fi
+fi
+
 if [[ "$P3_STUDIO" == "1" || "$P3_STUDIO_STATUS_FILTER" == "1" || "$P3_STUDIO_EDIT" == "1" || "$P3_LIBRARY_META" == "1" || "$P3_LIBRARY_CLEAR_WATCH_LATER" == "1" ]]; then
   if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
     echo "❌ P3 gates require AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
@@ -325,6 +386,33 @@ if [[ "$ITER1_TAGS" == "1" ]]; then
 fi
 if [[ "$ITER1_DOWNLOAD_URL" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_ITER1_DOWNLOAD_URL=1")
+fi
+if [[ "$ITER2_GROUP_ORDER" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER2_GROUP_ORDER=1")
+fi
+if [[ "$ITER2_GROUP_COVER" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER2_GROUP_COVER=1")
+fi
+if [[ "$ITER2_PUBLISH_REQUESTS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER2_PUBLISH_REQUESTS=1")
+fi
+if [[ "$ITER2_CAPTIONS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER2_CAPTIONS=1")
+fi
+if [[ "$ITER2_STORYBOARD" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER2_STORYBOARD=1")
+fi
+if [[ "$ITER2_SEARCH_FILTERS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER2_SEARCH_FILTERS=1")
+fi
+if [[ "$ITER2_FOLLOWED_TAGS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER2_FOLLOWED_TAGS=1")
+fi
+if [[ "$ITER2_CHANNEL_PROFILE" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER2_CHANNEL_PROFILE=1")
+fi
+if [[ "$ITER2_AUDIT_LOG" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER2_AUDIT_LOG=1")
 fi
 
 if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" || "$P7_ADMIN" == "1" ) ]]; then

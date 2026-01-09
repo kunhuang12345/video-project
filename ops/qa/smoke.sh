@@ -70,6 +70,17 @@ P7_MAX_LIMIT="${P7_MAX_LIMIT:-200}"
 EXPECT_ITER1_TAGS="${EXPECT_ITER1_TAGS:-0}"
 EXPECT_ITER1_DOWNLOAD_URL="${EXPECT_ITER1_DOWNLOAD_URL:-0}"
 
+# Iteration 2 opt-in gates (disabled by default).
+EXPECT_ITER2_GROUP_ORDER="${EXPECT_ITER2_GROUP_ORDER:-0}"
+EXPECT_ITER2_GROUP_COVER="${EXPECT_ITER2_GROUP_COVER:-0}"
+EXPECT_ITER2_PUBLISH_REQUESTS="${EXPECT_ITER2_PUBLISH_REQUESTS:-0}"
+EXPECT_ITER2_CAPTIONS="${EXPECT_ITER2_CAPTIONS:-0}"
+EXPECT_ITER2_STORYBOARD="${EXPECT_ITER2_STORYBOARD:-0}"
+EXPECT_ITER2_SEARCH_FILTERS="${EXPECT_ITER2_SEARCH_FILTERS:-0}"
+EXPECT_ITER2_FOLLOWED_TAGS="${EXPECT_ITER2_FOLLOWED_TAGS:-0}"
+EXPECT_ITER2_CHANNEL_PROFILE="${EXPECT_ITER2_CHANNEL_PROFILE:-0}"
+EXPECT_ITER2_AUDIT_LOG="${EXPECT_ITER2_AUDIT_LOG:-0}"
+
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
@@ -329,6 +340,15 @@ echo "EXPECT_P7_PAGINATION=${EXPECT_P7_PAGINATION}"
 echo "EXPECT_P7_ADMIN=${EXPECT_P7_ADMIN}"
 echo "EXPECT_ITER1_TAGS=${EXPECT_ITER1_TAGS}"
 echo "EXPECT_ITER1_DOWNLOAD_URL=${EXPECT_ITER1_DOWNLOAD_URL}"
+echo "EXPECT_ITER2_GROUP_ORDER=${EXPECT_ITER2_GROUP_ORDER}"
+echo "EXPECT_ITER2_GROUP_COVER=${EXPECT_ITER2_GROUP_COVER}"
+echo "EXPECT_ITER2_PUBLISH_REQUESTS=${EXPECT_ITER2_PUBLISH_REQUESTS}"
+echo "EXPECT_ITER2_CAPTIONS=${EXPECT_ITER2_CAPTIONS}"
+echo "EXPECT_ITER2_STORYBOARD=${EXPECT_ITER2_STORYBOARD}"
+echo "EXPECT_ITER2_SEARCH_FILTERS=${EXPECT_ITER2_SEARCH_FILTERS}"
+echo "EXPECT_ITER2_FOLLOWED_TAGS=${EXPECT_ITER2_FOLLOWED_TAGS}"
+echo "EXPECT_ITER2_CHANNEL_PROFILE=${EXPECT_ITER2_CHANNEL_PROFILE}"
+echo "EXPECT_ITER2_AUDIT_LOG=${EXPECT_ITER2_AUDIT_LOG}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -1157,6 +1177,406 @@ echo "▶ publish -> visible on Home/Search"
 admin_curl -X POST "${API_BASE_URL}/v1/videos/${video_id}/publish" >/dev/null
 curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}" || exit 1
 curl -fsS "${API_BASE_URL}/v1/videos?limit=50&q=QA%20smoke%20upload" | grep -q "${video_id}" || exit 1
+
+########################################
+# Iter-2 opt-in gates (API-only; no UI)
+########################################
+
+create_ready_video() {
+  # usage: create_ready_video "<title>" -> prints videoId
+  title="$1"
+
+  if [ -z "${auth_header}" ]; then
+    echo "❌ create_ready_video requires a user bearer token" >&2
+    return 1
+  fi
+
+  create_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"${title}\",\"description\":\"iter2 gate\"}")" || return 1
+  vid="$(extract_json_string videoId "${create_json}")"
+  if [ -z "${vid}" ]; then
+    echo "❌ iter2: could not extract videoId from create response" >&2
+    echo "${create_json}" >&2
+    return 1
+  fi
+
+  upload_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${vid}/upload-url" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{}')" || return 1
+  upload_id="$(extract_json_string uploadId "${upload_json}")"
+  put_url="$(extract_json_string url "${upload_json}")"
+  if [ -z "${upload_id}" ] || [ -z "${put_url}" ]; then
+    echo "❌ iter2: could not extract uploadId/url for upload-url" >&2
+    echo "${upload_json}" >&2
+    return 1
+  fi
+
+  put_without_scheme="${put_url#http://}"
+  put_without_scheme="${put_without_scheme#https://}"
+  put_signed_host="${put_without_scheme%%/*}"
+  put_rest="${put_without_scheme#*/}"
+  if [ -z "${put_signed_host}" ] || [ "${put_rest}" = "${put_without_scheme}" ]; then
+    echo "❌ iter2: could not parse put url host/path" >&2
+    echo "${put_url}" >&2
+    return 1
+  fi
+  put_path_query="/${put_rest}"
+
+  curl -fsS -X PUT -H "Host: ${put_signed_host}" -H 'Content-Type: video/mp4' --upload-file "${seed_tmp_mp4}" "${MINIO_BASE_URL}${put_path_query}" >/dev/null || return 1
+
+  complete_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${vid}/upload-complete" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"uploadId\":\"${upload_id}\"}")" || return 1
+  status="$(extract_json_string status "${complete_json}")"
+  if [ "${status}" != "ready" ]; then
+    echo "❌ iter2: expected upload-complete status=ready, got '${status}'" >&2
+    echo "${complete_json}" >&2
+    return 1
+  fi
+
+  printf '%s' "${vid}"
+}
+
+if [ "${EXPECT_ITER2_GROUP_ORDER}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER2_GROUP_ORDER=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-2 groups reorder (opt-in): PATCH /v1/me/groups/:groupId/videos/order {orderedVideoIds[]}"
+
+  v1="$(create_ready_video "qa iter2 group order v1 $(date +%s)")" || exit 1
+  v2="$(create_ready_video "qa iter2 group order v2 $(date +%s)")" || exit 1
+
+  group_name="qa-smoke-iter2-order-$(date +%s)"
+  group_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"${group_name}\"}")"
+  group_id="$(extract_json_string groupId "${group_json}")"
+  if [ -z "${group_id}" ]; then
+    echo "❌ iter2 group order: could not extract groupId from create group response" >&2
+    echo "${group_json}" >&2
+    exit 1
+  fi
+
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${group_id}/videos/${v1}" -H "${auth_header}" >/dev/null
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${group_id}/videos/${v2}" -H "${auth_header}" >/dev/null
+
+  dup_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/groups/${group_id}/videos/order" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"orderedVideoIds\":[\"${v1}\",\"${v1}\"]}")"
+  [ "${dup_code}" = "400" ] || { echo "❌ iter2 group order: expected 400 for duplicate orderedVideoIds, got ${dup_code}" >&2; exit 1; }
+
+  bogus="00000000-0000-4000-8000-000000000099"
+  bogus_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/groups/${group_id}/videos/order" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"orderedVideoIds\":[\"${v1}\",\"${bogus}\"]}")"
+  [ "${bogus_code}" = "400" ] || { echo "❌ iter2 group order: expected 400 for non-member videoId, got ${bogus_code}" >&2; exit 1; }
+
+  ok_json="$(curl -fsS -X PATCH "${API_BASE_URL}/v1/me/groups/${group_id}/videos/order" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"orderedVideoIds\":[\"${v2}\",\"${v1}\"]}")"
+  printf '%s' "${ok_json}" | tr -d '\n' | grep -q '"ok":true' || {
+    echo "❌ iter2 group order: expected {ok:true} response" >&2
+    echo "${ok_json}" >&2
+    exit 1
+  }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${group_id}" -H "${auth_header}" >/dev/null
+fi
+
+if [ "${EXPECT_ITER2_GROUP_COVER}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER2_GROUP_COVER=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-2 groups custom cover (opt-in): PATCH /v1/me/groups/:groupId {coverVideoId}"
+
+  cover_vid="$(create_ready_video "qa iter2 group cover $(date +%s)")" || exit 1
+
+  group_name="qa-smoke-iter2-cover-$(date +%s)"
+  group_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"${group_name}\"}")"
+  group_id="$(extract_json_string groupId "${group_json}")"
+  if [ -z "${group_id}" ]; then
+    echo "❌ iter2 group cover: could not extract groupId from create group response" >&2
+    echo "${group_json}" >&2
+    exit 1
+  fi
+
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${group_id}/videos/${cover_vid}" -H "${auth_header}" >/dev/null
+
+  ok_json="$(curl -fsS -X PATCH "${API_BASE_URL}/v1/me/groups/${group_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"coverVideoId\":\"${cover_vid}\"}")"
+  printf '%s' "${ok_json}" | tr -d '\n' | grep -q '"ok":true' || {
+    echo "❌ iter2 group cover: expected {ok:true} response" >&2
+    echo "${ok_json}" >&2
+    exit 1
+  }
+
+  bogus="00000000-0000-4000-8000-000000000099"
+  bad_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/groups/${group_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"coverVideoId\":\"${bogus}\"}")"
+  [ "${bad_code}" = "400" ] || { echo "❌ iter2 group cover: expected 400 for coverVideoId not in group, got ${bad_code}" >&2; exit 1; }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${group_id}" -H "${auth_header}" >/dev/null
+fi
+
+if [ "${EXPECT_ITER2_PUBLISH_REQUESTS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER2_PUBLISH_REQUESTS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  if [ -z "${admin_auth_header}" ] && ! ( [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ] ); then
+    echo "❌ EXPECT_ITER2_PUBLISH_REQUESTS=1 requires admin auth (set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN; legacy: ADMIN_KEY if allowed)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-2 publish requests (opt-in): request-publish + admin approve -> public visible"
+  req_vid="$(create_ready_video "qa iter2 publish request $(date +%s)")" || exit 1
+
+  bad_req_code="$(http_code -X POST "${API_BASE_URL}/v1/me/videos/not-a-uuid/request-publish" -H "${auth_header}")"
+  [ "${bad_req_code}" = "400" ] || { echo "❌ iter2 publish request: expected 400 for invalid videoId, got ${bad_req_code}" >&2; exit 1; }
+
+  req_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/videos/${req_vid}/request-publish" -H "${auth_header}")"
+  printf '%s' "${req_json}" | tr -d '\n' | grep -q '"ok":true' || {
+    echo "❌ iter2 publish request: expected {ok:true} from request-publish" >&2
+    echo "${req_json}" >&2
+    exit 1
+  }
+
+  approve_json="$(admin_curl -X POST "${API_BASE_URL}/v1/admin/videos/${req_vid}/approve-publish-request")"
+  printf '%s' "${approve_json}" | tr -d '\n' | grep -q '"ok":true' || {
+    echo "❌ iter2 publish request: expected {ok:true} from approve-publish-request" >&2
+    echo "${approve_json}" >&2
+    exit 1
+  }
+
+  deadline=$(( $(date +%s) + 10 ))
+  while [ "$(date +%s)" -lt "${deadline}" ]; do
+    if curl -fsS "${API_BASE_URL}/v1/videos?limit=200" | grep -q "${req_vid}"; then
+      break
+    fi
+    sleep 1
+  done
+  curl -fsS "${API_BASE_URL}/v1/videos?limit=200" | grep -q "${req_vid}" || {
+    echo "❌ iter2 publish request: expected approved video to appear in public list" >&2
+    exit 1
+  }
+fi
+
+if [ "${EXPECT_ITER2_CAPTIONS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER2_CAPTIONS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-2 captions (opt-in): upload-url -> PUT -> upload-complete -> GET /v1/videos/:id/captions"
+
+  captions_vid="$(create_ready_video "qa iter2 captions $(date +%s)")" || exit 1
+  admin_curl -X POST "${API_BASE_URL}/v1/videos/${captions_vid}/publish" >/dev/null
+
+  unauth_code="$(http_code -X POST "${API_BASE_URL}/v1/me/videos/${captions_vid}/captions/upload-url" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"lang":"en","label":"English","contentType":"text/vtt"}')"
+  if [ "${unauth_code}" != "401" ] && [ "${unauth_code}" != "403" ]; then
+    echo "❌ iter2 captions: expected 401/403 for unauth upload-url, got ${unauth_code}" >&2
+    exit 1
+  fi
+
+  bad_ct_code="$(http_code -X POST "${API_BASE_URL}/v1/me/videos/${captions_vid}/captions/upload-url" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"lang":"en","label":"English","contentType":"text/plain"}')"
+  [ "${bad_ct_code}" = "400" ] || { echo "❌ iter2 captions: expected 400 for contentType!=text/vtt, got ${bad_ct_code}" >&2; exit 1; }
+
+  up_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/videos/${captions_vid}/captions/upload-url" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"lang":"en","label":"English","contentType":"text/vtt"}')"
+  cap_upload_id="$(extract_json_string uploadId "${up_json}")"
+  cap_put_url="$(extract_json_string url "${up_json}")"
+  if [ -z "${cap_upload_id}" ] || [ -z "${cap_put_url}" ]; then
+    echo "❌ iter2 captions: could not extract uploadId/url from upload-url response" >&2
+    echo "${up_json}" >&2
+    exit 1
+  fi
+
+  cap_file="${tmpdir}/iter2.en.vtt"
+  cat >"${cap_file}" <<'EOF'
+WEBVTT
+
+00:00.000 --> 00:01.000
+hello
+EOF
+
+  cap_without_scheme="${cap_put_url#http://}"
+  cap_without_scheme="${cap_without_scheme#https://}"
+  cap_signed_host="${cap_without_scheme%%/*}"
+  cap_rest="${cap_without_scheme#*/}"
+  if [ -z "${cap_signed_host}" ] || [ "${cap_rest}" = "${cap_without_scheme}" ]; then
+    echo "❌ iter2 captions: could not parse put url host/path" >&2
+    echo "${cap_put_url}" >&2
+    exit 1
+  fi
+  cap_path_query="/${cap_rest}"
+
+  curl -fsS -X PUT -H "Host: ${cap_signed_host}" -H 'Content-Type: text/vtt' --upload-file "${cap_file}" "${MINIO_BASE_URL}${cap_path_query}" >/dev/null
+
+  complete_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/videos/${captions_vid}/captions/upload-complete" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"uploadId\":\"${cap_upload_id}\"}")"
+  printf '%s' "${complete_json}" | tr -d '\n' | grep -q '"ok":true' || {
+    echo "❌ iter2 captions: expected {ok:true} from upload-complete" >&2
+    echo "${complete_json}" >&2
+    exit 1
+  }
+
+  caps_list_json="$(curl -fsS "${API_BASE_URL}/v1/videos/${captions_vid}/captions")"
+  caps_one_line="$(printf '%s' "${caps_list_json}" | tr -d '\n')"
+  printf '%s' "${caps_one_line}" | grep -q '"items"' || { echo "❌ iter2 captions: expected items in captions list" >&2; echo "${caps_list_json}" >&2; exit 1; }
+  printf '%s' "${caps_one_line}" | grep -q '"lang":"en"' || { echo "❌ iter2 captions: expected captions list to include lang=en" >&2; echo "${caps_list_json}" >&2; exit 1; }
+  printf '%s' "${caps_one_line}" | grep -q '"url":"' || { echo "❌ iter2 captions: expected captions list items to include url" >&2; echo "${caps_list_json}" >&2; exit 1; }
+  printf '%s' "${caps_one_line}" | grep -q '"expiresAt":"' || { echo "❌ iter2 captions: expected captions list items to include expiresAt" >&2; echo "${caps_list_json}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_ITER2_STORYBOARD}" = "1" ]; then
+  echo "▶ Iter-2 storyboard (opt-in): GET /v1/videos/:id/storyboard returns 200 + items[] (may be empty)"
+
+  out="${tmpdir}/iter2.storyboard.json"
+  code="$(fetch_code_and_body "${out}" "${API_BASE_URL}/v1/videos/${video_id}/storyboard")"
+  if [ "${code}" != "200" ]; then
+    echo "❌ iter2 storyboard: expected 200, got ${code}" >&2
+    cat "${out}" >&2 || true
+    exit 1
+  fi
+  body="$(cat "${out}")"
+  printf '%s' "${body}" | tr -d '\n' | grep -q '"items"' || {
+    echo "❌ iter2 storyboard: expected response to include items" >&2
+    echo "${body}" >&2
+    exit 1
+  }
+fi
+
+if [ "${EXPECT_ITER2_SEARCH_FILTERS}" = "1" ]; then
+  echo "▶ Iter-2 search filters (opt-in): GET /v1/videos supports duration+uploaded and rejects mismatched cursor"
+
+  good_code="$(http_code "${API_BASE_URL}/v1/videos?limit=1&duration=short&uploaded=week")"
+  [ "${good_code}" = "200" ] || { echo "❌ iter2 search filters: expected 200 for valid filters, got ${good_code}" >&2; exit 1; }
+
+  bad_code="$(http_code "${API_BASE_URL}/v1/videos?limit=1&duration=bogus")"
+  [ "${bad_code}" = "400" ] || { echo "❌ iter2 search filters: expected 400 for duration=bogus, got ${bad_code}" >&2; exit 1; }
+
+  out="${tmpdir}/iter2.filters.list.json"
+  code="$(fetch_code_and_body "${out}" "${API_BASE_URL}/v1/videos?limit=1&duration=short&uploaded=week")"
+  [ "${code}" = "200" ] || { echo "❌ iter2 search filters: expected 200 list response, got ${code}" >&2; cat "${out}" >&2 || true; exit 1; }
+
+  next_cursor="$(extract_json_string nextCursor "$(cat "${out}")")"
+  if [ -n "${next_cursor}" ] && [ "${next_cursor}" != "null" ]; then
+    cursor_same_code="$(http_code "${API_BASE_URL}/v1/videos?limit=1&duration=short&uploaded=week&cursor=${next_cursor}")"
+    [ "${cursor_same_code}" = "200" ] || { echo "❌ iter2 search filters: expected 200 when reusing cursor with same filters, got ${cursor_same_code}" >&2; exit 1; }
+
+    cursor_mismatch_code="$(http_code "${API_BASE_URL}/v1/videos?limit=1&duration=long&uploaded=week&cursor=${next_cursor}")"
+    [ "${cursor_mismatch_code}" = "400" ] || { echo "❌ iter2 search filters: expected 400 for cursor filter mismatch, got ${cursor_mismatch_code}" >&2; exit 1; }
+  else
+    echo "ℹ iter2 search filters: nextCursor empty/null; cursor-mismatch check skipped"
+  fi
+fi
+
+if [ "${EXPECT_ITER2_FOLLOWED_TAGS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER2_FOLLOWED_TAGS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-2 followed tags (opt-in): PUT/DELETE/GET /v1/me/followed-tags"
+  tag="qa-iter2-$(date +%s)"
+
+  unauth_put_code="$(http_code -X PUT "${API_BASE_URL}/v1/me/followed-tags/${tag}")"
+  if [ "${unauth_put_code}" != "401" ] && [ "${unauth_put_code}" != "403" ]; then
+    echo "❌ iter2 followed tags: expected 401/403 for unauth PUT, got ${unauth_put_code}" >&2
+    exit 1
+  fi
+
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/followed-tags/${tag}")" = "200" ] || exit 1
+  list_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/followed-tags")"
+  printf '%s' "${list_json}" | tr -d '\n' | grep -q "\"tag\":\"${tag}\"" || {
+    echo "❌ iter2 followed tags: expected followed-tags list to include ${tag}" >&2
+    echo "${list_json}" >&2
+    exit 1
+  }
+
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/followed-tags/${tag}")" = "200" ] || exit 1
+  list_json2="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/followed-tags")"
+  if printf '%s' "${list_json2}" | tr -d '\n' | grep -q "\"tag\":\"${tag}\""; then
+    echo "❌ iter2 followed tags: expected unfollowed tag to be absent from list" >&2
+    echo "${list_json2}" >&2
+    exit 1
+  fi
+fi
+
+if [ "${EXPECT_ITER2_CHANNEL_PROFILE}" = "1" ]; then
+  if [ "${auth_available}" != "true" ]; then
+    echo "❌ EXPECT_ITER2_CHANNEL_PROFILE=1 requires auth endpoints" >&2
+    exit 1
+  fi
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER2_CHANNEL_PROFILE=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-2 channel profile (opt-in): PATCH /v1/profile/me bio/links and public /v1/users/:id includes fields"
+
+  me_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/auth/me")"
+  me_user_id="$(extract_json_string userId "${me_json}")"
+  if [ -z "${me_user_id}" ]; then
+    echo "❌ iter2 channel profile: could not extract userId from /v1/auth/me" >&2
+    echo "${me_json}" >&2
+    exit 1
+  fi
+
+  stamp="$(date +%s)"
+  bio="qa bio ${stamp}"
+  url="https://example.com/${stamp}"
+
+  patch_code="$(http_code -X PATCH "${API_BASE_URL}/v1/profile/me" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"bio\":\"${bio}\",\"links\":[{\"label\":\"site\",\"url\":\"${url}\"}]}")"
+  case "${patch_code}" in
+    200|204) : ;;
+    *) echo "❌ iter2 channel profile: expected 200/204 for PATCH /v1/profile/me, got ${patch_code}" >&2; exit 1 ;;
+  esac
+
+  user_json="$(curl -fsS "${API_BASE_URL}/v1/users/${me_user_id}")"
+  one_line="$(printf '%s' "${user_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q "\"bio\":\"${bio}\"" || { echo "❌ iter2 channel profile: expected public user to include bio" >&2; echo "${user_json}" >&2; exit 1; }
+  printf '%s' "${one_line}" | grep -q "${url}" || { echo "❌ iter2 channel profile: expected public user to include links url" >&2; echo "${user_json}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_ITER2_AUDIT_LOG}" = "1" ]; then
+  if [ -z "${admin_auth_header}" ] && ! ( [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ] ); then
+    echo "❌ EXPECT_ITER2_AUDIT_LOG=1 requires admin auth (set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN; legacy: ADMIN_KEY if allowed)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-2 audit log (opt-in): GET /v1/admin/audit-log returns items + nextCursor + BAD_CURSOR"
+
+  audit_json="$(admin_curl "${API_BASE_URL}/v1/admin/audit-log?limit=5")"
+  audit_one_line="$(printf '%s' "${audit_json}" | tr -d '\n')"
+  printf '%s' "${audit_one_line}" | grep -q '"items"' || { echo "❌ iter2 audit log: expected response to include items" >&2; echo "${audit_json}" >&2; exit 1; }
+  printf '%s' "${audit_one_line}" | grep -q '"nextCursor"' || { echo "❌ iter2 audit log: expected response to include nextCursor" >&2; echo "${audit_json}" >&2; exit 1; }
+
+  if [ -n "${admin_auth_header}" ]; then
+    p7_expect_bad_cursor "iter2 audit-log bad cursor" "${tmpdir}/iter2.audit.badcursor.json" \
+      -H "${admin_auth_header}" "${API_BASE_URL}/v1/admin/audit-log?limit=2&cursor=${P7_BAD_CURSOR}"
+  else
+    p7_expect_bad_cursor "iter2 audit-log bad cursor (x-admin-key fallback)" "${tmpdir}/iter2.audit.badcursor.json" \
+      -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/audit-log?limit=2&cursor=${P7_BAD_CURSOR}"
+  fi
+fi
 
 if [ "${EXPECT_ITER1_TAGS}" = "1" ]; then
   if [ -z "${auth_header}" ]; then
