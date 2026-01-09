@@ -22,6 +22,30 @@ const VIDEO_UPLOAD_MAX_BYTES = (() => {
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_VIDEO_UPLOAD_MAX_BYTES;
 })();
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // ignore and fall back
+  }
+
+  try {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.focus();
+    el.select();
+    document.execCommand("copy");
+    document.body.removeChild(el);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -78,6 +102,19 @@ type AuthMeResponse = {
   };
 };
 
+type UploadQueueStatus = "queued" | "uploading" | "done" | "failed";
+
+type UploadQueueItem = {
+  id: string;
+  file: File;
+  title: string;
+  description: string;
+  status: UploadQueueStatus;
+  progress: number;
+  error: string | null;
+  videoId: string | null;
+};
+
 async function putWithProgress(params: {
   url: string;
   file: File;
@@ -109,19 +146,20 @@ export default function UploadPage() {
   const { toast } = useToast();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const queueRef = useRef<UploadQueueItem[]>([]);
+  const runningRef = useRef(false);
 
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
 
-  const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [file, setFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
 
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+
+  const [queue, setQueue] = useState<UploadQueueItem[]>([]);
 
   const [groups, setGroups] = useState<GroupListItem[]>([]);
   const [groupsLoading, setGroupsLoading] = useState(false);
@@ -151,6 +189,22 @@ export default function UploadPage() {
     () => (token ? bearerToken(token) : null),
     [token],
   );
+
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
+
+  const selectedGroupIdsRef = useRef<string[]>([]);
+  useEffect(() => {
+    selectedGroupIdsRef.current = selectedGroupIds;
+  }, [selectedGroupIds]);
+
+  const onUnauthorized = useCallback(() => {
+    clearStoredAuthToken();
+    setToken(null);
+    router.replace(loginHref("/upload"));
+    router.refresh();
+  }, [router]);
 
   useEffect(() => {
     if (!authHeader) return;
@@ -290,12 +344,10 @@ export default function UploadPage() {
 
   const canSubmit = useMemo(() => {
     if (busy) return false;
-    if (!file) return false;
-    return true;
-  }, [busy, file]);
+    return queue.some((it) => it.status === "queued");
+  }, [busy, queue]);
 
-  const validateFile = useCallback((f: File | null): string | null => {
-    if (!f) return "Please choose a video file.";
+  const validateFile = useCallback((f: File): string | null => {
     const contentType = pickVideoContentType(f);
     if (!contentType) return "Please choose a video file. MP4 recommended.";
     if (f.size <= 0) return "File is empty.";
@@ -305,52 +357,91 @@ export default function UploadPage() {
     return null;
   }, []);
 
-  const onPickFile = useCallback(
-    (next: File | null) => {
+  const addFilesToQueue = useCallback(
+    (files: File[] | FileList | null | undefined) => {
+      if (!files) return;
       setDragActive(false);
       setError(null);
-      const err = validateFile(next);
-      if (err) {
-        setFile(null);
-        toast({ variant: "error", title: err });
-        return;
-      }
-      if (next) {
-        setFile(next);
-        if (!title.trim()) {
-          const base = next.name.replace(/\.[^.]+$/, "").trim();
-          if (base) setTitle(base);
+
+      const list = Array.isArray(files) ? files : Array.from(files);
+      if (list.length === 0) return;
+
+      const now = Date.now();
+      const created: UploadQueueItem[] = [];
+
+      for (const f of list) {
+        const err = validateFile(f);
+        if (err) {
+          toast({ variant: "error", title: err, description: `File: ${f.name}` });
+          continue;
         }
-      } else {
-        setFile(null);
+
+        const base = f.name.replace(/\.[^.]+$/, "").trim();
+        const id =
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `${now}:${Math.random().toString(16).slice(2)}`;
+
+        created.push({
+          id,
+          file: f,
+          title: base || "Untitled",
+          description,
+          status: "queued",
+          progress: 0,
+          error: null,
+          videoId: null,
+        });
+      }
+
+      if (created.length === 0) return;
+      setQueue((prev) => [...created, ...prev]);
+      try {
+        if (fileInputRef.current) fileInputRef.current.value = "";
+      } catch {
+        // ignore
       }
     },
-    [title, toast, validateFile],
+    [description, toast, validateFile],
   );
 
-  const onSubmit = useCallback(async () => {
-    if (!authHeader) {
-      router.push(loginHref("/upload"));
-      return;
-    }
+  const updateQueueItem = useCallback((id: string, patch: Partial<UploadQueueItem>) => {
+    setQueue((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  }, []);
 
-    const fileError = validateFile(file);
-    if (fileError) {
-      setError(fileError);
-      toast({ variant: "error", title: fileError });
-      return;
-    }
+  const removeQueueItem = useCallback((id: string) => {
+    setQueue((prev) => prev.filter((it) => it.id !== id));
+  }, []);
 
-    const safeTitle = title.trim() || (file?.name ? file.name : "Untitled");
-    const uploadFile = file as File;
-    const contentType = pickVideoContentType(uploadFile);
-    if (!contentType) throw new Error("Please choose a video file.");
+  const retryQueueItem = useCallback(
+    (id: string) => {
+      const item = queueRef.current.find((it) => it.id === id);
+      if (!item) return;
+      const fileError = validateFile(item.file);
+      if (fileError) {
+        toast({ variant: "error", title: fileError, description: `File: ${item.file.name}` });
+        return;
+      }
+      updateQueueItem(id, { status: "queued", progress: 0, error: null, videoId: null });
+    },
+    [toast, updateQueueItem, validateFile],
+  );
 
-    setBusy(true);
-    setProgress(0);
-    setError(null);
+  const clearDone = useCallback(() => {
+    setQueue((prev) => prev.filter((it) => it.status !== "done"));
+  }, []);
 
-    try {
+  const uploadOne = useCallback(
+    async (item: UploadQueueItem): Promise<{ videoId: string } | null> => {
+      if (!authHeader) return null;
+
+      const uploadFile = item.file;
+      const contentType = pickVideoContentType(uploadFile);
+      if (!contentType) throw new Error("Please choose a video file.");
+
+      const safeTitle = item.title.trim() || uploadFile.name || "Untitled";
+      const safeDescription = item.description ?? "";
+
       // 1) create draft video
       const createRes = await fetch("/api/v1/videos", {
         method: "POST",
@@ -359,14 +450,11 @@ export default function UploadPage() {
           accept: "application/json",
           Authorization: authHeader,
         },
-        body: JSON.stringify({ title: safeTitle, description }),
+        body: JSON.stringify({ title: safeTitle, description: safeDescription }),
       });
       if (createRes.status === 401 || createRes.status === 403) {
-        clearStoredAuthToken();
-        setToken(null);
-        router.replace(loginHref("/upload"));
-        router.refresh();
-        return;
+        onUnauthorized();
+        throw new Error("Unauthorized");
       }
       if (!createRes.ok) throw new Error(`Create failed: ${createRes.status}`);
       const created = (await createRes.json()) as CreateVideoResponse;
@@ -384,23 +472,20 @@ export default function UploadPage() {
         body: JSON.stringify({ contentType }),
       });
       if (upRes.status === 401 || upRes.status === 403) {
-        clearStoredAuthToken();
-        setToken(null);
-        router.replace(loginHref("/upload"));
-        router.refresh();
-        return;
+        onUnauthorized();
+        throw new Error("Unauthorized");
       }
       if (!upRes.ok) throw new Error(`Upload URL failed: ${upRes.status}`);
       const upload = (await upRes.json()) as UploadUrlResponse;
       if (!upload.url || !upload.uploadId) throw new Error("Upload URL invalid");
 
       // 3) PUT to MinIO (direct, CORS)
-      setProgress(1);
+      updateQueueItem(item.id, { progress: 1 });
       await putWithProgress({
         url: upload.url,
         file: uploadFile,
         contentType,
-        onProgress: (pct) => setProgress(pct),
+        onProgress: (pct) => updateQueueItem(item.id, { progress: pct }),
       });
 
       // 4) finalize
@@ -417,20 +502,18 @@ export default function UploadPage() {
         },
       );
       if (completeRes.status === 401 || completeRes.status === 403) {
-        clearStoredAuthToken();
-        setToken(null);
-        router.replace(loginHref("/upload"));
-        router.refresh();
-        return;
+        onUnauthorized();
+        throw new Error("Unauthorized");
       }
       if (!completeRes.ok) throw new Error(`Finalize failed: ${completeRes.status}`);
 
       setRecentUploads(addRecentUpload({ videoId, title: safeTitle }));
 
       // 5) optionally add to groups (best-effort; can be edited later)
-      if (selectedGroupIds.length > 0) {
+      const groupIds = selectedGroupIdsRef.current;
+      if (groupIds.length > 0) {
         const ops = await Promise.allSettled(
-          selectedGroupIds.map(async (groupId) => {
+          groupIds.map(async (groupId) => {
             const res = await fetch(
               apiPath(
                 `/v1/me/groups/${encodeURIComponent(groupId)}/videos/${encodeURIComponent(videoId)}`,
@@ -445,18 +528,16 @@ export default function UploadPage() {
         );
 
         const unauthorized = ops.some(
-          (r) =>
-            r.status === "fulfilled" && (r.value.status === 401 || r.value.status === 403),
+          (r) => r.status === "fulfilled" && (r.value.status === 401 || r.value.status === 403),
         );
         if (unauthorized) {
-          clearStoredAuthToken();
-          setToken(null);
-          router.replace(loginHref("/upload"));
-          router.refresh();
-          return;
+          onUnauthorized();
+          throw new Error("Unauthorized");
         }
 
-        const failed = ops.filter((r) => r.status === "rejected" || (r.status === "fulfilled" && !r.value.ok)).length;
+        const failed = ops.filter(
+          (r) => r.status === "rejected" || (r.status === "fulfilled" && !r.value.ok),
+        ).length;
         if (failed > 0) {
           toast({
             variant: "error",
@@ -466,22 +547,68 @@ export default function UploadPage() {
         }
       }
 
-      // 5) go watch
-      toast({
-        variant: "success",
-        title: "Upload complete.",
-        description: "Your video is unlisted by default until an admin publishes it.",
-      });
-      router.push(`/upload/complete?videoId=${encodeURIComponent(videoId)}`);
-      router.refresh();
-    } catch (e) {
-      const message = (e as Error).message || "Upload failed";
-      setError(message);
-      toast({ variant: "error", title: "Upload failed.", description: message });
-      setBusy(false);
+      return { videoId };
+    },
+    [authHeader, onUnauthorized, toast, updateQueueItem],
+  );
+
+  const startUploads = useCallback(async () => {
+    if (!authHeader) {
+      router.push(loginHref("/upload"));
       return;
     }
-  }, [authHeader, description, file, router, selectedGroupIds, title, toast, validateFile]);
+    if (runningRef.current) return;
+
+    const hasQueued = queueRef.current.some((it) => it.status === "queued");
+    if (!hasQueued) {
+      toast({ variant: "info", title: "No queued uploads." });
+      return;
+    }
+
+    runningRef.current = true;
+    setBusy(true);
+    setError(null);
+
+    try {
+      while (true) {
+        const next = queueRef.current.find((it) => it.status === "queued") ?? null;
+        if (!next) break;
+
+        updateQueueItem(next.id, { status: "uploading", progress: 0, error: null, videoId: null });
+        try {
+          const res = await uploadOne(next);
+          if (!res?.videoId) throw new Error("Upload completed, but videoId missing.");
+          updateQueueItem(next.id, { status: "done", progress: 100, videoId: res.videoId });
+          toast({ variant: "success", title: "Upload complete.", description: next.file.name });
+        } catch (e) {
+          const message = (e as Error).message || "Upload failed";
+          updateQueueItem(next.id, { status: "failed", error: message });
+          toast({
+            variant: "error",
+            title: "Upload failed.",
+            description: `${next.file.name}: ${message}`,
+            durationMs: 7_000,
+          });
+          if (message.toLowerCase().includes("unauthorized")) return;
+        }
+      }
+    } finally {
+      runningRef.current = false;
+      setBusy(false);
+    }
+  }, [authHeader, router, toast, updateQueueItem, uploadOne]);
+
+  const onCopyWatchLink = useCallback(
+    async (videoId: string) => {
+      const url = `${window.location.origin}/watch/${encodeURIComponent(videoId)}`;
+      const ok = await copyText(url);
+      toast({
+        variant: ok ? "success" : "error",
+        title: ok ? "Copied watch link." : "Copy failed.",
+      });
+    },
+    [toast],
+  );
 
   if (!authChecked) {
     return (
@@ -540,42 +667,31 @@ export default function UploadPage() {
       ) : null}
 
       <div className="grid gap-6 lg:grid-cols-[2fr,1fr] lg:items-start">
-        <div className="rounded-2xl border border-border bg-surface p-5">
-          <div className="grid gap-4">
-            <label className="grid gap-2">
-              <span className="text-sm font-medium">Title</span>
-              <input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="My first upload"
-                className={ui.control.base}
-                disabled={busy}
-              />
-            </label>
-
-            <label className="grid gap-2">
-              <span className="text-sm font-medium">Description</span>
-              <textarea
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Optional"
+	        <div className="rounded-2xl border border-border bg-surface p-5">
+	          <div className="grid gap-4">
+	            <label className="grid gap-2">
+	              <span className="text-sm font-medium">Default description (optional)</span>
+	              <textarea
+	                value={description}
+	                onChange={(e) => setDescription(e.target.value)}
+	                placeholder="Optional"
                 className={cx(ui.control.base, "min-h-24 resize-y")}
                 disabled={busy}
               />
             </label>
 
-            <label className="grid gap-2">
-              <span className="text-sm font-medium">Video file</span>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="video/*"
-                onChange={(e) => onPickFile(e.target.files?.[0] ?? null)}
-                disabled={busy}
-                className="sr-only"
-              />
-              <div
-                className={cx(
+	            <label className="grid gap-2">
+	              <span className="text-sm font-medium">Video files</span>
+	              <input
+	                ref={fileInputRef}
+	                type="file"
+	                accept="video/*"
+	                multiple
+	                onChange={(e) => addFilesToQueue(e.target.files)}
+	                className="sr-only"
+	              />
+	              <div
+	                className={cx(
                   "rounded-2xl border border-dashed p-4 transition",
                   dragActive
                     ? "border-accent bg-accent/10"
@@ -596,48 +712,163 @@ export default function UploadPage() {
                   e.stopPropagation();
                   if (!busy) setDragActive(false);
                 }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (busy) return;
-                  const dropped = e.dataTransfer?.files?.[0] ?? null;
-                  onPickFile(dropped);
-                }}
-              >
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={busy}
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                  >
-                    {file ? "Change file" : "Choose video"}
-                  </button>
-                  <div className="text-xs text-muted-foreground">
-                    {file ? (
-                      <>
-                        Selected:{" "}
-                        <span className="text-foreground">{file.name}</span> (
-                        {formatBytes(file.size)})
-                      </>
-                    ) : (
-                      <>Drag & drop a video here, or choose a file.</>
-                    )}
-                  </div>
-                </div>
-              </div>
-              {file ? (
-                <div className="text-xs text-muted-foreground">
-                  MP4 recommended for best playback compatibility. If upload stalls, keep
-                  this tab open and avoid switching networks.
-                </div>
-              ) : null}
-            </label>
+	                onDrop={(e) => {
+	                  e.preventDefault();
+	                  e.stopPropagation();
+	                  addFilesToQueue(e.dataTransfer?.files ?? null);
+	                }}
+	              >
+	                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+	                  <button
+	                    type="button"
+	                    onClick={() => fileInputRef.current?.click()}
+	                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+	                  >
+	                    Choose video(s)
+	                  </button>
+	                  <div className="text-xs text-muted-foreground">
+	                    Drag & drop videos here, or choose files.
+	                  </div>
+	                </div>
+	              </div>
+	              <div className="text-xs text-muted-foreground">
+	                MP4 recommended for best playback compatibility. Uploads run sequentially; keep this
+	                tab open until completion.
+	              </div>
+	            </label>
 
-            <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
-              <div className="font-medium text-foreground">Unlisted by default</div>
-              <div className="mt-1">
-                Your upload stays <span className="text-foreground">unlisted</span> until an admin publishes it.
+	            {queue.length > 0 ? (
+	              <div className="rounded-2xl border border-border bg-surface-2 p-4">
+	                <div className="flex flex-wrap items-center justify-between gap-3">
+	                  <div className="text-sm font-medium text-foreground">Queue</div>
+	                  <div className="flex flex-wrap gap-2">
+	                    <button
+	                      type="button"
+	                      onClick={clearDone}
+	                      disabled={busy || !queue.some((it) => it.status === "done")}
+	                      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                    >
+	                      Clear done
+	                    </button>
+	                  </div>
+	                </div>
+
+	                <div className="mt-3 space-y-3">
+	                  {queue.map((it) => {
+	                    const isUploading = it.status === "uploading";
+	                    const watchHref = it.videoId
+	                      ? `/watch/${encodeURIComponent(it.videoId)}`
+	                      : null;
+
+	                    return (
+	                      <div
+	                        key={it.id}
+	                        className="rounded-xl border border-border bg-surface px-3 py-3"
+	                      >
+	                        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+	                          <div className="min-w-0 flex-1">
+	                            <div className="truncate text-sm font-medium text-foreground">
+	                              {it.file.name}
+	                            </div>
+	                            <div className="mt-2 grid gap-2">
+	                              <label className="grid gap-1">
+	                                <span className="text-[11px] font-medium text-muted-foreground">
+	                                  Title
+	                                </span>
+	                                <input
+	                                  value={it.title}
+	                                  onChange={(e) =>
+	                                    updateQueueItem(it.id, { title: e.target.value })
+	                                  }
+	                                  className={cx(ui.control.base, "h-9 text-sm")}
+	                                  disabled={busy || isUploading || it.status === "done"}
+	                                />
+	                              </label>
+	                            </div>
+	                          </div>
+
+	                          <div className="flex shrink-0 flex-wrap gap-2 sm:justify-end">
+	                            {watchHref ? (
+	                              <>
+	                                <Link
+	                                  href={watchHref}
+	                                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                                >
+	                                  Open
+	                                </Link>
+	                                <button
+	                                  type="button"
+	                                  onClick={() => void onCopyWatchLink(it.videoId as string)}
+	                                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                                >
+	                                  Copy link
+	                                </button>
+	                              </>
+	                            ) : null}
+
+	                            {it.status === "failed" ? (
+	                              <button
+	                                type="button"
+	                                onClick={() => retryQueueItem(it.id)}
+	                                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                                disabled={busy}
+	                              >
+	                                Retry
+	                              </button>
+	                            ) : null}
+
+	                            <button
+	                              type="button"
+	                              onClick={() => removeQueueItem(it.id)}
+	                              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                              disabled={isUploading}
+	                            >
+	                              Remove
+	                            </button>
+	                          </div>
+	                        </div>
+
+	                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+	                          <span>
+	                            {it.status === "queued"
+	                              ? "Queued"
+	                              : it.status === "uploading"
+	                                ? "Uploading…"
+	                                : it.status === "done"
+	                                  ? "Done"
+	                                  : "Failed"}
+	                            {" · "}
+	                            {formatBytes(it.file.size)}
+	                          </span>
+	                          <span>{Math.round(it.progress)}%</span>
+	                        </div>
+
+	                        <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
+	                          <div
+	                            className={cx(
+	                              "h-full",
+	                              it.status === "failed" ? "bg-red-500/70" : "bg-accent",
+	                            )}
+	                            style={{ width: `${Math.max(0, Math.min(100, it.progress))}%` }}
+	                          />
+	                        </div>
+
+	                        {it.error ? (
+	                          <div className="mt-2 text-xs text-muted-foreground">
+	                            Error: {it.error}
+	                          </div>
+	                        ) : null}
+	                      </div>
+	                    );
+	                  })}
+	                </div>
+	              </div>
+	            ) : null}
+
+	            <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+	              <div className="font-medium text-foreground">Unlisted by default</div>
+	              <div className="mt-1">
+	                Your upload stays <span className="text-foreground">unlisted</span> until an admin publishes it.
                 You can always share the direct watch URL.
               </div>
               {isAdmin ? (
@@ -649,37 +880,19 @@ export default function UploadPage() {
                     Publish in Admin
                   </Link>
                 </div>
-              ) : null}
-            </div>
+	              ) : null}
+	            </div>
 
-            {busy ? (
-              <div className="grid gap-2">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>Uploading…</span>
-                  <span>{progress ?? 0}%</span>
-                </div>
-                <div className="h-2 overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full bg-accent"
-                    style={{ width: `${progress ?? 0}%` }}
-                  />
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  Keep this tab open until completion.
-                </div>
-              </div>
-            ) : null}
-
-            <button
-              type="button"
-              disabled={!canSubmit}
-              onClick={() => onSubmit().catch((e) => setError(String(e)))}
-              className={cx(ui.button.base, ui.button.primary, ui.button.md)}
-            >
-              Upload
-            </button>
-          </div>
-        </div>
+	            <button
+	              type="button"
+	              disabled={!canSubmit}
+	              onClick={() => startUploads().catch((e) => setError(String(e)))}
+	              className={cx(ui.button.base, ui.button.primary, ui.button.md)}
+	            >
+	              {busy ? "Uploading…" : "Upload queued"}
+	            </button>
+	          </div>
+	        </div>
 
         <div className="space-y-4">
           <div className="rounded-2xl border border-border bg-surface p-5">
