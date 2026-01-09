@@ -80,7 +80,27 @@ export async function migrate(pool: pg.Pool): Promise<void> {
 
   await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS created_by_user_id uuid NULL;`);
   await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS published_at timestamptz NULL;`);
+  await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS view_count integer NOT NULL DEFAULT 0;`);
   await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS deleted_at timestamptz NULL;`);
+  await pool.query(`UPDATE videos SET published_at = created_at WHERE status = 'published' AND published_at IS NULL;`);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS video_tags (
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      tag text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (video_id, tag)
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS video_view_dedup (
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      viewer_key text NOT NULL,
+      last_viewed_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (video_id, viewer_key)
+    );
+  `);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS watch_later (
@@ -166,6 +186,8 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS invite_codes_created_at_idx ON invite_codes(created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS avatar_uploads_user_id_idx ON avatar_uploads(user_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_by_user_id_idx ON videos(created_by_user_id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS video_tags_tag_idx ON video_tags(tag);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS video_view_dedup_last_viewed_at_idx ON video_view_dedup(last_viewed_at);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS watch_later_user_id_created_at_idx ON watch_later(user_id, created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS watch_progress_user_id_updated_at_idx ON watch_progress(user_id, updated_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS groups_owner_created_idx ON groups(owner_user_id, created_at DESC, id DESC);`);
@@ -206,8 +228,8 @@ export async function insertPublishedVideoWithPrimaryFile(
   try {
     const inserted = await pool.query<{ id: string }>(
       `
-        INSERT INTO videos (id, title, description, status, created_by_user_id)
-        VALUES ($1, $2, $3, 'published', $4)
+        INSERT INTO videos (id, title, description, status, created_by_user_id, published_at)
+        VALUES ($1, $2, $3, 'published', $4, now())
         ON CONFLICT (id) DO NOTHING
         RETURNING id
       `,
