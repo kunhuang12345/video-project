@@ -177,6 +177,96 @@ export async function migrate(pool: pg.Pool): Promise<void> {
     );
   `);
 
+  // Iter-2 (F016): group ordering
+  await pool.query(`ALTER TABLE group_videos ADD COLUMN IF NOT EXISTS position integer NOT NULL DEFAULT 0;`);
+
+  // Iter-2 (F017): group cover selection
+  await pool.query(`ALTER TABLE groups ADD COLUMN IF NOT EXISTS cover_video_id uuid NULL;`);
+
+  // Iter-2 (F018): publish request flow
+  await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS publish_request_status text NOT NULL DEFAULT 'none';`);
+  await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS publish_requested_at timestamptz NULL;`);
+  await pool.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS publish_request_note text NULL;`);
+
+  // Iter-2 (F019): captions
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS video_captions (
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      lang text NOT NULL,
+      label text NULL,
+      bucket text NOT NULL,
+      object_key text NOT NULL,
+      content_type text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (video_id, lang)
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS video_caption_uploads (
+      id uuid PRIMARY KEY,
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      created_by_user_id uuid NULL REFERENCES users(id) ON DELETE SET NULL,
+      lang text NOT NULL,
+      label text NULL,
+      bucket text NOT NULL,
+      object_key text NOT NULL,
+      content_type text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      completed_at timestamptz NULL
+    );
+  `);
+
+  // Iter-2 (F021): storyboard seek previews
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS video_storyboards (
+      video_id uuid PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+      interval_seconds integer NOT NULL,
+      width integer NOT NULL,
+      height integer NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS video_storyboard_items (
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      t_seconds integer NOT NULL,
+      bucket text NOT NULL,
+      object_key text NOT NULL,
+      content_type text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (video_id, t_seconds)
+    );
+  `);
+
+  // Iter-2 (F026): followed tags
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_followed_tags (
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      tag text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, tag)
+    );
+  `);
+
+  // Iter-2 (F027): channel profile fields
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS bio text NULL;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS links_json jsonb NULL;`);
+
+  // Iter-2 (F028): admin audit log
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS admin_audit_log (
+      id uuid PRIMARY KEY,
+      actor_user_id uuid NULL REFERENCES users(id) ON DELETE SET NULL,
+      action text NOT NULL,
+      target_type text NOT NULL,
+      target_id text NULL,
+      meta_json jsonb NULL,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS video_uploads_video_id_idx ON video_uploads(video_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_at_idx ON videos(created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_status_idx ON videos(status);`);
@@ -192,7 +282,13 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS watch_progress_user_id_updated_at_idx ON watch_progress(user_id, updated_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS groups_owner_created_idx ON groups(owner_user_id, created_at DESC, id DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS group_videos_group_created_idx ON group_videos(group_id, created_at DESC, video_id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS group_videos_group_position_idx ON group_videos(group_id, position ASC, created_at DESC, video_id DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS group_videos_video_id_idx ON group_videos(video_id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS video_captions_video_id_idx ON video_captions(video_id, lang);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS video_caption_uploads_video_id_idx ON video_caption_uploads(video_id, created_at DESC, id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS video_storyboard_items_video_id_idx ON video_storyboard_items(video_id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS user_followed_tags_user_created_idx ON user_followed_tags(user_id, created_at DESC, tag ASC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS admin_audit_log_created_idx ON admin_audit_log(created_at DESC, id DESC);`);
 }
 
 export async function postgresOk(pool: pg.Pool): Promise<boolean> {

@@ -185,6 +185,30 @@ export function buildServer(deps: AppDeps) {
     reply.code(400).send({ error: "BAD_CURSOR" });
   }
 
+  async function insertAdminAuditLog(args: {
+    headers: Record<string, unknown>;
+    action: string;
+    targetType: string;
+    targetId?: string | null;
+    meta?: unknown;
+  }): Promise<void> {
+    const actor = await authenticate(args.headers);
+    await deps.pool.query(
+      `
+        INSERT INTO admin_audit_log (id, actor_user_id, action, target_type, target_id, meta_json)
+        VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+      `,
+      [
+        randomUUID(),
+        actor?.userId ?? null,
+        args.action,
+        args.targetType,
+        args.targetId ?? null,
+        args.meta === undefined ? null : JSON.stringify(args.meta)
+      ]
+    );
+  }
+
   function displayNameOrShortId(displayName: string | null, userId: string | null): string | null {
     const trimmed = displayName?.trim();
     if (trimmed) return trimmed;
@@ -464,11 +488,13 @@ export function buildServer(deps: AppDeps) {
     const { rows } = await deps.pool.query<{
       email: string;
       display_name: string | null;
+      bio: string | null;
+      links_json: unknown | null;
       avatar_bucket: string | null;
       avatar_object_key: string | null;
       avatar_content_type: string | null;
     }>(
-      `SELECT email, display_name, avatar_bucket, avatar_object_key, avatar_content_type FROM users WHERE id = $1 LIMIT 1`,
+      `SELECT email, display_name, bio, links_json, avatar_bucket, avatar_object_key, avatar_content_type FROM users WHERE id = $1 LIMIT 1`,
       [user.userId]
     );
     const row = rows[0];
@@ -489,6 +515,8 @@ export function buildServer(deps: AppDeps) {
 	      userId: user.userId,
 	      email: row.email,
 	      displayName: row.display_name,
+	      bio: row.bio,
+	      links: Array.isArray(row.links_json) ? row.links_json : [],
 	      avatarUrl
 	    });
 	  });
@@ -499,6 +527,8 @@ export function buildServer(deps: AppDeps) {
 	    const { rows } = await deps.pool.query<{
 	      id: string;
 	      display_name: string | null;
+	      bio: string | null;
+	      links_json: unknown | null;
 	      avatar_bucket: string | null;
 	      avatar_object_key: string | null;
 	      avatar_content_type: string | null;
@@ -507,6 +537,8 @@ export function buildServer(deps: AppDeps) {
 	      `
 	        SELECT u.id,
 	               u.display_name,
+	               u.bio,
+	               u.links_json,
 	               u.avatar_bucket,
 	               u.avatar_object_key,
 	               u.avatar_content_type,
@@ -530,28 +562,68 @@ export function buildServer(deps: AppDeps) {
 	      userId: row.id,
 	      displayName: displayNameOrShortId(row.display_name, row.id),
 	      avatarUrl,
-	      publishedVideoCount: row.published_video_count
+	      publishedVideoCount: row.published_video_count,
+	      bio: row.bio,
+	      links: Array.isArray(row.links_json) ? row.links_json : []
 	    });
 	  });
 
-	  const profilePatchBodySchema = z.object({
-	    displayName: z.string().trim().max(100).optional()
+	  const profileLinkSchema = z.object({
+	    label: z.string().trim().min(1).max(50),
+	    url: z
+	      .string()
+	      .trim()
+	      .min(1)
+	      .max(2000)
+	      .refine((raw) => {
+	        if (!raw.startsWith("http://") && !raw.startsWith("https://")) return false;
+	        try {
+	          const parsed = new URL(raw);
+	          return parsed.protocol === "http:" || parsed.protocol === "https:";
+	        } catch {
+	          return false;
+	        }
+	      }, "INVALID_URL")
 	  });
 
-  app.patch("/v1/profile/me", async (req, reply) => {
-    const user = await requireUser(req.headers as Record<string, unknown>, reply);
-    if (!user) return;
+	  const profilePatchBodySchema = z.object({
+	    displayName: z.string().trim().max(100).optional(),
+	    bio: z.string().trim().max(2000).optional(),
+	    links: z.array(profileLinkSchema).max(5).optional()
+	  });
 
-    const body = profilePatchBodySchema.parse(req.body ?? {});
-    const displayName = body.displayName?.trim();
+	  app.patch("/v1/profile/me", async (req, reply) => {
+	    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+	    if (!user) return;
 
-    await deps.pool.query(`UPDATE users SET display_name = $1, updated_at = now() WHERE id = $2`, [
-      displayName && displayName.length ? displayName : null,
-      user.userId
-    ]);
+	    const body = profilePatchBodySchema.parse(req.body ?? {});
+	    const displayName = body.displayName?.trim();
+	    const bio = body.bio?.trim();
+	    const links = body.links;
 
-    return reply.code(200).send({ ok: true });
-  });
+	    if (displayName === undefined && bio === undefined && links === undefined) {
+	      return reply.code(400).send({ error: "BAD_REQUEST" });
+	    }
+
+	    const sets: string[] = ["updated_at = now()"];
+	    const params: Array<string | null> = [user.userId];
+	    if (displayName !== undefined) {
+	      params.push(displayName && displayName.length ? displayName : null);
+	      sets.push(`display_name = $${params.length}::text`);
+	    }
+	    if (bio !== undefined) {
+	      params.push(bio && bio.length ? bio : null);
+	      sets.push(`bio = $${params.length}::text`);
+	    }
+	    if (links !== undefined) {
+	      params.push(JSON.stringify(links));
+	      sets.push(`links_json = $${params.length}::jsonb`);
+	    }
+
+	    await deps.pool.query(`UPDATE users SET ${sets.join(", ")} WHERE id = $1`, params);
+
+	    return reply.code(200).send({ ok: true });
+	  });
 
   const avatarUploadUrlBodySchema = z.object({
     contentType: z.string().trim().min(1).max(200)
@@ -657,20 +729,29 @@ export function buildServer(deps: AppDeps) {
     return randomBytes(9).toString("base64url");
   }
 
-  app.post("/v1/admin/invite-codes", async (req, reply) => {
-    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+	  app.post("/v1/admin/invite-codes", async (req, reply) => {
+	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
     const body = z.object({ maxUses: z.number().int().positive().max(10_000) }).parse(req.body ?? {});
 
     const inviteCode = generateInviteCode();
     const adminUser = await authenticate(req.headers as Record<string, unknown>);
-    await deps.pool.query(`INSERT INTO invite_codes (code, max_uses, created_by_user_id) VALUES ($1, $2, $3)`, [
-      inviteCode,
-      body.maxUses,
-      adminUser?.userId ?? null
-    ]);
-    return reply.code(200).send({ inviteCode });
-  });
+	    await deps.pool.query(`INSERT INTO invite_codes (code, max_uses, created_by_user_id) VALUES ($1, $2, $3)`, [
+	      inviteCode,
+	      body.maxUses,
+	      adminUser?.userId ?? null
+	    ]);
+
+	    await insertAdminAuditLog({
+	      headers: req.headers as Record<string, unknown>,
+	      action: "invite_code.create",
+	      targetType: "invite_code",
+	      targetId: inviteCode,
+	      meta: { maxUses: body.maxUses }
+	    });
+
+	    return reply.code(200).send({ inviteCode });
+	  });
 
   app.get("/v1/admin/invite-codes", async (req, reply) => {
     if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
@@ -703,17 +784,25 @@ export function buildServer(deps: AppDeps) {
     })
     .passthrough();
 
-  app.post("/v1/admin/invite-codes/:inviteCodeId/revoke", async (req, reply) => {
-    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+	  app.post("/v1/admin/invite-codes/:inviteCodeId/revoke", async (req, reply) => {
+	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
     const { inviteCodeId } = inviteCodeIdParamsSchema.parse(req.params ?? {});
 
-    const { rowCount } = await deps.pool.query(`UPDATE invite_codes SET max_uses = used_uses, updated_at = now() WHERE code = $1`, [
-      inviteCodeId
-    ]);
-    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
-    return reply.code(200).send({ ok: true });
-  });
+	    const { rowCount } = await deps.pool.query(`UPDATE invite_codes SET max_uses = used_uses, updated_at = now() WHERE code = $1`, [
+	      inviteCodeId
+	    ]);
+	    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+
+	    await insertAdminAuditLog({
+	      headers: req.headers as Record<string, unknown>,
+	      action: "invite_code.revoke",
+	      targetType: "invite_code",
+	      targetId: inviteCodeId
+	    });
+
+	    return reply.code(200).send({ ok: true });
+	  });
 
   const adminUsersQuerySchema = z
     .object({
@@ -1001,14 +1090,16 @@ export function buildServer(deps: AppDeps) {
     }
   });
 
-	  const listVideosQuerySchema = z
-	    .object({
-	      limit: z.coerce.number().int().positive().optional(),
-	      cursor: z.string().min(1).optional(),
-	      q: z.string().trim().min(1).max(200).optional(),
-	      sort: z.enum(["new", "views"]).optional()
-	    })
-	    .passthrough();
+		  const listVideosQuerySchema = z
+		    .object({
+		      limit: z.coerce.number().int().positive().optional(),
+		      cursor: z.string().min(1).optional(),
+		      q: z.string().trim().min(1).max(200).optional(),
+		      sort: z.enum(["new", "views"]).optional(),
+		      duration: z.enum(["short", "medium", "long"]).optional(),
+		      uploaded: z.enum(["today", "week", "month", "year"]).optional()
+		    })
+		    .passthrough();
 
 	  const tagsIndexQuerySchema = z
 	    .object({
@@ -1293,26 +1384,41 @@ export function buildServer(deps: AppDeps) {
 		    const q = query.q?.trim();
 		    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
 		    const sort = query.sort ?? "new";
+		    const duration = query.duration ?? null;
+		    const uploaded = query.uploaded ?? null;
 
-	    let cursorCreatedAt: string | null = null;
-	    let cursorId: string | null = null;
-	    let cursorViewCount: number | null = null;
-	    if (query.cursor) {
+		    let cursorCreatedAt: string | null = null;
+		    let cursorId: string | null = null;
+		    let cursorViewCount: number | null = null;
+		    if (query.cursor) {
 	      const decoded = (() => {
 	        try {
 	          return decodeCursor(query.cursor);
 	        } catch {
 	          return null;
 	        }
-	      })();
-	      const cursorSort =
-	        decoded && typeof decoded === "object" && "sort" in decoded ? (decoded as { sort?: unknown }).sort : undefined;
-	      if (!decoded || decoded.t !== "videos_public" || decoded.q !== (q ?? undefined) || (cursorSort ?? "new") !== sort) {
-	        badCursor(reply);
-	        return;
-	      }
-	      cursorCreatedAt = decoded.createdAt;
-	      cursorId = decoded.id;
+		      })();
+		      const cursorSort =
+		        decoded && typeof decoded === "object" && "sort" in decoded ? (decoded as { sort?: unknown }).sort : undefined;
+		      const cursorDuration =
+		        decoded && typeof decoded === "object" && "duration" in decoded
+		          ? (decoded as { duration?: unknown }).duration
+		          : undefined;
+		      const cursorUploaded =
+		        decoded && typeof decoded === "object" && "uploaded" in decoded ? (decoded as { uploaded?: unknown }).uploaded : undefined;
+		      if (
+		        !decoded ||
+		        decoded.t !== "videos_public" ||
+		        decoded.q !== (q ?? undefined) ||
+		        (cursorSort ?? "new") !== sort ||
+		        (cursorDuration ?? undefined) !== (duration ?? undefined) ||
+		        (cursorUploaded ?? undefined) !== (uploaded ?? undefined)
+		      ) {
+		        badCursor(reply);
+		        return;
+		      }
+		      cursorCreatedAt = decoded.createdAt;
+		      cursorId = decoded.id;
 	      if (sort === "views") {
 	        const raw =
 	          decoded && typeof decoded === "object" && "viewCount" in decoded
@@ -1326,16 +1432,38 @@ export function buildServer(deps: AppDeps) {
 	      }
 	    }
 
-	    const params: Array<string | number> = [];
-	    let where = `WHERE v.status = 'published'`;
-    if (q) {
-      params.push(`%${q}%`);
-      where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
-    }
-	    if (cursorCreatedAt && cursorId) {
-	      if (sort === "views") {
-	        if (cursorViewCount === null) {
-	          badCursor(reply);
+		    const params: Array<string | number> = [];
+		    let where = `WHERE v.status = 'published'`;
+		    if (q) {
+		      params.push(`%${q}%`);
+		      where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+		    }
+		    if (uploaded) {
+		      const interval =
+		        uploaded === "today"
+		          ? "1 day"
+		          : uploaded === "week"
+		            ? "7 days"
+		            : uploaded === "month"
+		              ? "30 days"
+		              : "365 days";
+		      where += ` AND v.created_at >= now() - interval '${interval}'`;
+		    }
+		    if (duration) {
+		      const shortMax = 4 * 60;
+		      const mediumMax = 20 * 60;
+		      if (duration === "short") {
+		        where += ` AND (dur.duration_seconds IS NULL OR dur.duration_seconds < ${shortMax})`;
+		      } else if (duration === "medium") {
+		        where += ` AND (dur.duration_seconds IS NULL OR (dur.duration_seconds >= ${shortMax} AND dur.duration_seconds <= ${mediumMax}))`;
+		      } else {
+		        where += ` AND (dur.duration_seconds IS NULL OR dur.duration_seconds > ${mediumMax})`;
+		      }
+		    }
+		    if (cursorCreatedAt && cursorId) {
+		      if (sort === "views") {
+		        if (cursorViewCount === null) {
+		          badCursor(reply);
 	          return;
 	        }
 	        params.push(cursorViewCount, cursorCreatedAt, cursorId);
@@ -1347,27 +1475,32 @@ export function buildServer(deps: AppDeps) {
 	    }
 	    params.push(limit);
 
-    const { rows } = await deps.pool.query<VideoListRow>(
-      `
-        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-               COALESCE(vt.tags, '{}') as tags,
-               u.id as creator_user_id,
-               u.display_name as creator_display_name,
-               u.avatar_bucket as creator_avatar_bucket,
-               u.avatar_object_key as creator_avatar_object_key,
-               u.avatar_content_type as creator_avatar_content_type
-        FROM videos v
-        LEFT JOIN video_thumbnails t ON t.video_id = v.id
-        LEFT JOIN LATERAL (
-          SELECT array_agg(tag ORDER BY tag) AS tags
-          FROM video_tags vt
-          WHERE vt.video_id = v.id
-        ) vt ON TRUE
-        LEFT JOIN users u ON u.id = v.created_by_user_id
-        ${where}
-	        ORDER BY ${
-	          sort === "views"
+		    const { rows } = await deps.pool.query<VideoListRow>(
+		      `
+		        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+		               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+		               COALESCE(vt.tags, '{}') as tags,
+		               u.id as creator_user_id,
+		               u.display_name as creator_display_name,
+		               u.avatar_bucket as creator_avatar_bucket,
+		               u.avatar_object_key as creator_avatar_object_key,
+		               u.avatar_content_type as creator_avatar_content_type
+		        FROM videos v
+		        LEFT JOIN video_thumbnails t ON t.video_id = v.id
+		        LEFT JOIN LATERAL (
+		          SELECT array_agg(tag ORDER BY tag) AS tags
+		          FROM video_tags vt
+		          WHERE vt.video_id = v.id
+		        ) vt ON TRUE
+		        LEFT JOIN LATERAL (
+		          SELECT MAX(wp.duration_seconds)::int AS duration_seconds
+		          FROM watch_progress wp
+		          WHERE wp.video_id = v.id
+		        ) dur ON TRUE
+		        LEFT JOIN users u ON u.id = v.created_by_user_id
+		        ${where}
+		        ORDER BY ${
+		          sort === "views"
 	            ? "v.view_count DESC, v.created_at DESC, v.id DESC"
 	            : "v.created_at DESC, v.id DESC"
 	        }
@@ -1378,17 +1511,19 @@ export function buildServer(deps: AppDeps) {
 
 	    const page = rows.slice(0, limit);
 	    const last = rows.length > limit ? page[page.length - 1] : null;
-	    const nextCursor = last
-	      ? encodeCursor({
-	          v: 1,
-	          t: "videos_public",
-	          createdAt: last.created_at.toISOString(),
-	          id: last.id,
-	          sort,
-	          viewCount: sort === "views" ? last.view_count : undefined,
-	          q: q ?? undefined
-	        })
-	      : null;
+		    const nextCursor = last
+		      ? encodeCursor({
+		          v: 1,
+		          t: "videos_public",
+		          createdAt: last.created_at.toISOString(),
+		          id: last.id,
+		          sort,
+		          viewCount: sort === "views" ? last.view_count : undefined,
+		          q: q ?? undefined,
+		          duration: duration ?? undefined,
+		          uploaded: uploaded ?? undefined
+		        })
+		      : null;
 
 	    const items = await Promise.all(page.map((r) => buildVideoListItem(r)));
 
@@ -1583,6 +1718,53 @@ export function buildServer(deps: AppDeps) {
 		    return reply.code(200).send({ items, nextCursor });
 		  });
 
+		  // Iter-2 (F026): followed tags (user-scoped).
+		  app.put("/v1/me/followed-tags/:tag", async (req, reply) => {
+		    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+		    if (!user) return;
+
+		    const { tag } = tagParamsSchema.parse(req.params);
+
+		    await deps.pool.query(
+		      `
+		        INSERT INTO user_followed_tags (user_id, tag)
+		        VALUES ($1, $2)
+		        ON CONFLICT (user_id, tag) DO NOTHING
+		      `,
+		      [user.userId, tag]
+		    );
+
+		    return reply.code(200).send({ ok: true });
+		  });
+
+		  app.delete("/v1/me/followed-tags/:tag", async (req, reply) => {
+		    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+		    if (!user) return;
+
+		    const { tag } = tagParamsSchema.parse(req.params);
+		    await deps.pool.query(`DELETE FROM user_followed_tags WHERE user_id = $1 AND tag = $2`, [user.userId, tag]);
+		    return reply.code(200).send({ ok: true });
+		  });
+
+		  app.get("/v1/me/followed-tags", async (req, reply) => {
+		    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+		    if (!user) return;
+
+		    const { rows } = await deps.pool.query<{ tag: string; created_at: Date }>(
+		      `
+		        SELECT tag, created_at
+		        FROM user_followed_tags
+		        WHERE user_id = $1
+		        ORDER BY created_at DESC, tag ASC
+		        LIMIT 500
+		      `,
+		      [user.userId]
+		    );
+
+		    const items = rows.map((r) => ({ tag: r.tag, createdAt: r.created_at.toISOString() }));
+		    return reply.code(200).send({ items });
+		  });
+
 		  app.get("/v1/tags/:tag", async (req, reply) => {
 		    const { tag } = tagParamsSchema.parse(req.params);
 
@@ -1697,6 +1879,89 @@ export function buildServer(deps: AppDeps) {
 
 		    const items = await Promise.all(page.map((r) => buildVideoListItem(r)));
 		    return reply.code(200).send({ items, videos: items, nextCursor });
+		  });
+
+		  const adminAuditLogQuerySchema = z
+		    .object({
+		      limit: z.coerce.number().int().positive().optional(),
+		      cursor: z.string().min(1).optional(),
+		      q: z.string().trim().min(1).max(200).optional()
+		    })
+		    .passthrough();
+
+		  app.get("/v1/admin/audit-log", async (req, reply) => {
+		    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+		    const query = adminAuditLogQuerySchema.parse(req.query ?? {});
+		    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+		    const q = query.q?.trim() ?? null;
+
+		    let cursorCreatedAt: string | null = null;
+		    let cursorId: string | null = null;
+		    if (query.cursor) {
+		      const decoded = (() => {
+		        try {
+		          return decodeCursor(query.cursor);
+		        } catch {
+		          return null;
+		        }
+		      })();
+		      if (!decoded || decoded.t !== "audit_log_admin" || decoded.q !== (q ?? undefined)) {
+		        badCursor(reply);
+		        return;
+		      }
+		      cursorCreatedAt = decoded.createdAt;
+		      cursorId = decoded.id;
+		    }
+
+		    const params: Array<string | number> = [];
+		    let where = `WHERE 1=1`;
+		    if (q) {
+		      params.push(`%${q}%`);
+		      where += ` AND (a.action ILIKE $${params.length} OR a.target_type ILIKE $${params.length} OR a.target_id ILIKE $${params.length})`;
+		    }
+		    if (cursorCreatedAt && cursorId) {
+		      params.push(cursorCreatedAt, cursorId);
+		      where += ` AND (a.created_at, a.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+		    }
+		    params.push(limit + 1);
+
+		    const { rows } = await deps.pool.query<{
+		      id: string;
+		      actor_user_id: string | null;
+		      action: string;
+		      target_type: string;
+		      target_id: string | null;
+		      meta_json: unknown;
+		      created_at: Date;
+		    }>(
+		      `
+		        SELECT a.id, a.actor_user_id, a.action, a.target_type, a.target_id, a.meta_json, a.created_at
+		        FROM admin_audit_log a
+		        ${where}
+		        ORDER BY a.created_at DESC, a.id DESC
+		        LIMIT $${params.length}
+		      `,
+		      params
+		    );
+
+		    const page = rows.slice(0, limit);
+		    const last = rows.length > limit ? page[page.length - 1] : null;
+		    const nextCursor = last
+		      ? encodeCursor({ v: 1, t: "audit_log_admin", createdAt: last.created_at.toISOString(), id: last.id, q: q ?? undefined })
+		      : null;
+
+		    const items = page.map((r) => ({
+		      id: r.id,
+		      actorUserId: r.actor_user_id,
+		      action: r.action,
+		      targetType: r.target_type,
+		      targetId: r.target_id,
+		      meta: r.meta_json,
+		      createdAt: r.created_at
+		    }));
+
+		    return reply.code(200).send({ items, nextCursor });
 		  });
 
 		  const adminVideosQuerySchema = z
@@ -1990,9 +2255,9 @@ export function buildServer(deps: AppDeps) {
     return { url: signed.url, expiresAt: signed.expiresAt };
   });
 
-  app.post("/v1/videos", async (req, reply) => {
-    const user = await requireUser(req.headers as Record<string, unknown>, reply);
-    if (!user) return;
+	  app.post("/v1/videos", async (req, reply) => {
+	    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+	    if (!user) return;
 
     const body = z
       .object({
@@ -2013,13 +2278,281 @@ export function buildServer(deps: AppDeps) {
       [videoId, title, description, user.userId]
     );
 
-    return { videoId };
-  });
+	    return { videoId };
+	  });
 
-	  app.post("/v1/videos/:videoId/publish", async (req, reply) => {
-	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+	  // Iter-2 (F018): creator-initiated publish/unpublish requests (admin approved).
+	  app.post("/v1/me/videos/:videoId/request-publish", async (req, reply) => {
+	    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+	    if (!user) return;
 
 	    const { videoId } = videoIdParamsSchema.parse(req.params);
+
+	    const { rows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+	      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+	      [videoId]
+	    );
+	    const row = rows[0];
+	    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+	    if (!user.isAdmin && row.created_by_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
+
+	    await deps.pool.query(
+	      `
+	        UPDATE videos
+	        SET publish_request_status = 'publish_requested',
+	            publish_requested_at = now(),
+	            publish_request_note = NULL,
+	            updated_at = now()
+	        WHERE id = $1
+	      `,
+	      [videoId]
+	    );
+
+	    return reply.code(200).send({ ok: true });
+	  });
+
+		  app.post("/v1/me/videos/:videoId/request-unpublish", async (req, reply) => {
+		    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+		    if (!user) return;
+
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
+
+	    const { rows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+	      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+	      [videoId]
+	    );
+	    const row = rows[0];
+	    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+	    if (!user.isAdmin && row.created_by_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
+
+	    await deps.pool.query(
+	      `
+	        UPDATE videos
+	        SET publish_request_status = 'unpublish_requested',
+	            publish_requested_at = now(),
+	            publish_request_note = NULL,
+	            updated_at = now()
+	        WHERE id = $1
+	      `,
+	      [videoId]
+	    );
+
+		    return reply.code(200).send({ ok: true });
+		  });
+
+		  // Iter-2 (F019): captions (WebVTT) upload + list.
+		  const captionsUploadUrlBodySchema = z.object({
+		    lang: z.string().trim().min(1).max(32),
+		    label: z.string().trim().min(1).max(100).optional(),
+		    contentType: z
+		      .string()
+		      .trim()
+		      .transform((s) => s.toLowerCase())
+		      .refine((s) => s === "text/vtt", { message: "UNSUPPORTED_MEDIA_TYPE" })
+		  });
+
+		  app.post("/v1/me/videos/:videoId/captions/upload-url", async (req, reply) => {
+		    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+		    if (!user) return;
+
+		    const { videoId } = videoIdParamsSchema.parse(req.params);
+		    const body = captionsUploadUrlBodySchema.parse(req.body ?? {});
+
+		    const { rows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+		      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+		      [videoId]
+		    );
+		    const row = rows[0];
+		    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+		    if (!user.isAdmin && row.created_by_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
+
+		    const uploadId = randomUUID();
+		    const bucket = deps.config.s3BucketVideos;
+		    const objectKey = `captions/${videoId}/${uploadId}.vtt`;
+		    const contentType = "text/vtt";
+
+		    await deps.pool.query(
+		      `
+		        INSERT INTO video_caption_uploads (id, video_id, created_by_user_id, lang, label, bucket, object_key, content_type)
+		        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		      `,
+		      [uploadId, videoId, user.userId, body.lang.trim(), body.label?.trim() ?? null, bucket, objectKey, contentType]
+		    );
+
+		    const signed = await presignPut(deps.s3.public, {
+		      bucket,
+		      key: objectKey,
+		      contentType,
+		      expiresInSeconds: 15 * 60
+		    });
+
+		    return reply.code(200).send({
+		      uploadId,
+		      url: signed.url,
+		      expiresAt: signed.expiresAt,
+		      bucket,
+		      objectKey,
+		      method: "PUT"
+		    });
+		  });
+
+		  app.post("/v1/me/videos/:videoId/captions/upload-complete", async (req, reply) => {
+		    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+		    if (!user) return;
+
+		    const { videoId } = videoIdParamsSchema.parse(req.params);
+		    const body = z.object({ uploadId: z.string().uuid() }).parse(req.body ?? {});
+
+		    const { rows: videoRows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+		      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+		      [videoId]
+		    );
+		    const video = videoRows[0];
+		    if (!video) return reply.code(404).send({ error: "NOT_FOUND" });
+		    if (!user.isAdmin && video.created_by_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
+
+		    const { rows } = await deps.pool.query<{
+		      id: string;
+		      lang: string;
+		      label: string | null;
+		      bucket: string;
+		      object_key: string;
+		      content_type: string;
+		      completed_at: Date | null;
+		    }>(
+		      `
+		        SELECT id, lang, label, bucket, object_key, content_type, completed_at
+		        FROM video_caption_uploads
+		        WHERE id = $1 AND video_id = $2
+		        LIMIT 1
+		      `,
+		      [body.uploadId, videoId]
+		    );
+		    const upload = rows[0];
+		    if (!upload) return reply.code(404).send({ error: "UPLOAD_NOT_FOUND" });
+
+		    const exists = await objectExists(deps.s3.internal, upload.bucket, upload.object_key);
+		    if (!exists) return reply.code(409).send({ error: "OBJECT_MISSING" });
+
+		    await deps.pool.query("BEGIN");
+		    try {
+		      await deps.pool.query(`UPDATE video_caption_uploads SET completed_at = now() WHERE id = $1 AND completed_at IS NULL`, [
+		        upload.id
+		      ]);
+		      await deps.pool.query(
+		        `
+		          INSERT INTO video_captions (video_id, lang, label, bucket, object_key, content_type)
+		          VALUES ($1, $2, $3, $4, $5, $6)
+		          ON CONFLICT (video_id, lang) DO UPDATE
+		          SET label = EXCLUDED.label,
+		              bucket = EXCLUDED.bucket,
+		              object_key = EXCLUDED.object_key,
+		              content_type = EXCLUDED.content_type,
+		              updated_at = now()
+		        `,
+		        [videoId, upload.lang, upload.label, upload.bucket, upload.object_key, upload.content_type]
+		      );
+		      await deps.pool.query("COMMIT");
+		    } catch (err) {
+		      await deps.pool.query("ROLLBACK");
+		      throw err;
+		    }
+
+		    return reply.code(200).send({ ok: true });
+		  });
+
+		  app.get("/v1/videos/:videoId/captions", async (req, reply) => {
+		    const { videoId } = videoIdParamsSchema.parse(req.params);
+		    const viewer = await authenticate(req.headers as Record<string, unknown>);
+
+		    const { rows: videoRows } = await deps.pool.query<{ status: string; created_by_user_id: string | null }>(
+		      `SELECT status, created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+		      [videoId]
+		    );
+		    const video = videoRows[0];
+		    if (!video) return reply.code(404).send({ error: "NOT_FOUND" });
+
+		    const canRead = video.status === "published" || Boolean(viewer && (viewer.isAdmin || viewer.userId === video.created_by_user_id));
+		    if (!canRead) return reply.code(404).send({ error: "NOT_FOUND" });
+
+		    const { rows } = await deps.pool.query<{ lang: string; label: string | null; bucket: string; object_key: string; content_type: string }>(
+		      `
+		        SELECT lang, label, bucket, object_key, content_type
+		        FROM video_captions
+		        WHERE video_id = $1
+		        ORDER BY lang ASC
+		      `,
+		      [videoId]
+		    );
+
+		    const items = await Promise.all(
+		      rows.map(async (r) => {
+		        const signed = await presignGet(deps.s3.public, {
+		          bucket: r.bucket,
+		          key: r.object_key,
+		          responseContentType: r.content_type || "text/vtt",
+		          expiresInSeconds: 60 * 60
+		        });
+		        return { lang: r.lang, label: r.label, url: signed.url, expiresAt: signed.expiresAt };
+		      })
+		    );
+
+		    return reply.code(200).send({ items });
+		  });
+
+		  // Iter-2 (F021): storyboard endpoint (gracefully empty when not ready).
+		  app.get("/v1/videos/:videoId/storyboard", async (req, reply) => {
+		    const { videoId } = videoIdParamsSchema.parse(req.params);
+
+		    const { rowCount } = await deps.pool.query(`SELECT 1 FROM videos WHERE id = $1 LIMIT 1`, [videoId]);
+		    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+
+		    const { rows: sbRows } = await deps.pool.query<{ interval_seconds: number; width: number; height: number }>(
+		      `
+		        SELECT interval_seconds, width, height
+		        FROM video_storyboards
+		        WHERE video_id = $1
+		        LIMIT 1
+		      `,
+		      [videoId]
+		    );
+		    const sb = sbRows[0] ?? null;
+		    if (!sb) return reply.code(200).send({ intervalSeconds: 10, width: 160, height: 90, items: [] });
+
+		    const { rows: itemRows } = await deps.pool.query<{ t_seconds: number; bucket: string; object_key: string; content_type: string }>(
+		      `
+		        SELECT t_seconds, bucket, object_key, content_type
+		        FROM video_storyboard_items
+		        WHERE video_id = $1
+		        ORDER BY t_seconds ASC
+		      `,
+		      [videoId]
+		    );
+
+		    const items = await Promise.all(
+		      itemRows.map(async (r) => {
+		        const signed = await presignGet(deps.s3.public, {
+		          bucket: r.bucket,
+		          key: r.object_key,
+		          responseContentType: r.content_type || "image/jpeg",
+		          expiresInSeconds: 60 * 60
+		        });
+		        return { t: r.t_seconds, url: signed.url, expiresAt: signed.expiresAt };
+		      })
+		    );
+
+		    return reply.code(200).send({
+		      intervalSeconds: sb.interval_seconds,
+		      width: sb.width,
+		      height: sb.height,
+		      items
+		    });
+		  });
+
+			  app.post("/v1/videos/:videoId/publish", async (req, reply) => {
+			    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+			    const { videoId } = videoIdParamsSchema.parse(req.params);
 
 		    const { rows } = await deps.pool.query<{ id: string; status: string }>(
 		      `
@@ -2030,11 +2563,18 @@ export function buildServer(deps: AppDeps) {
 		      `,
 		      [videoId]
 		    );
-    const row = rows[0];
-    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+	    const row = rows[0];
+	    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
 
-    return { videoId: row.id, status: row.status };
-  });
+	    await insertAdminAuditLog({
+	      headers: req.headers as Record<string, unknown>,
+	      action: "video.publish",
+	      targetType: "video",
+	      targetId: videoId
+	    });
+
+	    return { videoId: row.id, status: row.status };
+	  });
 
   app.post("/v1/videos/:videoId/upload-url", async (req, reply) => {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
@@ -2124,23 +2664,119 @@ export function buildServer(deps: AppDeps) {
       `,
       [videoId, upload.bucket, upload.object_key, upload.content_type]
     );
-    await deps.pool.query(`UPDATE videos SET status = 'ready', updated_at = now() WHERE id = $1`, [videoId]);
-
-    return { videoId, status: "ready" };
-  });
-
-	  app.post("/v1/admin/videos/:videoId/unpublish", async (req, reply) => {
-	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
-
-    const { videoId } = videoIdParamsSchema.parse(req.params);
-    const { rowCount } = await deps.pool.query(
-      `UPDATE videos SET status = 'ready', updated_at = now() WHERE id = $1`,
-      [videoId]
-    );
-    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+	    await deps.pool.query(`UPDATE videos SET status = 'ready', updated_at = now() WHERE id = $1`, [videoId]);
 
 	    return { videoId, status: "ready" };
 	  });
+
+	  app.post("/v1/admin/videos/:videoId/approve-publish-request", async (req, reply) => {
+	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
+
+	    const { rows } = await deps.pool.query<{ publish_request_status: string }>(
+	      `SELECT publish_request_status FROM videos WHERE id = $1 LIMIT 1`,
+	      [videoId]
+	    );
+	    const row = rows[0];
+	    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+
+	    const prs = row.publish_request_status;
+	    if (prs !== "publish_requested" && prs !== "unpublish_requested") {
+	      return reply.code(409).send({ error: "NO_PENDING_REQUEST" });
+	    }
+
+	    if (prs === "publish_requested") {
+	      await deps.pool.query(
+	        `
+	          UPDATE videos
+	          SET status = 'published',
+	              published_at = COALESCE(published_at, now()),
+	              publish_request_status = 'approved',
+	              publish_requested_at = NULL,
+	              publish_request_note = NULL,
+	              updated_at = now()
+	          WHERE id = $1
+	        `,
+	        [videoId]
+	      );
+	    } else {
+	      await deps.pool.query(
+	        `
+	          UPDATE videos
+	          SET status = 'ready',
+	              publish_request_status = 'approved',
+	              publish_requested_at = NULL,
+	              publish_request_note = NULL,
+	              updated_at = now()
+	          WHERE id = $1
+	        `,
+	        [videoId]
+	      );
+	    }
+
+	    await insertAdminAuditLog({
+	      headers: req.headers as Record<string, unknown>,
+	      action: "publish_request.approve",
+	      targetType: "video",
+	      targetId: videoId,
+	      meta: { request: prs }
+	    });
+
+	    return reply.code(200).send({ ok: true });
+	  });
+
+	  app.post("/v1/admin/videos/:videoId/reject-publish-request", async (req, reply) => {
+	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
+	    const body = z.object({ reason: z.string().trim().min(1).max(2000).optional() }).parse(req.body ?? {});
+
+	    const { rowCount } = await deps.pool.query(`SELECT 1 FROM videos WHERE id = $1 LIMIT 1`, [videoId]);
+	    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+
+	    await deps.pool.query(
+	      `
+	        UPDATE videos
+	        SET publish_request_status = 'rejected',
+	            publish_requested_at = NULL,
+	            publish_request_note = $2,
+	            updated_at = now()
+	        WHERE id = $1
+	      `,
+	      [videoId, body.reason?.trim() ?? null]
+	    );
+
+	    await insertAdminAuditLog({
+	      headers: req.headers as Record<string, unknown>,
+	      action: "publish_request.reject",
+	      targetType: "video",
+	      targetId: videoId,
+	      meta: { reason: body.reason?.trim() ?? null }
+	    });
+
+	    return reply.code(200).send({ ok: true });
+	  });
+
+		  app.post("/v1/admin/videos/:videoId/unpublish", async (req, reply) => {
+		    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
+	    const { rowCount } = await deps.pool.query(
+	      `UPDATE videos SET status = 'ready', updated_at = now() WHERE id = $1`,
+	      [videoId]
+	    );
+	    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+
+	    await insertAdminAuditLog({
+	      headers: req.headers as Record<string, unknown>,
+	      action: "video.unpublish",
+	      targetType: "video",
+	      targetId: videoId
+	    });
+
+		    return { videoId, status: "ready" };
+		  });
 
 	  app.patch("/v1/admin/videos/:videoId", async (req, reply) => {
 	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
@@ -2183,19 +2819,37 @@ export function buildServer(deps: AppDeps) {
     const canDelete = user.isAdmin || row.created_by_user_id === user.userId;
     if (!canDelete) return reply.code(403).send({ error: "FORBIDDEN" });
 
-    const deleted = await deleteVideoById(videoId);
-    if (!deleted) return reply.code(404).send({ error: "NOT_FOUND" });
-    return reply.code(204).send();
-  });
+	    const deleted = await deleteVideoById(videoId);
+	    if (!deleted) return reply.code(404).send({ error: "NOT_FOUND" });
 
-  app.delete("/v1/admin/videos/:videoId", async (req, reply) => {
-    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+	    if (user.isAdmin) {
+	      await insertAdminAuditLog({
+	        headers: req.headers as Record<string, unknown>,
+	        action: "video.delete",
+	        targetType: "video",
+	        targetId: videoId
+	      });
+	    }
 
-    const { videoId } = videoIdParamsSchema.parse(req.params);
-    const deleted = await deleteVideoById(videoId);
-    if (!deleted) return reply.code(404).send({ error: "NOT_FOUND" });
-    return reply.code(204).send();
-  });
+	    return reply.code(204).send();
+	  });
+
+	  app.delete("/v1/admin/videos/:videoId", async (req, reply) => {
+	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
+	    const deleted = await deleteVideoById(videoId);
+	    if (!deleted) return reply.code(404).send({ error: "NOT_FOUND" });
+
+	    await insertAdminAuditLog({
+	      headers: req.headers as Record<string, unknown>,
+	      action: "video.delete",
+	      targetType: "video",
+	      targetId: videoId
+	    });
+
+	    return reply.code(204).send();
+	  });
 
   return app;
 }

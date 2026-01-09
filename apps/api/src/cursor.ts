@@ -13,10 +13,13 @@ export type CursorPayload = {
   t: string;
   createdAt: string;
   id: string;
+  position?: number;
   sort?: "new" | "views";
   viewCount?: number;
   q?: string;
   status?: string;
+  duration?: "short" | "medium" | "long";
+  uploaded?: "today" | "week" | "month" | "year";
   ownerEmail?: string;
   userId?: string;
   tag?: string;
@@ -28,10 +31,13 @@ const cursorSchema = z.object({
   t: z.string().min(1),
   createdAt: z.string().datetime(),
   id: z.string().uuid(),
+  position: z.number().int().nonnegative().optional(),
   sort: z.enum(["new", "views"]).optional(),
   viewCount: z.number().int().nonnegative().optional(),
   q: z.string().optional(),
   status: z.string().optional(),
+  duration: z.enum(["short", "medium", "long"]).optional(),
+  uploaded: z.enum(["today", "week", "month", "year"]).optional(),
   ownerEmail: z.string().optional(),
   userId: z.string().uuid().optional(),
   tag: z.string().min(1).optional(),

@@ -123,9 +123,9 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
           g.name,
           g.created_at,
           COALESCE(vc.video_count, 0)::int AS video_count,
-          vt.bucket AS cover_bucket,
-          vt.object_key AS cover_object_key,
-          vt.content_type AS cover_content_type
+          COALESCE(vt_selected.bucket, vt_fallback.bucket) AS cover_bucket,
+          COALESCE(vt_selected.object_key, vt_fallback.object_key) AS cover_object_key,
+          COALESCE(vt_selected.content_type, vt_fallback.content_type) AS cover_content_type
         FROM groups g
         LEFT JOIN LATERAL (
           SELECT COUNT(*) AS video_count
@@ -136,11 +136,19 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
           SELECT v.id AS cover_video_id
           FROM group_videos gv
           JOIN videos v ON v.id = gv.video_id
+          WHERE gv.group_id = g.id AND g.cover_video_id IS NOT NULL AND v.id = g.cover_video_id
+          LIMIT 1
+        ) selected_cover ON TRUE
+        LEFT JOIN video_thumbnails vt_selected ON vt_selected.video_id = selected_cover.cover_video_id
+        LEFT JOIN LATERAL (
+          SELECT v.id AS cover_video_id
+          FROM group_videos gv
+          JOIN videos v ON v.id = gv.video_id
           WHERE gv.group_id = g.id AND v.status = 'published'
           ORDER BY gv.created_at ASC, v.id ASC
           LIMIT 1
-        ) cover ON TRUE
-        LEFT JOIN video_thumbnails vt ON vt.video_id = cover.cover_video_id
+        ) fallback_cover ON TRUE
+        LEFT JOIN video_thumbnails vt_fallback ON vt_fallback.video_id = fallback_cover.cover_video_id
         ${where}
         ORDER BY g.created_at DESC, g.id DESC
         LIMIT $${params.length}
@@ -194,7 +202,12 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     if (!user) return;
 
     const { groupId } = groupIdParamsSchema.parse(req.params);
-    const body = z.object({ name: z.string().trim().min(1).max(200) }).parse(req.body ?? {});
+    const body = z
+      .object({
+        name: z.string().trim().min(1).max(200).optional(),
+        coverVideoId: z.string().uuid().nullable().optional()
+      })
+      .parse(req.body ?? {});
 
     const { rows } = await deps.pool.query<{ owner_user_id: string }>(`SELECT owner_user_id FROM groups WHERE id = $1 LIMIT 1`, [
       groupId
@@ -203,8 +216,42 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     if (!g) return reply.code(404).send({ error: "NOT_FOUND" });
     if (g.owner_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
 
-    await deps.pool.query(`UPDATE groups SET name = $1, updated_at = now() WHERE id = $2`, [body.name.trim(), groupId]);
-    return { groupId, name: body.name.trim() };
+    if (body.name === undefined && body.coverVideoId === undefined) {
+      return reply.code(400).send({ error: "BAD_REQUEST" });
+    }
+
+    if (body.coverVideoId !== undefined && body.coverVideoId !== null) {
+      const { rowCount } = await deps.pool.query(
+        `SELECT 1 FROM group_videos WHERE group_id = $1 AND video_id = $2 LIMIT 1`,
+        [groupId, body.coverVideoId]
+      );
+      if (!rowCount) return reply.code(400).send({ error: "BAD_REQUEST" });
+    }
+
+    const params: Array<string | null> = [groupId];
+    const sets: string[] = ["updated_at = now()"];
+    if (body.name !== undefined) {
+      params.push(body.name?.trim() ?? null);
+      sets.push(`name = $${params.length}::text`);
+    }
+    if (body.coverVideoId !== undefined) {
+      params.push(body.coverVideoId);
+      sets.push(`cover_video_id = $${params.length}::uuid`);
+    }
+
+    const { rows: updatedRows } = await deps.pool.query<{ name: string }>(
+      `
+        UPDATE groups
+        SET ${sets.join(", ")}
+        WHERE id = $1
+        RETURNING name
+      `,
+      params
+    );
+    const updated = updatedRows[0];
+    if (!updated) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    return reply.code(200).send({ ok: true, groupId, name: updated.name });
   });
 
   app.delete("/v1/me/groups/:groupId", async (req, reply) => {
@@ -248,8 +295,12 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
 
     await deps.pool.query(
       `
-        INSERT INTO group_videos (group_id, video_id)
-        VALUES ($1, $2)
+        INSERT INTO group_videos (group_id, video_id, position)
+        VALUES (
+          $1,
+          $2,
+          (SELECT COALESCE(MAX(position), -1) + 1 FROM group_videos WHERE group_id = $1)
+        )
         ON CONFLICT (group_id, video_id) DO NOTHING
       `,
       [groupId, videoId]
@@ -299,6 +350,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     if (!g) return reply.code(404).send({ error: "NOT_FOUND" });
     if (g.owner_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
 
+    let cursorPosition: number | null = null;
     let cursorCreatedAt: string | null = null;
     let cursorId: string | null = null;
     if (query.cursor) {
@@ -313,15 +365,22 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
         badCursor(reply);
         return;
       }
+      const rawPos =
+        decoded && typeof decoded === "object" && "position" in decoded ? (decoded as { position?: unknown }).position : undefined;
+      if (typeof rawPos !== "number") {
+        badCursor(reply);
+        return;
+      }
+      cursorPosition = rawPos;
       cursorCreatedAt = decoded.createdAt;
       cursorId = decoded.id;
     }
 
     const params: Array<string | number> = [groupId];
     let where = `WHERE gv.group_id = $1`;
-    if (cursorCreatedAt && cursorId) {
-      params.push(cursorCreatedAt, cursorId);
-      where += ` AND (gv.created_at, gv.video_id) < ($2::timestamptz, $3::uuid)`;
+    if (cursorPosition !== null && cursorCreatedAt && cursorId) {
+      params.push(cursorPosition, cursorCreatedAt, cursorId);
+      where += ` AND (gv.position > $2::int OR (gv.position = $2::int AND (gv.created_at, gv.video_id) < ($3::timestamptz, $4::uuid)))`;
     }
     params.push(limit + 1);
 
@@ -332,6 +391,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
       status: string;
       created_at: Date;
       gv_created_at: Date;
+      gv_position: number;
       thumb_bucket: string | null;
       thumb_object_key: string | null;
       thumb_content_type: string | null;
@@ -344,6 +404,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
           v.status,
           v.created_at,
           gv.created_at AS gv_created_at,
+          gv.position AS gv_position,
           vt.bucket AS thumb_bucket,
           vt.object_key AS thumb_object_key,
           vt.content_type AS thumb_content_type
@@ -351,7 +412,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
         JOIN videos v ON v.id = gv.video_id
         LEFT JOIN video_thumbnails vt ON vt.video_id = v.id
         ${where}
-        ORDER BY gv.created_at DESC, gv.video_id DESC
+        ORDER BY gv.position ASC, gv.created_at DESC, gv.video_id DESC
         LIMIT $${params.length}
       `,
       params
@@ -363,6 +424,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
       ? encodeCursor({
           v: 1,
           t: "group_videos_me",
+          position: last.gv_position,
           createdAt: last.gv_created_at.toISOString(),
           id: last.video_id,
           groupId
@@ -387,6 +449,59 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     );
 
     return { items, videos: items, nextCursor, name: g.name };
+  });
+
+  // Iter-2 (F016): reorder videos within a group (owner-only).
+  app.patch("/v1/me/groups/:groupId/videos/order", async (req, reply) => {
+    const user = await auth.requireUser(req, reply);
+    if (!user) return;
+
+    const { groupId } = groupIdParamsSchema.parse(req.params);
+    const body = z.object({ orderedVideoIds: z.array(z.string().uuid()).min(1).max(1000) }).parse(req.body ?? {});
+
+    const ids = body.orderedVideoIds;
+    const idSet = new Set(ids);
+    if (idSet.size !== ids.length) return reply.code(400).send({ error: "BAD_REQUEST" });
+
+    const { rows: groupRows } = await deps.pool.query<{ owner_user_id: string }>(`SELECT owner_user_id FROM groups WHERE id = $1 LIMIT 1`, [
+      groupId
+    ]);
+    const g = groupRows[0];
+    if (!g) return reply.code(404).send({ error: "NOT_FOUND" });
+    if (g.owner_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
+
+    const { rows: memberRows } = await deps.pool.query<{ video_id: string }>(`SELECT video_id FROM group_videos WHERE group_id = $1`, [
+      groupId
+    ]);
+    const members = memberRows.map((r) => r.video_id);
+    if (members.length !== ids.length) return reply.code(400).send({ error: "BAD_REQUEST" });
+
+    const memberSet = new Set(members);
+    for (const id of ids) {
+      if (!memberSet.has(id)) return reply.code(400).send({ error: "BAD_REQUEST" });
+    }
+
+    await deps.pool.query("BEGIN");
+    try {
+      await deps.pool.query(
+        `
+          UPDATE group_videos gv
+          SET position = v.pos
+          FROM (
+            SELECT (ord - 1)::int AS pos, video_id
+            FROM unnest($1::uuid[]) WITH ORDINALITY AS t(video_id, ord)
+          ) v
+          WHERE gv.group_id = $2 AND gv.video_id = v.video_id
+        `,
+        [ids, groupId]
+      );
+      await deps.pool.query("COMMIT");
+    } catch (err) {
+      await deps.pool.query("ROLLBACK");
+      throw err;
+    }
+
+    return reply.code(200).send({ ok: true });
   });
 
   // -----------------------------
@@ -456,9 +571,9 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
           g.name,
           g.created_at,
           pub.published_count::int AS published_count,
-          vt.bucket AS cover_bucket,
-          vt.object_key AS cover_object_key,
-          vt.content_type AS cover_content_type
+          COALESCE(vt_selected.bucket, vt_fallback.bucket) AS cover_bucket,
+          COALESCE(vt_selected.object_key, vt_fallback.object_key) AS cover_object_key,
+          COALESCE(vt_selected.content_type, vt_fallback.content_type) AS cover_content_type
         FROM groups g
         JOIN LATERAL (
           SELECT COUNT(*) AS published_count
@@ -470,11 +585,19 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
           SELECT v.id AS cover_video_id
           FROM group_videos gv
           JOIN videos v ON v.id = gv.video_id
+          WHERE gv.group_id = g.id AND g.cover_video_id IS NOT NULL AND v.id = g.cover_video_id AND v.status = 'published'
+          LIMIT 1
+        ) selected_cover ON TRUE
+        LEFT JOIN video_thumbnails vt_selected ON vt_selected.video_id = selected_cover.cover_video_id
+        LEFT JOIN LATERAL (
+          SELECT v.id AS cover_video_id
+          FROM group_videos gv
+          JOIN videos v ON v.id = gv.video_id
           WHERE gv.group_id = g.id AND v.status = 'published'
           ORDER BY gv.created_at ASC, v.id ASC
           LIMIT 1
-        ) cover ON TRUE
-        LEFT JOIN video_thumbnails vt ON vt.video_id = cover.cover_video_id
+        ) fallback_cover ON TRUE
+        LEFT JOIN video_thumbnails vt_fallback ON vt_fallback.video_id = fallback_cover.cover_video_id
         ${where}
         ORDER BY g.created_at DESC, g.id DESC
         LIMIT $${params.length}
@@ -535,6 +658,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     );
     if (!countRows[0] || countRows[0].c <= 0) return reply.code(404).send({ error: "NOT_FOUND" });
 
+    let cursorPosition: number | null = null;
     let cursorCreatedAt: string | null = null;
     let cursorId: string | null = null;
     if (query.cursor) {
@@ -549,15 +673,22 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
         badCursor(reply);
         return;
       }
+      const rawPos =
+        decoded && typeof decoded === "object" && "position" in decoded ? (decoded as { position?: unknown }).position : undefined;
+      if (typeof rawPos !== "number") {
+        badCursor(reply);
+        return;
+      }
+      cursorPosition = rawPos;
       cursorCreatedAt = decoded.createdAt;
       cursorId = decoded.id;
     }
 
     const params: Array<string | number> = [groupId];
     let where = `WHERE gv.group_id = $1 AND v.status = 'published'`;
-    if (cursorCreatedAt && cursorId) {
-      params.push(cursorCreatedAt, cursorId);
-      where += ` AND (gv.created_at, v.id) < ($2::timestamptz, $3::uuid)`;
+    if (cursorPosition !== null && cursorCreatedAt && cursorId) {
+      params.push(cursorPosition, cursorCreatedAt, cursorId);
+      where += ` AND (gv.position > $2::int OR (gv.position = $2::int AND (gv.created_at, v.id) < ($3::timestamptz, $4::uuid)))`;
     }
     params.push(limit + 1);
 
@@ -568,6 +699,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
       status: string;
       created_at: Date;
       gv_created_at: Date;
+      gv_position: number;
       thumb_bucket: string | null;
       thumb_object_key: string | null;
       thumb_content_type: string | null;
@@ -580,6 +712,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
           v.status,
           v.created_at,
           gv.created_at AS gv_created_at,
+          gv.position AS gv_position,
           vt.bucket AS thumb_bucket,
           vt.object_key AS thumb_object_key,
           vt.content_type AS thumb_content_type
@@ -587,7 +720,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
         JOIN videos v ON v.id = gv.video_id
         LEFT JOIN video_thumbnails vt ON vt.video_id = v.id
         ${where}
-        ORDER BY gv.created_at DESC, v.id DESC
+        ORDER BY gv.position ASC, gv.created_at DESC, v.id DESC
         LIMIT $${params.length}
       `,
       params
@@ -599,6 +732,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
       ? encodeCursor({
           v: 1,
           t: "group_videos_public",
+          position: last.gv_position,
           createdAt: last.gv_created_at.toISOString(),
           id: last.video_id,
           groupId
