@@ -22,7 +22,6 @@ const tagValueSchema = z
   .string()
   .transform((s) => s.trim())
   .refine((s) => s.length >= 1 && s.length <= 24, { message: "TAG_LENGTH" })
-  .refine((s) => !s.includes("/"), { message: "TAG_INVALID" })
   .transform((s) => s.toLowerCase());
 const tagParamsSchema = z.object({ tag: tagValueSchema });
 const videoTagsPatchBodySchema = z.object({ tags: z.array(tagValueSchema).max(10) });
@@ -1688,15 +1687,19 @@ export function buildServer(deps: AppDeps) {
 
 		    const user = await authenticate(req.headers as Record<string, unknown>);
 		    const viewerKey = (() => {
-		      if (user) return `u:${user.userId}`;
+		      if (user) return `user:${user.userId}`;
 		      const viewerId = readHeader(req.headers as Record<string, unknown>, "x-viewer-id").trim();
 		      if (!viewerId) return null;
 		      const parsed = z.string().uuid().safeParse(viewerId);
 		      if (!parsed.success) return null;
-		      return `a:${parsed.data}`;
+		      return `anon:${parsed.data}`;
 		    })();
 
-		    if (!viewerKey) return reply.code(400).send({ error: "VIEWER_ID_REQUIRED" });
+		    if (!viewerKey) {
+		      const raw = readHeader(req.headers as Record<string, unknown>, "x-viewer-id").trim();
+		      if (!raw) return reply.code(400).send({ error: "VIEWER_ID_REQUIRED" });
+		      return reply.code(400).send({ error: "INVALID_VIEWER_ID" });
+		    }
 
 		    const { rows } = await deps.pool.query<{ video_id: string | null; counted: boolean; view_count: number }>(
 		      `
@@ -1794,20 +1797,20 @@ export function buildServer(deps: AppDeps) {
     return { videoId };
   });
 
-  app.post("/v1/videos/:videoId/publish", async (req, reply) => {
-    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+	  app.post("/v1/videos/:videoId/publish", async (req, reply) => {
+	    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
-    const { videoId } = videoIdParamsSchema.parse(req.params);
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
 
-	    const { rows } = await deps.pool.query<{ id: string; status: string }>(
-	      `
-	        UPDATE videos
-	        SET status = 'published', published_at = now(), updated_at = now()
-	        WHERE id = $1
-	        RETURNING id, status
-	      `,
-	      [videoId]
-	    );
+		    const { rows } = await deps.pool.query<{ id: string; status: string }>(
+		      `
+		        UPDATE videos
+		        SET status = 'published', published_at = COALESCE(published_at, now()), updated_at = now()
+		        WHERE id = $1
+		        RETURNING id, status
+		      `,
+		      [videoId]
+		    );
     const row = rows[0];
     if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
 
