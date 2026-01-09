@@ -1010,6 +1010,33 @@ export function buildServer(deps: AppDeps) {
 	    })
 	    .passthrough();
 
+	  const tagsIndexQuerySchema = z
+	    .object({
+	      limit: z.coerce.number().int().positive().optional(),
+	      cursor: z.string().min(1).optional(),
+	      q: z.string().trim().min(1).max(200).optional()
+	    })
+	    .passthrough();
+
+	  const tagsCursorSchema = z.object({
+	    v: z.literal(1),
+	    t: z.literal("tags"),
+	    publishedVideoCount: z.number().int().nonnegative(),
+	    tag: z.string().min(1).max(24),
+	    q: z.string().optional()
+	  });
+
+	  type TagsCursorPayload = z.infer<typeof tagsCursorSchema>;
+
+	  function encodeTagsCursor(payload: TagsCursorPayload): string {
+	    return Buffer.from(JSON.stringify(payload)).toString("base64url");
+	  }
+
+	  function decodeTagsCursor(raw: string): TagsCursorPayload {
+	    const json = Buffer.from(raw, "base64url").toString("utf8");
+	    return tagsCursorSchema.parse(JSON.parse(json) as unknown);
+	  }
+
 	  const meVideosQuerySchema = z
 	    .object({
 	      limit: z.coerce.number().int().positive().optional(),
@@ -1482,6 +1509,78 @@ export function buildServer(deps: AppDeps) {
 
 		    const items = await Promise.all(page.map((r) => buildVideoListItem(r)));
 		    return reply.code(200).send({ items, videos: items, nextCursor });
+		  });
+
+		  app.get("/v1/tags", async (req, reply) => {
+		    const query = tagsIndexQuerySchema.parse(req.query ?? {});
+		    const q = query.q?.trim();
+		    const qNorm = q ? q.toLowerCase() : undefined;
+		    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+
+		    let cursorPublishedVideoCount: number | null = null;
+		    let cursorTag: string | null = null;
+		    if (query.cursor) {
+		      const decoded = (() => {
+		        try {
+		          return decodeTagsCursor(query.cursor);
+		        } catch {
+		          return null;
+		        }
+		      })();
+		      if (!decoded || decoded.q !== qNorm) {
+		        badCursor(reply);
+		        return;
+		      }
+		      cursorPublishedVideoCount = decoded.publishedVideoCount;
+		      cursorTag = decoded.tag;
+		    }
+
+		    const params: Array<string | number> = [];
+		    let innerWhere = `WHERE v.status = 'published'`;
+		    if (q) {
+		      params.push(`%${q}%`);
+		      innerWhere += ` AND vt.tag ILIKE $${params.length}`;
+		    }
+
+		    let outerWhere = "";
+		    if (cursorPublishedVideoCount !== null && cursorTag !== null) {
+		      params.push(cursorPublishedVideoCount, cursorTag);
+		      outerWhere = `WHERE (published_video_count < $${params.length - 1} OR (published_video_count = $${params.length - 1} AND tag > $${params.length}))`;
+		    }
+
+		    params.push(limit);
+		    const { rows } = await deps.pool.query<{ tag: string; published_video_count: number }>(
+		      `
+		        WITH tag_counts AS (
+		          SELECT vt.tag, COUNT(*)::int AS published_video_count
+		          FROM video_tags vt
+		          JOIN videos v ON v.id = vt.video_id
+		          ${innerWhere}
+		          GROUP BY vt.tag
+		        )
+		        SELECT tag, published_video_count
+		        FROM tag_counts
+		        ${outerWhere}
+		        ORDER BY published_video_count DESC, tag ASC
+		        LIMIT $${params.length} + 1
+		      `,
+		      params
+		    );
+
+		    const page = rows.slice(0, limit);
+		    const last = rows.length > limit ? page[page.length - 1] : null;
+		    const nextCursor = last
+		      ? encodeTagsCursor({
+		          v: 1,
+		          t: "tags",
+		          publishedVideoCount: last.published_video_count,
+		          tag: last.tag,
+		          q: qNorm
+		        })
+		      : null;
+
+		    const items = page.map((r) => ({ tag: r.tag, publishedVideoCount: r.published_video_count }));
+		    return reply.code(200).send({ items, nextCursor });
 		  });
 
 		  app.get("/v1/tags/:tag", async (req, reply) => {
