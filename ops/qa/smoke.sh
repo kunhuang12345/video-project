@@ -66,6 +66,10 @@ EXPECT_P7_ADMIN="${EXPECT_P7_ADMIN:-0}"
 P7_BAD_CURSOR="${P7_BAD_CURSOR:-not-base64}"
 P7_MAX_LIMIT="${P7_MAX_LIMIT:-200}"
 
+# Iteration 1 opt-in gates (disabled by default).
+EXPECT_ITER1_TAGS="${EXPECT_ITER1_TAGS:-0}"
+EXPECT_ITER1_DOWNLOAD_URL="${EXPECT_ITER1_DOWNLOAD_URL:-0}"
+
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
@@ -323,6 +327,8 @@ echo "EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER=${EXPECT_P3_LIBRARY_CLEAR_WATCH_LATER}
 echo "EXPECT_P7_GROUP_COVER=${EXPECT_P7_GROUP_COVER}"
 echo "EXPECT_P7_PAGINATION=${EXPECT_P7_PAGINATION}"
 echo "EXPECT_P7_ADMIN=${EXPECT_P7_ADMIN}"
+echo "EXPECT_ITER1_TAGS=${EXPECT_ITER1_TAGS}"
+echo "EXPECT_ITER1_DOWNLOAD_URL=${EXPECT_ITER1_DOWNLOAD_URL}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -1151,6 +1157,80 @@ echo "▶ publish -> visible on Home/Search"
 admin_curl -X POST "${API_BASE_URL}/v1/videos/${video_id}/publish" >/dev/null
 curl -fsS "${API_BASE_URL}/v1/videos?limit=100" | grep -q "${video_id}" || exit 1
 curl -fsS "${API_BASE_URL}/v1/videos?limit=50&q=QA%20smoke%20upload" | grep -q "${video_id}" || exit 1
+
+if [ "${EXPECT_ITER1_TAGS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER1_TAGS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-1 tags (opt-in): GET /v1/tags returns published tag counts + BAD_CURSOR + q filter"
+  iter1_tag="travel"
+
+  patch_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/videos/${video_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"tags\":[\"${iter1_tag}\"]}")"
+  case "${patch_code}" in
+    200|204) : ;;
+    *)
+      echo "❌ iter1 tags: expected 200/204 for PATCH /v1/me/videos/:id (tags), got ${patch_code}" >&2
+      exit 1
+      ;;
+  esac
+
+  tags_json="$(curl -fsS "${API_BASE_URL}/v1/tags?limit=50")"
+  one_line="$(printf '%s' "${tags_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q '"items"' || { echo "❌ iter1 tags: expected response to include items" >&2; echo "${tags_json}" >&2; exit 1; }
+  printf '%s' "${one_line}" | grep -q '"nextCursor"' || { echo "❌ iter1 tags: expected response to include nextCursor" >&2; echo "${tags_json}" >&2; exit 1; }
+
+  count="$(printf '%s' "${one_line}" | sed -n "s/.*\\\"tag\\\":\\\"${iter1_tag}\\\"[^}]*\\\"publishedVideoCount\\\":\\([0-9][0-9]*\\).*/\\1/p" | head -n 1)"
+  if [ -z "${count}" ]; then
+    echo "❌ iter1 tags: expected tag '${iter1_tag}' to appear with publishedVideoCount" >&2
+    echo "${tags_json}" >&2
+    exit 1
+  fi
+  if [ "${count}" -lt 1 ]; then
+    echo "❌ iter1 tags: expected publishedVideoCount>=1 for '${iter1_tag}', got ${count}" >&2
+    echo "${tags_json}" >&2
+    exit 1
+  fi
+
+  tags_q_json="$(curl -fsS "${API_BASE_URL}/v1/tags?limit=50&q=trav")"
+  printf '%s' "${tags_q_json}" | tr -d '\n' | grep -q "\"tag\":\"${iter1_tag}\"" || {
+    echo "❌ iter1 tags: expected q=trav to match '${iter1_tag}'" >&2
+    echo "${tags_q_json}" >&2
+    exit 1
+  }
+
+  p7_expect_bad_cursor "iter1 tags bad cursor" "${tmpdir}/iter1.tags.badcursor.json" \
+    "${API_BASE_URL}/v1/tags?cursor=${P7_BAD_CURSOR}&limit=10"
+fi
+
+if [ "${EXPECT_ITER1_DOWNLOAD_URL}" = "1" ]; then
+  echo "▶ Iter-1 download-url (opt-in): GET /v1/videos/:videoId/download-url returns {url,expiresAt}"
+
+  out="${tmpdir}/iter1.download-url.json"
+  code="$(fetch_code_and_body "${out}" "${API_BASE_URL}/v1/videos/${video_id}/download-url")"
+  if [ "${code}" != "200" ]; then
+    echo "❌ iter1 download-url: expected 200, got ${code}" >&2
+    cat "${out}" >&2 || true
+    exit 1
+  fi
+
+  body="$(cat "${out}")"
+  url="$(extract_json_string url "${body}")"
+  expires_at="$(extract_json_string expiresAt "${body}")"
+  if [ -z "${url}" ] || [ -z "${expires_at}" ]; then
+    echo "❌ iter1 download-url: expected {url,expiresAt} in response" >&2
+    echo "${body}" >&2
+    exit 1
+  fi
+  printf '%s' "${url}" | grep -qi 'response-content-disposition=attachment' || {
+    echo "❌ iter1 download-url: expected presigned url to include response-content-disposition=attachment" >&2
+    echo "${body}" >&2
+    exit 1
+  }
+fi
 
 thumbnail_wait "${video_id}"
 

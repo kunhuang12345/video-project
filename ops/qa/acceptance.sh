@@ -33,6 +33,9 @@ Optional:
   --p7-group-cover Enable P7 group cover contract gate in smoke (requires auth + group endpoints).
   --p7-pagination Enable P7 pagination invariants gate in smoke (BAD_CURSOR + limit clamp/400).
   --p7-admin     Enable P7 admin gates in smoke (publish-all-in-group + bulk ops).
+  --iter1-tags   Enable Iter-1 tags index API gate in smoke (GET /v1/tags + BAD_CURSOR + q filter).
+  --iter1-download-url Enable Iter-1 download-url API gate in smoke (GET /v1/videos/:videoId/download-url).
+  --iter1-studio-edit Alias of --p3-studio-edit (PATCH /v1/me/videos/:videoId title/description).
   --no-build     Skip --build on bring-up.
   --no-up        Skip bring-up (assume stack already running; script will not start/modify services).
 
@@ -61,6 +64,9 @@ P7_PAGINATION=0
 P7_ADMIN=0
 P7_ALL=0
 P0_P7=0
+ITER1_TAGS=0
+ITER1_DOWNLOAD_URL=0
+ITER1_STUDIO_EDIT=0
 NO_BUILD=0
 NO_UP=0
 ENV_FILE=""
@@ -101,6 +107,9 @@ while [[ $# -gt 0 ]]; do
     --p7-group-cover) P7_GROUP_COVER=1; shift ;;
     --p7-pagination) P7_PAGINATION=1; shift ;;
     --p7-admin) P7_ADMIN=1; shift ;;
+    --iter1-tags) ITER1_TAGS=1; shift ;;
+    --iter1-download-url) ITER1_DOWNLOAD_URL=1; shift ;;
+    --iter1-studio-edit) ITER1_STUDIO_EDIT=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --no-up) NO_UP=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -196,6 +205,9 @@ echo "P7_PAGINATION=$P7_PAGINATION"
 echo "P7_ADMIN=$P7_ADMIN"
 echo "P7_ALL=$P7_ALL"
 echo "P0_P7=$P0_P7"
+echo "ITER1_TAGS=$ITER1_TAGS"
+echo "ITER1_DOWNLOAD_URL=$ITER1_DOWNLOAD_URL"
+echo "ITER1_STUDIO_EDIT=$ITER1_STUDIO_EDIT"
 
 ADMIN_LOGIN_EMAIL="${ADMIN_LOGIN_EMAIL:-$(env_file_value ADMIN_LOGIN_EMAIL)}"
 ADMIN_LOGIN_PASSWORD="${ADMIN_LOGIN_PASSWORD:-$(env_file_value ADMIN_LOGIN_PASSWORD)}"
@@ -251,6 +263,17 @@ if [[ "$P2_WATCH_GROUPS" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_P2_WATCH_VIDEO_GROUPS=1")
 fi
 
+if [[ "$ITER1_TAGS" == "1" ]]; then
+  if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
+    echo "❌ --iter1-tags requires AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
+    exit 1
+  fi
+fi
+
+if [[ "$ITER1_STUDIO_EDIT" == "1" ]]; then
+  P3_STUDIO_EDIT=1
+fi
+
 if [[ "$P3_STUDIO" == "1" || "$P3_STUDIO_STATUS_FILTER" == "1" || "$P3_STUDIO_EDIT" == "1" || "$P3_LIBRARY_META" == "1" || "$P3_LIBRARY_CLEAR_WATCH_LATER" == "1" ]]; then
   if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
     echo "❌ P3 gates require AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
@@ -295,6 +318,13 @@ if [[ "$P7_ADMIN" == "1" ]]; then
     exit 1
   fi
   smoke_env_args+=(-e "EXPECT_P7_ADMIN=1")
+fi
+
+if [[ "$ITER1_TAGS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER1_TAGS=1")
+fi
+if [[ "$ITER1_DOWNLOAD_URL" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER1_DOWNLOAD_URL=1")
 fi
 
 if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" || "$P7_ADMIN" == "1" ) ]]; then
