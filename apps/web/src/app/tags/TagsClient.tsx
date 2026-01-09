@@ -9,6 +9,8 @@ import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useHybridList } from "@/lib/hybridList";
 import { extractTagItems, type TagListItem } from "@/lib/tagModels";
 
+type TagSort = "popular" | "az";
+
 function buildQueryString(params: Record<string, string | null | undefined>) {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
@@ -19,20 +21,27 @@ function buildQueryString(params: Record<string, string | null | undefined>) {
   return qs ? `?${qs}` : "";
 }
 
+function parseTagSort(raw: string | null | undefined): TagSort {
+  const v = (raw ?? "").trim().toLowerCase();
+  return v === "az" ? "az" : "popular";
+}
+
 export default function TagsClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
   const q = (searchParams.get("q") ?? "").trim();
+  const sort: TagSort = useMemo(() => parseTagSort(searchParams.get("sort")), [searchParams]);
   const baseQuery = useMemo(() => {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
+    if (sort !== "popular") params.set("sort", sort);
     return params.toString();
-  }, [q]);
+  }, [q, sort]);
 
   const list = useHybridList<TagListItem>({
     enabled: true,
-    key: `tags:${q}`,
+    key: `tags:${q}:${sort}`,
     endpoint: "/v1/tags",
     baseQuery,
     pageSize: 60,
@@ -44,9 +53,14 @@ export default function TagsClient() {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const applyQ = useCallback(
-    (nextQ: string) => {
+    (nextQ: string, nextSort: TagSort) => {
       const trimmed = nextQ.trim();
-      router.replace(`/tags${buildQueryString({ q: trimmed ? trimmed : null })}`);
+      router.replace(
+        `/tags${buildQueryString({
+          q: trimmed ? trimmed : null,
+          sort: nextSort !== "popular" ? nextSort : null,
+        })}`,
+      );
     },
     [router],
   );
@@ -54,9 +68,9 @@ export default function TagsClient() {
   const onSubmit = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      applyQ(inputRef.current?.value ?? "");
+      applyQ(inputRef.current?.value ?? "", sort);
     },
-    [applyQ],
+    [applyQ, sort],
   );
 
   const items = list.items;
@@ -70,12 +84,42 @@ export default function TagsClient() {
             Browse popular tags to discover published videos.
           </p>
         </div>
-        <Link
-          href="/"
-          className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-        >
-          Back to Browse
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
+            {[
+              { key: "popular" as const, label: "Popular" },
+              { key: "az" as const, label: "A–Z" },
+            ].map((opt) => {
+              const active = sort === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => applyQ(q, opt.key)}
+                  className={
+                    active
+                      ? cx(
+                          ui.button.base,
+                          ui.button.secondary,
+                          ui.button.sm,
+                          "bg-background shadow-sm",
+                        )
+                      : cx(ui.button.base, ui.button.ghost, ui.button.sm)
+                  }
+                  aria-pressed={active}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          <Link
+            href="/"
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+          >
+            Back to Browse
+          </Link>
+        </div>
       </div>
 
       <form onSubmit={onSubmit} className="flex flex-wrap items-center gap-2">
@@ -160,4 +204,3 @@ export default function TagsClient() {
     </div>
   );
 }
-
