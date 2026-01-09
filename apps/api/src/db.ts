@@ -267,6 +267,28 @@ export async function migrate(pool: pg.Pool): Promise<void> {
     );
   `);
 
+  // Iter-3 (F033): structured chapters
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS video_chapters (
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      t_seconds integer NOT NULL,
+      title text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (video_id, t_seconds)
+    );
+  `);
+
+  // Iter-3 (F039/F040): featured items curation
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS featured_items (
+      kind text NOT NULL,
+      target_id uuid NOT NULL,
+      position integer NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (kind, target_id)
+    );
+  `);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS video_uploads_video_id_idx ON video_uploads(video_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_at_idx ON videos(created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_status_idx ON videos(status);`);
@@ -289,6 +311,8 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS video_storyboard_items_video_id_idx ON video_storyboard_items(video_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS user_followed_tags_user_created_idx ON user_followed_tags(user_id, created_at DESC, tag ASC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS admin_audit_log_created_idx ON admin_audit_log(created_at DESC, id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS video_chapters_video_id_idx ON video_chapters(video_id, t_seconds ASC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS featured_items_kind_position_idx ON featured_items(kind, position ASC, created_at DESC, target_id);`);
 }
 
 export async function postgresOk(pool: pg.Pool): Promise<boolean> {

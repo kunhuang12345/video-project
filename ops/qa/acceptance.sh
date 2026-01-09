@@ -45,6 +45,14 @@ Optional:
   --iter2-followed-tags Enable Iter-2 followed tags API gate in smoke (PUT/DELETE/GET /v1/me/followed-tags).
   --iter2-channel-profile Enable Iter-2 channel bio/links API gate in smoke (PATCH /v1/profile/me bio/links + GET /v1/users/:id includes fields).
   --iter2-audit-log Enable Iter-2 admin audit log API gate in smoke (GET /v1/admin/audit-log).
+  --iter3-chapters Enable Iter-3 chapters API gate in smoke (GET/PUT /v1/me/videos/:id/chapters + public GET /v1/videos/:id/chapters).
+  --iter3-suggest Enable Iter-3 search suggest API gate in smoke (GET /v1/search/suggest?q=...).
+  --iter3-tags-sort Enable Iter-3 tags sort API gate in smoke (GET /v1/tags?sort=popular|az + cursor binding).
+  --iter3-tag-creators Enable Iter-3 tag creators aggregation gate in smoke (GET /v1/tags/:tag/creators).
+  --iter3-user-top-tags Enable Iter-3 user top tags aggregation gate in smoke (GET /v1/users/:id/top-tags).
+  --iter3-featured Enable Iter-3 featured shelf API gate in smoke (GET /v1/featured).
+  --iter3-admin-featured Enable Iter-3 featured admin API gate in smoke (GET/PUT /v1/admin/featured).
+  --iter3-playlists Enable Iter-3 playlists rule gate in smoke (allow saving published non-owned videos into groups).
   --no-build     Skip --build on bring-up.
   --no-up        Skip bring-up (assume stack already running; script will not start/modify services).
 
@@ -85,6 +93,14 @@ ITER2_SEARCH_FILTERS=0
 ITER2_FOLLOWED_TAGS=0
 ITER2_CHANNEL_PROFILE=0
 ITER2_AUDIT_LOG=0
+ITER3_CHAPTERS=0
+ITER3_SUGGEST=0
+ITER3_TAGS_SORT=0
+ITER3_TAG_CREATORS=0
+ITER3_USER_TOP_TAGS=0
+ITER3_FEATURED=0
+ITER3_ADMIN_FEATURED=0
+ITER3_PLAYLISTS=0
 NO_BUILD=0
 NO_UP=0
 ENV_FILE=""
@@ -137,6 +153,14 @@ while [[ $# -gt 0 ]]; do
     --iter2-followed-tags) ITER2_FOLLOWED_TAGS=1; shift ;;
     --iter2-channel-profile) ITER2_CHANNEL_PROFILE=1; shift ;;
     --iter2-audit-log) ITER2_AUDIT_LOG=1; shift ;;
+    --iter3-chapters) ITER3_CHAPTERS=1; shift ;;
+    --iter3-suggest) ITER3_SUGGEST=1; shift ;;
+    --iter3-tags-sort) ITER3_TAGS_SORT=1; shift ;;
+    --iter3-tag-creators) ITER3_TAG_CREATORS=1; shift ;;
+    --iter3-user-top-tags) ITER3_USER_TOP_TAGS=1; shift ;;
+    --iter3-featured) ITER3_FEATURED=1; shift ;;
+    --iter3-admin-featured) ITER3_ADMIN_FEATURED=1; shift ;;
+    --iter3-playlists) ITER3_PLAYLISTS=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --no-up) NO_UP=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -413,6 +437,30 @@ if [[ "$ITER2_CHANNEL_PROFILE" == "1" ]]; then
 fi
 if [[ "$ITER2_AUDIT_LOG" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_ITER2_AUDIT_LOG=1")
+fi
+if [[ "$ITER3_CHAPTERS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER3_CHAPTERS=1")
+fi
+if [[ "$ITER3_SUGGEST" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER3_SUGGEST=1")
+fi
+if [[ "$ITER3_TAGS_SORT" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER3_TAGS_SORT=1")
+fi
+if [[ "$ITER3_TAG_CREATORS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER3_TAG_CREATORS=1")
+fi
+if [[ "$ITER3_USER_TOP_TAGS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER3_USER_TOP_TAGS=1")
+fi
+if [[ "$ITER3_FEATURED" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER3_FEATURED=1")
+fi
+if [[ "$ITER3_ADMIN_FEATURED" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER3_ADMIN_FEATURED=1")
+fi
+if [[ "$ITER3_PLAYLISTS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER3_PLAYLISTS=1")
 fi
 
 if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" || "$P7_ADMIN" == "1" ) ]]; then

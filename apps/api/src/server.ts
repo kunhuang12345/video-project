@@ -568,6 +568,35 @@ export function buildServer(deps: AppDeps) {
 	    });
 	  });
 
+	  // Iter-3 (F038): user top-tags aggregation (published-only).
+	  app.get("/v1/users/:userId/top-tags", async (req, reply) => {
+	    const { userId } = userIdParamsSchema.parse(req.params);
+	    const query = z
+	      .object({ limit: z.coerce.number().int().positive().optional() })
+	      .passthrough()
+	      .parse(req.query ?? {});
+	    const limit = Math.min(query.limit ?? 8, 50);
+
+	    const { rowCount } = await deps.pool.query(`SELECT 1 FROM users WHERE id = $1 LIMIT 1`, [userId]);
+	    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+
+	    const { rows } = await deps.pool.query<{ tag: string; published_video_count: number }>(
+	      `
+	        SELECT vt.tag, COUNT(*)::int AS published_video_count
+	        FROM videos v
+	        JOIN video_tags vt ON vt.video_id = v.id
+	        WHERE v.created_by_user_id = $1 AND v.status = 'published'
+	        GROUP BY vt.tag
+	        ORDER BY published_video_count DESC, vt.tag ASC
+	        LIMIT $2
+	      `,
+	      [userId, limit]
+	    );
+
+	    const items = rows.map((r) => ({ tag: r.tag, publishedVideoCount: r.published_video_count }));
+	    return reply.code(200).send({ items });
+	  });
+
 	  const profileLinkSchema = z.object({
 	    label: z.string().trim().min(1).max(50),
 	    url: z
@@ -1105,15 +1134,17 @@ export function buildServer(deps: AppDeps) {
 	    .object({
 	      limit: z.coerce.number().int().positive().optional(),
 	      cursor: z.string().min(1).optional(),
-	      q: z.string().trim().min(1).max(200).optional()
+	      q: z.string().trim().min(1).max(200).optional(),
+	      sort: z.enum(["popular", "az"]).optional()
 	    })
 	    .passthrough();
 
 	  const tagsCursorSchema = z.object({
 	    v: z.literal(1),
 	    t: z.literal("tags"),
-	    publishedVideoCount: z.number().int().nonnegative(),
 	    tag: z.string().min(1).max(24),
+	    sort: z.enum(["popular", "az"]),
+	    publishedVideoCount: z.number().int().nonnegative().optional(),
 	    q: z.string().optional()
 	  });
 
@@ -1127,6 +1158,21 @@ export function buildServer(deps: AppDeps) {
 	    const json = Buffer.from(raw, "base64url").toString("utf8");
 	    return tagsCursorSchema.parse(JSON.parse(json) as unknown);
 	  }
+
+	  const chaptersItemSchema = z.object({
+	    tSeconds: z.coerce.number().int().nonnegative(),
+	    title: z.string().trim().min(1).max(80)
+	  });
+
+	  const chaptersBodySchema = z.object({
+	    items: z.array(chaptersItemSchema).max(100)
+	  });
+
+	  const searchSuggestQuerySchema = z
+	    .object({
+	      q: z.string().trim().min(1).max(200)
+	    })
+	    .passthrough();
 
 	  const meVideosQuerySchema = z
 	    .object({
@@ -1377,6 +1423,80 @@ export function buildServer(deps: AppDeps) {
 	    }
 
 	    return reply.code(200).send({ ok: true, videoId, title: outTitle, description: outDescription, tags: outTags });
+	  });
+
+	  // Iter-3 (F033): structured chapters (owner/admin only).
+	  app.get("/v1/me/videos/:videoId/chapters", async (req, reply) => {
+	    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+	    if (!user) return;
+
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
+
+	    const { rows: videoRows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+	      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+	      [videoId]
+	    );
+	    const video = videoRows[0];
+	    if (!video) return reply.code(404).send({ error: "NOT_FOUND" });
+	    if (!user.isAdmin && video.created_by_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
+
+	    const { rows } = await deps.pool.query<{ t_seconds: number; title: string }>(
+	      `
+	        SELECT t_seconds, title
+	        FROM video_chapters
+	        WHERE video_id = $1
+	        ORDER BY t_seconds ASC
+	      `,
+	      [videoId]
+	    );
+
+	    const items = rows.map((r) => ({ tSeconds: r.t_seconds, title: r.title }));
+	    return reply.code(200).send({ items });
+	  });
+
+	  app.put("/v1/me/videos/:videoId/chapters", async (req, reply) => {
+	    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+	    if (!user) return;
+
+	    const { videoId } = videoIdParamsSchema.parse(req.params);
+	    const body = chaptersBodySchema.parse(req.body ?? {});
+
+	    let prev = -1;
+	    for (const it of body.items) {
+	      if (it.tSeconds <= prev) return reply.code(400).send({ error: "BAD_REQUEST" });
+	      prev = it.tSeconds;
+	    }
+
+	    const { rows: videoRows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+	      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+	      [videoId]
+	    );
+	    const video = videoRows[0];
+	    if (!video) return reply.code(404).send({ error: "NOT_FOUND" });
+	    if (!user.isAdmin && video.created_by_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
+
+	    const tSeconds = body.items.map((it) => it.tSeconds);
+	    const titles = body.items.map((it) => it.title);
+
+	    await deps.pool.query("BEGIN");
+	    try {
+	      await deps.pool.query(`DELETE FROM video_chapters WHERE video_id = $1`, [videoId]);
+	      if (body.items.length > 0) {
+	        await deps.pool.query(
+	          `
+	            INSERT INTO video_chapters (video_id, t_seconds, title)
+	            SELECT $1, * FROM unnest($2::int[], $3::text[])
+	          `,
+	          [videoId, tSeconds, titles]
+	        );
+	      }
+	      await deps.pool.query("COMMIT");
+	    } catch (err) {
+	      await deps.pool.query("ROLLBACK");
+	      throw err;
+	    }
+
+	    return reply.code(200).send({ ok: true });
 	  });
 
 		  app.get("/v1/videos", async (req, reply) => {
@@ -1651,6 +1771,7 @@ export function buildServer(deps: AppDeps) {
 		    const q = query.q?.trim();
 		    const qNorm = q ? q.toLowerCase() : undefined;
 		    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+		    const sort = query.sort ?? "popular";
 
 		    let cursorPublishedVideoCount: number | null = null;
 		    let cursorTag: string | null = null;
@@ -1662,12 +1783,18 @@ export function buildServer(deps: AppDeps) {
 		          return null;
 		        }
 		      })();
-		      if (!decoded || decoded.q !== qNorm) {
+		      const cursorSort =
+		        decoded && typeof decoded === "object" && "sort" in decoded ? (decoded as { sort?: unknown }).sort : undefined;
+		      if (!decoded || decoded.q !== qNorm || (cursorSort ?? "popular") !== sort) {
 		        badCursor(reply);
 		        return;
 		      }
-		      cursorPublishedVideoCount = decoded.publishedVideoCount;
 		      cursorTag = decoded.tag;
+		      cursorPublishedVideoCount = typeof decoded.publishedVideoCount === "number" ? decoded.publishedVideoCount : null;
+		      if (sort === "popular" && cursorPublishedVideoCount === null) {
+		        badCursor(reply);
+		        return;
+		      }
 		    }
 
 		    const params: Array<string | number> = [];
@@ -1678,9 +1805,14 @@ export function buildServer(deps: AppDeps) {
 		    }
 
 		    let outerWhere = "";
-		    if (cursorPublishedVideoCount !== null && cursorTag !== null) {
-		      params.push(cursorPublishedVideoCount, cursorTag);
-		      outerWhere = `WHERE (published_video_count < $${params.length - 1} OR (published_video_count = $${params.length - 1} AND tag > $${params.length}))`;
+		    if (cursorTag !== null) {
+		      if (sort === "popular") {
+		        params.push(cursorPublishedVideoCount as number, cursorTag);
+		        outerWhere = `WHERE (published_video_count < $${params.length - 1} OR (published_video_count = $${params.length - 1} AND tag > $${params.length}))`;
+		      } else {
+		        params.push(cursorTag);
+		        outerWhere = `WHERE tag > $${params.length}`;
+		      }
 		    }
 
 		    params.push(limit);
@@ -1696,7 +1828,7 @@ export function buildServer(deps: AppDeps) {
 		        SELECT tag, published_video_count
 		        FROM tag_counts
 		        ${outerWhere}
-		        ORDER BY published_video_count DESC, tag ASC
+		        ORDER BY ${sort === "az" ? "tag ASC" : "published_video_count DESC, tag ASC"}
 		        LIMIT $${params.length} + 1
 		      `,
 		      params
@@ -1708,14 +1840,360 @@ export function buildServer(deps: AppDeps) {
 		      ? encodeTagsCursor({
 		          v: 1,
 		          t: "tags",
-		          publishedVideoCount: last.published_video_count,
 		          tag: last.tag,
+		          sort,
+		          publishedVideoCount: sort === "popular" ? last.published_video_count : undefined,
 		          q: qNorm
 		        })
 		      : null;
 
 		    const items = page.map((r) => ({ tag: r.tag, publishedVideoCount: r.published_video_count }));
 		    return reply.code(200).send({ items, nextCursor });
+		  });
+
+		  // Iter-3 (F035): search typeahead suggestions (published-only).
+		  app.get("/v1/search/suggest", async (req, reply) => {
+		    const query = searchSuggestQuerySchema.parse(req.query ?? {});
+		    const q = query.q.trim();
+		    const like = `%${q}%`;
+
+		    const [tagsRes, channelsRes, videosRes] = await Promise.all([
+		      deps.pool.query<{ tag: string; published_video_count: number }>(
+		        `
+		          SELECT vt.tag, COUNT(*)::int AS published_video_count
+		          FROM video_tags vt
+		          JOIN videos v ON v.id = vt.video_id
+		          WHERE v.status = 'published' AND vt.tag ILIKE $1
+		          GROUP BY vt.tag
+		          ORDER BY published_video_count DESC, vt.tag ASC
+		          LIMIT 8
+		        `,
+		        [like]
+		      ),
+		      deps.pool.query<{
+		        id: string;
+		        display_name: string | null;
+		        avatar_bucket: string | null;
+		        avatar_object_key: string | null;
+		        avatar_content_type: string | null;
+		      }>(
+		        `
+		          SELECT u.id, u.display_name, u.avatar_bucket, u.avatar_object_key, u.avatar_content_type
+		          FROM users u
+		          WHERE u.display_name ILIKE $1
+		            AND EXISTS (SELECT 1 FROM videos v WHERE v.created_by_user_id = u.id AND v.status = 'published')
+		          ORDER BY u.display_name ASC NULLS LAST, u.id ASC
+		          LIMIT 8
+		        `,
+		        [like]
+		      ),
+		      deps.pool.query<{
+		        id: string;
+		        title: string;
+		        thumb_bucket: string | null;
+		        thumb_object_key: string | null;
+		        thumb_content_type: string | null;
+		      }>(
+		        `
+		          SELECT v.id, v.title, t.bucket AS thumb_bucket, t.object_key AS thumb_object_key, t.content_type AS thumb_content_type
+		          FROM videos v
+		          LEFT JOIN video_thumbnails t ON t.video_id = v.id
+		          WHERE v.status = 'published' AND v.title ILIKE $1
+		          ORDER BY v.created_at DESC, v.id DESC
+		          LIMIT 8
+		        `,
+		        [like]
+		      )
+		    ]);
+
+		    const tags = tagsRes.rows.map((r) => ({ tag: r.tag, publishedVideoCount: r.published_video_count }));
+		    const channels = await Promise.all(
+		      channelsRes.rows.map(async (r) => ({
+		        userId: r.id,
+		        displayName: displayNameOrShortId(r.display_name, r.id),
+		        avatarUrl: await buildAvatarUrl({ bucket: r.avatar_bucket, objectKey: r.avatar_object_key, contentType: r.avatar_content_type })
+		      }))
+		    );
+		    const videos = await Promise.all(
+		      videosRes.rows.map(async (r) => ({
+		        videoId: r.id,
+		        title: r.title,
+		        thumbnailUrl: await buildThumbnailUrl({
+		          bucket: r.thumb_bucket,
+		          objectKey: r.thumb_object_key,
+		          contentType: r.thumb_content_type
+		        })
+		      }))
+		    );
+
+		    return reply.code(200).send({ tags, channels, videos });
+		  });
+
+		  // Iter-3 (F037): tag creators aggregation (published-only).
+		  app.get("/v1/tags/:tag/creators", async (req, reply) => {
+		    const { tag } = tagParamsSchema.parse(req.params);
+		    const query = z
+		      .object({ limit: z.coerce.number().int().positive().optional() })
+		      .passthrough()
+		      .parse(req.query ?? {});
+		    const limit = Math.min(query.limit ?? 20, 100);
+
+		    const { rows } = await deps.pool.query<{
+		      user_id: string;
+		      display_name: string | null;
+		      avatar_bucket: string | null;
+		      avatar_object_key: string | null;
+		      avatar_content_type: string | null;
+		      published_video_count: number;
+		    }>(
+		      `
+		        SELECT
+		          v.created_by_user_id AS user_id,
+		          u.display_name,
+		          u.avatar_bucket,
+		          u.avatar_object_key,
+		          u.avatar_content_type,
+		          COUNT(*)::int AS published_video_count
+		        FROM video_tags vt
+		        JOIN videos v ON v.id = vt.video_id
+		        JOIN users u ON u.id = v.created_by_user_id
+		        WHERE vt.tag = $1 AND v.status = 'published' AND v.created_by_user_id IS NOT NULL
+		        GROUP BY v.created_by_user_id, u.display_name, u.avatar_bucket, u.avatar_object_key, u.avatar_content_type
+		        ORDER BY published_video_count DESC, user_id ASC
+		        LIMIT $2
+		      `,
+		      [tag, limit]
+		    );
+
+		    const items = await Promise.all(
+		      rows.map(async (r) => ({
+		        userId: r.user_id,
+		        displayName: displayNameOrShortId(r.display_name, r.user_id),
+		        avatarUrl: await buildAvatarUrl({ bucket: r.avatar_bucket, objectKey: r.avatar_object_key, contentType: r.avatar_content_type }),
+		        publishedVideoCount: r.published_video_count
+		      }))
+		    );
+		    return reply.code(200).send({ items });
+		  });
+
+		  // Iter-3 (F039): featured shelf (published-only).
+		  app.get("/v1/featured", async (_req, reply) => {
+		    const [videosRes, groupsRes] = await Promise.all([
+		      deps.pool.query<VideoListRow>(
+		        `
+		          SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+		                 t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+		                 COALESCE(vt.tags, '{}') as tags,
+		                 u.id as creator_user_id,
+		                 u.display_name as creator_display_name,
+		                 u.avatar_bucket as creator_avatar_bucket,
+		                 u.avatar_object_key as creator_avatar_object_key,
+		                 u.avatar_content_type as creator_avatar_content_type
+		          FROM featured_items fi
+		          JOIN videos v ON v.id = fi.target_id
+		          LEFT JOIN video_thumbnails t ON t.video_id = v.id
+		          LEFT JOIN LATERAL (
+		            SELECT array_agg(tag ORDER BY tag) AS tags
+		            FROM video_tags vt
+		            WHERE vt.video_id = v.id
+		          ) vt ON TRUE
+		          LEFT JOIN users u ON u.id = v.created_by_user_id
+		          WHERE fi.kind = 'video' AND v.status = 'published'
+		          ORDER BY fi.position ASC, fi.created_at DESC, v.id ASC
+		          LIMIT 200
+		        `
+		      ),
+		      deps.pool.query<{
+		        id: string;
+		        name: string;
+		        published_count: number;
+		        cover_bucket: string | null;
+		        cover_object_key: string | null;
+		        cover_content_type: string | null;
+		      }>(
+		        `
+		          SELECT
+		            g.id,
+		            g.name,
+		            pub.published_count::int AS published_count,
+		            COALESCE(vt_selected.bucket, vt_fallback.bucket) AS cover_bucket,
+		            COALESCE(vt_selected.object_key, vt_fallback.object_key) AS cover_object_key,
+		            COALESCE(vt_selected.content_type, vt_fallback.content_type) AS cover_content_type
+		          FROM featured_items fi
+		          JOIN groups g ON g.id = fi.target_id
+		          JOIN LATERAL (
+		            SELECT COUNT(*) AS published_count
+		            FROM group_videos gv
+		            JOIN videos v ON v.id = gv.video_id
+		            WHERE gv.group_id = g.id AND v.status = 'published'
+		          ) pub ON TRUE
+		          LEFT JOIN LATERAL (
+		            SELECT v.id AS cover_video_id
+		            FROM group_videos gv
+		            JOIN videos v ON v.id = gv.video_id
+		            WHERE gv.group_id = g.id AND g.cover_video_id IS NOT NULL AND v.id = g.cover_video_id AND v.status = 'published'
+		            LIMIT 1
+		          ) selected_cover ON TRUE
+		          LEFT JOIN video_thumbnails vt_selected ON vt_selected.video_id = selected_cover.cover_video_id
+		          LEFT JOIN LATERAL (
+		            SELECT v.id AS cover_video_id
+		            FROM group_videos gv
+		            JOIN videos v ON v.id = gv.video_id
+		            WHERE gv.group_id = g.id AND v.status = 'published'
+		            ORDER BY gv.created_at ASC, v.id ASC
+		            LIMIT 1
+		          ) fallback_cover ON TRUE
+		          LEFT JOIN video_thumbnails vt_fallback ON vt_fallback.video_id = fallback_cover.cover_video_id
+		          WHERE fi.kind = 'group' AND pub.published_count > 0
+		          ORDER BY fi.position ASC, fi.created_at DESC, g.id ASC
+		          LIMIT 200
+		        `
+		      )
+		    ]);
+
+		    const videos = await Promise.all(videosRes.rows.map((r) => buildVideoListItem(r)));
+		    const groups = await Promise.all(
+		      groupsRes.rows.map(async (r) => ({
+		        groupId: r.id,
+		        name: r.name,
+		        videoCount: r.published_count,
+		        coverThumbnailUrl: await buildThumbnailUrl({
+		          bucket: r.cover_bucket,
+		          objectKey: r.cover_object_key,
+		          contentType: r.cover_content_type
+		        })
+		      }))
+		    );
+
+		    return reply.code(200).send({ videos, groups });
+		  });
+
+		  // Iter-3 (F040): featured manager endpoints (bearer-admin only).
+		  app.get("/v1/admin/featured", async (req, reply) => {
+		    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+		    const [videosRes, groupsRes] = await Promise.all([
+		      deps.pool.query<{ video_id: string; position: number }>(
+		        `
+		          SELECT fi.target_id AS video_id, fi.position
+		          FROM featured_items fi
+		          JOIN videos v ON v.id = fi.target_id
+		          WHERE fi.kind = 'video' AND v.status = 'published'
+		          ORDER BY fi.position ASC, fi.created_at DESC, fi.target_id ASC
+		        `
+		      ),
+		      deps.pool.query<{ group_id: string; position: number }>(
+		        `
+		          SELECT fi.target_id AS group_id, fi.position
+		          FROM featured_items fi
+		          JOIN groups g ON g.id = fi.target_id
+		          WHERE fi.kind = 'group'
+		            AND EXISTS (
+		              SELECT 1
+		              FROM group_videos gv
+		              JOIN videos v ON v.id = gv.video_id
+		              WHERE gv.group_id = g.id AND v.status = 'published'
+		            )
+		          ORDER BY fi.position ASC, fi.created_at DESC, fi.target_id ASC
+		        `
+		      )
+		    ]);
+
+		    const videos = videosRes.rows.map((r) => ({ videoId: r.video_id, position: r.position }));
+		    const groups = groupsRes.rows.map((r) => ({ groupId: r.group_id, position: r.position }));
+		    return reply.code(200).send({ videos, groups });
+		  });
+
+		  app.put("/v1/admin/featured", async (req, reply) => {
+		    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
+
+		    const body = z
+		      .object({
+		        videos: z.array(z.object({ videoId: z.string().uuid(), position: z.coerce.number().int() })).optional(),
+		        groups: z.array(z.object({ groupId: z.string().uuid(), position: z.coerce.number().int() })).optional()
+		      })
+		      .passthrough()
+		      .parse(req.body ?? {});
+
+		    const videos = body.videos ?? [];
+		    const groups = body.groups ?? [];
+
+		    const videoIdSet = new Set(videos.map((v) => v.videoId));
+		    if (videoIdSet.size !== videos.length) return reply.code(400).send({ error: "BAD_REQUEST" });
+		    const groupIdSet = new Set(groups.map((g) => g.groupId));
+		    if (groupIdSet.size !== groups.length) return reply.code(400).send({ error: "BAD_REQUEST" });
+
+		    if (videos.length > 0) {
+		      const { rows } = await deps.pool.query<{ id: string; status: string }>(
+		        `SELECT id, status FROM videos WHERE id = ANY($1::uuid[])`,
+		        [videos.map((v) => v.videoId)]
+		      );
+		      const byId = new Map(rows.map((r) => [r.id, r.status]));
+		      if (byId.size !== videos.length) return reply.code(404).send({ error: "NOT_FOUND" });
+		      for (const v of videos) {
+		        if (byId.get(v.videoId) !== "published") return reply.code(400).send({ error: "BAD_REQUEST" });
+		      }
+		    }
+
+		    if (groups.length > 0) {
+		      const ids = groups.map((g) => g.groupId);
+		      const { rows: existRows } = await deps.pool.query<{ id: string }>(`SELECT id FROM groups WHERE id = ANY($1::uuid[])`, [ids]);
+		      if (existRows.length !== groups.length) return reply.code(404).send({ error: "NOT_FOUND" });
+
+		      const { rows: okRows } = await deps.pool.query<{ id: string }>(
+		        `
+		          SELECT g.id
+		          FROM groups g
+		          WHERE g.id = ANY($1::uuid[])
+		            AND EXISTS (
+		              SELECT 1
+		              FROM group_videos gv
+		              JOIN videos v ON v.id = gv.video_id
+		              WHERE gv.group_id = g.id AND v.status = 'published'
+		            )
+		        `,
+		        [ids]
+		      );
+		      if (okRows.length !== groups.length) return reply.code(400).send({ error: "BAD_REQUEST" });
+		    }
+
+		    await deps.pool.query("BEGIN");
+		    try {
+		      await deps.pool.query(`DELETE FROM featured_items`);
+
+		      if (videos.length > 0) {
+		        const ids = videos.map((v) => v.videoId);
+		        const positions = videos.map((v) => v.position);
+		        await deps.pool.query(
+		          `
+		            INSERT INTO featured_items (kind, target_id, position)
+		            SELECT 'video', x.id, x.position
+		            FROM unnest($1::uuid[], $2::int[]) AS x(id, position)
+		          `,
+		          [ids, positions]
+		        );
+		      }
+
+		      if (groups.length > 0) {
+		        const ids = groups.map((g) => g.groupId);
+		        const positions = groups.map((g) => g.position);
+		        await deps.pool.query(
+		          `
+		            INSERT INTO featured_items (kind, target_id, position)
+		            SELECT 'group', x.id, x.position
+		            FROM unnest($1::uuid[], $2::int[]) AS x(id, position)
+		          `,
+		          [ids, positions]
+		        );
+		      }
+
+		      await deps.pool.query("COMMIT");
+		    } catch (err) {
+		      await deps.pool.query("ROLLBACK");
+		      throw err;
+		    }
+
+		    return reply.code(200).send({ ok: true });
 		  });
 
 		  // Iter-2 (F026): followed tags (user-scoped).
@@ -2459,6 +2937,35 @@ export function buildServer(deps: AppDeps) {
 		    }
 
 		    return reply.code(200).send({ ok: true });
+		  });
+
+		  // Iter-3 (F033): public chapters (published-only; owner/admin override).
+		  app.get("/v1/videos/:videoId/chapters", async (req, reply) => {
+		    const { videoId } = videoIdParamsSchema.parse(req.params);
+		    const viewer = await authenticate(req.headers as Record<string, unknown>);
+
+		    const { rows: videoRows } = await deps.pool.query<{ status: string; created_by_user_id: string | null }>(
+		      `SELECT status, created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+		      [videoId]
+		    );
+		    const video = videoRows[0];
+		    if (!video) return reply.code(404).send({ error: "NOT_FOUND" });
+
+		    const canRead = video.status === "published" || Boolean(viewer && (viewer.isAdmin || viewer.userId === video.created_by_user_id));
+		    if (!canRead) return reply.code(404).send({ error: "NOT_FOUND" });
+
+		    const { rows } = await deps.pool.query<{ t_seconds: number; title: string }>(
+		      `
+		        SELECT t_seconds, title
+		        FROM video_chapters
+		        WHERE video_id = $1
+		        ORDER BY t_seconds ASC
+		      `,
+		      [videoId]
+		    );
+
+		    const items = rows.map((r) => ({ tSeconds: r.t_seconds, title: r.title }));
+		    return reply.code(200).send({ items });
 		  });
 
 		  app.get("/v1/videos/:videoId/captions", async (req, reply) => {

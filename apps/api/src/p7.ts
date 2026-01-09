@@ -285,13 +285,16 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     if (!g) return reply.code(404).send({ error: "NOT_FOUND" });
     if (g.owner_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
 
-    const { rows: videoRows } = await deps.pool.query<{ created_by_user_id: string | null }>(
-      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+    const { rows: videoRows } = await deps.pool.query<{ created_by_user_id: string | null; status: string }>(
+      `SELECT created_by_user_id, status FROM videos WHERE id = $1 LIMIT 1`,
       [videoId]
     );
     const v = videoRows[0];
     if (!v) return reply.code(404).send({ error: "NOT_FOUND" });
-    if (v.created_by_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
+
+    const isOwner = v.created_by_user_id === user.userId;
+    const isPublished = v.status === "published";
+    if (!isOwner && !isPublished) return reply.code(403).send({ error: "FORBIDDEN" });
 
     await deps.pool.query(
       `

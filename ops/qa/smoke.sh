@@ -81,6 +81,16 @@ EXPECT_ITER2_FOLLOWED_TAGS="${EXPECT_ITER2_FOLLOWED_TAGS:-0}"
 EXPECT_ITER2_CHANNEL_PROFILE="${EXPECT_ITER2_CHANNEL_PROFILE:-0}"
 EXPECT_ITER2_AUDIT_LOG="${EXPECT_ITER2_AUDIT_LOG:-0}"
 
+# Iteration 3 opt-in gates (disabled by default).
+EXPECT_ITER3_CHAPTERS="${EXPECT_ITER3_CHAPTERS:-0}"
+EXPECT_ITER3_SUGGEST="${EXPECT_ITER3_SUGGEST:-0}"
+EXPECT_ITER3_TAGS_SORT="${EXPECT_ITER3_TAGS_SORT:-0}"
+EXPECT_ITER3_TAG_CREATORS="${EXPECT_ITER3_TAG_CREATORS:-0}"
+EXPECT_ITER3_USER_TOP_TAGS="${EXPECT_ITER3_USER_TOP_TAGS:-0}"
+EXPECT_ITER3_FEATURED="${EXPECT_ITER3_FEATURED:-0}"
+EXPECT_ITER3_ADMIN_FEATURED="${EXPECT_ITER3_ADMIN_FEATURED:-0}"
+EXPECT_ITER3_PLAYLISTS="${EXPECT_ITER3_PLAYLISTS:-0}"
+
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
@@ -349,6 +359,14 @@ echo "EXPECT_ITER2_SEARCH_FILTERS=${EXPECT_ITER2_SEARCH_FILTERS}"
 echo "EXPECT_ITER2_FOLLOWED_TAGS=${EXPECT_ITER2_FOLLOWED_TAGS}"
 echo "EXPECT_ITER2_CHANNEL_PROFILE=${EXPECT_ITER2_CHANNEL_PROFILE}"
 echo "EXPECT_ITER2_AUDIT_LOG=${EXPECT_ITER2_AUDIT_LOG}"
+echo "EXPECT_ITER3_CHAPTERS=${EXPECT_ITER3_CHAPTERS}"
+echo "EXPECT_ITER3_SUGGEST=${EXPECT_ITER3_SUGGEST}"
+echo "EXPECT_ITER3_TAGS_SORT=${EXPECT_ITER3_TAGS_SORT}"
+echo "EXPECT_ITER3_TAG_CREATORS=${EXPECT_ITER3_TAG_CREATORS}"
+echo "EXPECT_ITER3_USER_TOP_TAGS=${EXPECT_ITER3_USER_TOP_TAGS}"
+echo "EXPECT_ITER3_FEATURED=${EXPECT_ITER3_FEATURED}"
+echo "EXPECT_ITER3_ADMIN_FEATURED=${EXPECT_ITER3_ADMIN_FEATURED}"
+echo "EXPECT_ITER3_PLAYLISTS=${EXPECT_ITER3_PLAYLISTS}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -1576,6 +1594,261 @@ if [ "${EXPECT_ITER2_AUDIT_LOG}" = "1" ]; then
     p7_expect_bad_cursor "iter2 audit-log bad cursor (x-admin-key fallback)" "${tmpdir}/iter2.audit.badcursor.json" \
       -H "x-admin-key: ${ADMIN_KEY}" "${API_BASE_URL}/v1/admin/audit-log?limit=2&cursor=${P7_BAD_CURSOR}"
   fi
+fi
+
+########################################
+# Iter-3 opt-in gates (API-only; no UI)
+########################################
+
+me_user_id_for_iter3() {
+  if [ -z "${auth_header}" ]; then
+    echo "❌ iter3 gate requires a user bearer token" >&2
+    return 1
+  fi
+  me_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/auth/me")" || return 1
+  uid="$(extract_json_string userId "${me_json}")"
+  if [ -z "${uid}" ]; then
+    echo "❌ iter3: could not extract userId from /v1/auth/me" >&2
+    echo "${me_json}" >&2
+    return 1
+  fi
+  printf '%s' "${uid}"
+}
+
+if [ "${EXPECT_ITER3_CHAPTERS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER3_CHAPTERS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  if [ -z "${admin_auth_header}" ] && ! ( [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ] ); then
+    echo "❌ EXPECT_ITER3_CHAPTERS=1 requires admin auth (bearer preferred; legacy: ADMIN_KEY if allowed)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-3 chapters (opt-in): GET/PUT /v1/me/videos/:id/chapters + public GET /v1/videos/:id/chapters"
+
+  vid="$(create_ready_video "qa-smoke-iter3-chapters-$(date +%s)")"
+
+  ok_put="$(http_code -X PUT "${API_BASE_URL}/v1/me/videos/${vid}/chapters" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"items":[{"tSeconds":0,"title":"Intro"},{"tSeconds":10,"title":"Part 1"},{"tSeconds":60,"title":"Outro"}]}')"
+  [ "${ok_put}" = "200" ] || { echo "❌ iter3 chapters: expected 200 for PUT, got ${ok_put}" >&2; exit 1; }
+
+  me_get="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/videos/${vid}/chapters")"
+  me_one_line="$(printf '%s' "${me_get}" | tr -d '\n')"
+  printf '%s' "${me_one_line}" | grep -q '"tSeconds":0' || { echo "❌ iter3 chapters: expected GET /me/... to include tSeconds" >&2; echo "${me_get}" >&2; exit 1; }
+
+  bad_put="$(http_code -X PUT "${API_BASE_URL}/v1/me/videos/${vid}/chapters" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"items":[{"tSeconds":10,"title":"B"},{"tSeconds":0,"title":"A"}]}')"
+  [ "${bad_put}" = "400" ] || { echo "❌ iter3 chapters: expected 400 for unsorted chapters, got ${bad_put}" >&2; exit 1; }
+
+  vid2="$(create_ready_video "qa-smoke-iter3-chapters-nonpub-$(date +%s)")"
+  nonpub_code="$(http_code "${API_BASE_URL}/v1/videos/${vid2}/chapters")"
+  [ "${nonpub_code}" = "404" ] || { echo "❌ iter3 chapters: expected 404 for non-published public chapters, got ${nonpub_code}" >&2; exit 1; }
+
+  admin_curl -X POST "${API_BASE_URL}/v1/videos/${vid}/publish" >/dev/null
+  pub_get="$(curl -fsS "${API_BASE_URL}/v1/videos/${vid}/chapters")"
+  pub_one_line="$(printf '%s' "${pub_get}" | tr -d '\n')"
+  printf '%s' "${pub_one_line}" | grep -q '"items"' || { echo "❌ iter3 chapters: expected public GET to include items" >&2; echo "${pub_get}" >&2; exit 1; }
+  printf '%s' "${pub_one_line}" | grep -q 'Intro' || { echo "❌ iter3 chapters: expected public GET to include chapter title" >&2; echo "${pub_get}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_ITER3_SUGGEST}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER3_SUGGEST=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-3 suggest (opt-in): GET /v1/search/suggest?q=... (published-only; invalid q -> 400)"
+
+  me_uid="$(me_user_id_for_iter3)"
+  suggest_stamp="$(date +%s)"
+  suggest_q="i3${suggest_stamp}"
+  suggest_tag="${suggest_q}"
+  suggest_title="iter3-suggest-${suggest_q}"
+  suggest_name="i3 channel ${suggest_q}"
+
+  profile_code="$(http_code -X PATCH "${API_BASE_URL}/v1/profile/me" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"displayName\":\"${suggest_name}\"}")"
+  case "${profile_code}" in
+    200|204) : ;;
+    *) echo "❌ iter3 suggest: expected 200/204 for PATCH /v1/profile/me, got ${profile_code}" >&2; exit 1 ;;
+  esac
+
+  video_patch_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/videos/${video_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"${suggest_title}\",\"tags\":[\"${suggest_tag}\"]}")"
+  case "${video_patch_code}" in
+    200|204) : ;;
+    *) echo "❌ iter3 suggest: expected 200/204 for PATCH /v1/me/videos/:id, got ${video_patch_code}" >&2; exit 1 ;;
+  esac
+
+  suggest_json="$(curl -fsS "${API_BASE_URL}/v1/search/suggest?q=${suggest_q}")"
+  one_line="$(printf '%s' "${suggest_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q "\"tag\":\"${suggest_tag}\"" || { echo "❌ iter3 suggest: expected tags[] to include ${suggest_tag}" >&2; echo "${suggest_json}" >&2; exit 1; }
+  printf '%s' "${one_line}" | grep -q "\"videoId\":\"${video_id}\"" || { echo "❌ iter3 suggest: expected videos[] to include videoId" >&2; echo "${suggest_json}" >&2; exit 1; }
+  printf '%s' "${one_line}" | grep -q "\"userId\":\"${me_uid}\"" || { echo "❌ iter3 suggest: expected channels[] to include userId" >&2; echo "${suggest_json}" >&2; exit 1; }
+
+  empty_code="$(http_code "${API_BASE_URL}/v1/search/suggest?q=")"
+  [ "${empty_code}" = "400" ] || { echo "❌ iter3 suggest: expected 400 for empty q, got ${empty_code}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_ITER3_TAGS_SORT}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER3_TAGS_SORT=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-3 tags sort (opt-in): GET /v1/tags?sort=popular|az (cursor binds to q+sort)"
+
+  stamp="$(date +%s)"
+  prefix="i3s${stamp}"
+  tag_a="${prefix}a"
+  tag_b="${prefix}b"
+
+  patch_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/videos/${video_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"tags\":[\"${tag_b}\",\"${tag_a}\"]}")"
+  case "${patch_code}" in
+    200|204) : ;;
+    *) echo "❌ iter3 tags sort: expected 200/204 for PATCH /v1/me/videos/:id (tags), got ${patch_code}" >&2; exit 1 ;;
+  esac
+
+  tags_json="$(curl -fsS "${API_BASE_URL}/v1/tags?limit=1&q=${prefix}&sort=az")"
+  one_line="$(printf '%s' "${tags_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q "\"tag\":\"${tag_a}\"" || { echo "❌ iter3 tags sort: expected az sort to return ${tag_a} first (filtered by q)" >&2; echo "${tags_json}" >&2; exit 1; }
+  cursor="$(extract_json_string nextCursor "${tags_json}")"
+  [ -n "${cursor}" ] || { echo "❌ iter3 tags sort: expected nextCursor" >&2; echo "${tags_json}" >&2; exit 1; }
+
+  p7_expect_bad_cursor "iter3 tags cursor mismatch sort" "${tmpdir}/iter3.tags.badcursor.json" \
+    "${API_BASE_URL}/v1/tags?limit=1&q=${prefix}&sort=popular&cursor=${cursor}"
+
+  invalid_sort_code="$(http_code "${API_BASE_URL}/v1/tags?sort=bad")"
+  [ "${invalid_sort_code}" = "400" ] || { echo "❌ iter3 tags sort: expected 400 for invalid sort, got ${invalid_sort_code}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_ITER3_TAG_CREATORS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER3_TAG_CREATORS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-3 tag creators (opt-in): GET /v1/tags/:tag/creators (published-only)"
+
+  me_uid="$(me_user_id_for_iter3)"
+  stamp="$(date +%s)"
+  tag="i3creators${stamp}"
+
+  patch_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/videos/${video_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"tags\":[\"${tag}\"]}")"
+  case "${patch_code}" in
+    200|204) : ;;
+    *) echo "❌ iter3 tag creators: expected 200/204 for PATCH /v1/me/videos/:id, got ${patch_code}" >&2; exit 1 ;;
+  esac
+
+  creators_json="$(curl -fsS "${API_BASE_URL}/v1/tags/${tag}/creators?limit=10")"
+  one_line="$(printf '%s' "${creators_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q "\"userId\":\"${me_uid}\"" || { echo "❌ iter3 tag creators: expected items[] to include current userId" >&2; echo "${creators_json}" >&2; exit 1; }
+
+  bad_limit_code="$(http_code "${API_BASE_URL}/v1/tags/${tag}/creators?limit=0")"
+  [ "${bad_limit_code}" = "400" ] || { echo "❌ iter3 tag creators: expected 400 for limit=0, got ${bad_limit_code}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_ITER3_USER_TOP_TAGS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER3_USER_TOP_TAGS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-3 user top-tags (opt-in): GET /v1/users/:id/top-tags (published-only)"
+
+  me_uid="$(me_user_id_for_iter3)"
+  stamp="$(date +%s)"
+  tag="i3toptags${stamp}"
+
+  patch_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/videos/${video_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"tags\":[\"${tag}\"]}")"
+  case "${patch_code}" in
+    200|204) : ;;
+    *) echo "❌ iter3 user top-tags: expected 200/204 for PATCH /v1/me/videos/:id, got ${patch_code}" >&2; exit 1 ;;
+  esac
+
+  top_json="$(curl -fsS "${API_BASE_URL}/v1/users/${me_uid}/top-tags?limit=50")"
+  one_line="$(printf '%s' "${top_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q "\"tag\":\"${tag}\"" || { echo "❌ iter3 user top-tags: expected items[] to include tag" >&2; echo "${top_json}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_ITER3_ADMIN_FEATURED}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER3_ADMIN_FEATURED=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  require_admin_bearer
+
+  echo "▶ Iter-3 admin featured (opt-in): GET/PUT /v1/admin/featured (bearer-admin only)"
+
+  group_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"qa-smoke-iter3-featured-${RANDOM}\"}")"
+  group_id="$(extract_json_string groupId "${group_json}")"
+  [ -n "${group_id}" ] || { echo "❌ iter3 admin featured: could not extract groupId" >&2; echo "${group_json}" >&2; exit 1; }
+
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${group_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+
+  admin_bearer_curl -X PUT "${API_BASE_URL}/v1/admin/featured" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"videos\":[{\"videoId\":\"${video_id}\",\"position\":0}],\"groups\":[{\"groupId\":\"${group_id}\",\"position\":0}]}" >/dev/null
+
+  admin_featured_json="$(admin_bearer_curl "${API_BASE_URL}/v1/admin/featured")"
+  one_line="$(printf '%s' "${admin_featured_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q "\"videoId\":\"${video_id}\"" || { echo "❌ iter3 admin featured: expected admin list to include videoId" >&2; echo "${admin_featured_json}" >&2; exit 1; }
+  printf '%s' "${one_line}" | grep -q "\"groupId\":\"${group_id}\"" || { echo "❌ iter3 admin featured: expected admin list to include groupId" >&2; echo "${admin_featured_json}" >&2; exit 1; }
+
+  bad_missing_code="$(admin_bearer_http_code "${API_BASE_URL}/v1/admin/featured" -X PUT \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"videos":[{"videoId":"00000000-0000-4000-8000-000000000099","position":0}],"groups":[]}')"
+  [ "${bad_missing_code}" = "404" ] || { echo "❌ iter3 admin featured: expected 404 for missing video id, got ${bad_missing_code}" >&2; exit 1; }
+
+  draft_vid="$(create_ready_video "qa-smoke-iter3-featured-draft-$(date +%s)")"
+  bad_unpub_code="$(admin_bearer_http_code "${API_BASE_URL}/v1/admin/featured" -X PUT \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"videos\":[{\"videoId\":\"${draft_vid}\",\"position\":0}],\"groups\":[]}")"
+  [ "${bad_unpub_code}" = "400" ] || { echo "❌ iter3 admin featured: expected 400 for non-published video, got ${bad_unpub_code}" >&2; exit 1; }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${group_id}" -H "${auth_header}" >/dev/null
+fi
+
+if [ "${EXPECT_ITER3_FEATURED}" = "1" ]; then
+  echo "▶ Iter-3 featured shelf (opt-in): GET /v1/featured returns videos+groups (published-only)"
+
+  featured_json="$(curl -fsS "${API_BASE_URL}/v1/featured")"
+  one_line="$(printf '%s' "${featured_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q '"videos"' || { echo "❌ iter3 featured: expected response to include videos" >&2; echo "${featured_json}" >&2; exit 1; }
+  printf '%s' "${one_line}" | grep -q '"groups"' || { echo "❌ iter3 featured: expected response to include groups" >&2; echo "${featured_json}" >&2; exit 1; }
+fi
+
+if [ "${EXPECT_ITER3_PLAYLISTS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER3_PLAYLISTS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-3 playlists rule (opt-in): allow saving published non-owned videos into groups"
+
+  group_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"qa-smoke-iter3-playlists-${RANDOM}\"}")"
+  group_id="$(extract_json_string groupId "${group_json}")"
+  [ -n "${group_id}" ] || { echo "❌ iter3 playlists: could not extract groupId" >&2; echo "${group_json}" >&2; exit 1; }
+
+  code="$(http_code -X PUT "${API_BASE_URL}/v1/me/groups/${group_id}/videos/${SEED_DEMO_VIDEO_ID}" -H "${auth_header}")"
+  [ "${code}" = "200" ] || { echo "❌ iter3 playlists: expected 200 for adding published non-owned seed video, got ${code}" >&2; exit 1; }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${group_id}" -H "${auth_header}" >/dev/null
 fi
 
 if [ "${EXPECT_ITER1_TAGS}" = "1" ]; then
