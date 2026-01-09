@@ -82,6 +82,24 @@ bash ops/qa/acceptance.sh --no-admin-key
 bash ops/qa/acceptance.sh --no-up --no-admin-key
 ```
 
+## Nginx（edge）版本更新（每迭代）
+
+用户要求：每迭代一版本更新 nginx 最新 master 代码。
+
+实现方式：`compose.yaml` 的 `nginx` 服务使用滚动标签 `nginx:mainline-alpine`（compose profile：`edge`），避免每次手动 bump 版本号。
+
+注意：滚动标签不会自动 `pull`；每次迭代（或需要更新时）请执行：
+
+```bash
+docker compose pull nginx
+# 或（只拉 edge profile）
+docker compose --profile edge pull nginx
+```
+
+验收说明：
+- 默认 `ops/qa/acceptance.sh` 不启用 `edge` profile（主要覆盖 API 合同 + smoke）。
+- 如需验证 nginx edge 通路（预签名 URL 经 nginx 路由等），可运行：`bash ops/qa/edge-upload.sh`。
+
 ## Web 登录/登出（不需要手动调用 API）
 
 启动后打开 http://localhost:3000：

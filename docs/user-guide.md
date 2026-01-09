@@ -24,6 +24,9 @@ docker compose --profile edge up -d --build
 Open via nginx (default local bind):
 - http://localhost:80
 
+Note:
+- The `edge` nginx image uses a rolling tag (`nginx:mainline-alpine`). If you want the latest nginx, run `docker compose pull nginx` before `up`.
+
 If the UI looks stale after updating `master`, rebuild the web container:
 
 ```bash

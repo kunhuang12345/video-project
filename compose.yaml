@@ -130,7 +130,9 @@ services:
     restart: unless-stopped
 
   nginx:
-    image: nginx:1.27-alpine
+    # User requirement: keep nginx on the latest mainline (master-like) each iteration.
+    # Using a rolling tag avoids manual version bumps; ensure you `docker compose pull nginx` when needed.
+    image: nginx:mainline-alpine
     profiles:
       - edge
     environment:
