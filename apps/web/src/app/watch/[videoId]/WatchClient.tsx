@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import UserAvatar from "@/app/_components/UserAvatar";
 import VideoCover from "@/app/_components/VideoCover";
-import VideoPlayer from "@/app/_components/VideoPlayer";
+import { useGlobalMiniPlayer } from "@/app/_components/GlobalMiniPlayer";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
@@ -559,7 +559,15 @@ export default function WatchClient({
   const [isAdmin, setIsAdmin] = useState(false);
   const [downloadBusy, setDownloadBusy] = useState(false);
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const {
+    videoRef,
+    videoEpoch,
+    miniEnabled,
+    setMiniEnabled,
+    setDockTarget,
+    setActive,
+    clearWatchHandlers,
+  } = useGlobalMiniPlayer();
   const [autoplay, setAutoplay] = useState<AutoplayState>("idle");
   const [pipActive, setPipActive] = useState(false);
   const [clipOpen, setClipOpen] = useState(false);
@@ -893,7 +901,7 @@ export default function WatchClient({
     })();
 
     return () => ac.abort();
-  }, [videoId]);
+  }, [videoEpoch, videoId, videoRef]);
 
   const chapters = useMemo(
     () => (structuredChapters.length > 0 ? structuredChapters : parsedChapters),
@@ -915,7 +923,7 @@ export default function WatchClient({
     onTimeUpdate();
     el.addEventListener("timeupdate", onTimeUpdate);
     return () => el.removeEventListener("timeupdate", onTimeUpdate);
-  }, [playback?.url, videoId]);
+  }, [playback?.url, videoEpoch, videoId, videoRef]);
 
   const activeChapterIndex = useMemo(() => {
     if (chapters.length < 2) return null;
@@ -973,7 +981,7 @@ export default function WatchClient({
       el.removeEventListener("enterpictureinpicture", onEnter);
       el.removeEventListener("leavepictureinpicture", onLeave);
     };
-  }, [videoId]);
+  }, [videoEpoch, videoId, videoRef]);
 
   const groupNameById = useMemo(() => {
     const next: Record<string, string> = { ...videoGroupNamesById };
@@ -1224,7 +1232,7 @@ export default function WatchClient({
     apply();
     const t = window.setTimeout(apply, 250);
     return () => window.clearTimeout(t);
-  }, [captionsEnabled, playback?.url, selectedCaption?.lang, videoId]);
+  }, [captionsEnabled, playback?.url, selectedCaption?.lang, videoEpoch, videoId, videoRef]);
 
   useEffect(() => {
     viewRecordedRef.current = false;
@@ -1466,7 +1474,7 @@ export default function WatchClient({
     if (!el) return;
     if (!Number.isFinite(playbackRate) || playbackRate <= 0) return;
     el.playbackRate = playbackRate;
-  }, [playback?.url, playbackRate]);
+  }, [playback?.url, playbackRate, videoEpoch, videoRef]);
 
   useEffect(() => {
     if (!playbackRateHydratedRef.current) return;
@@ -1650,7 +1658,7 @@ export default function WatchClient({
       void sendProgress(pos, el.duration);
     }, 10_000);
     return () => window.clearInterval(interval);
-  }, [authHeader, sendProgress]);
+  }, [authHeader, sendProgress, videoRef]);
 
   const flushProgress = useCallback(() => {
     if (!authHeader) return;
@@ -1668,7 +1676,7 @@ export default function WatchClient({
       return;
     }
     void sendProgress(pos, el.duration);
-  }, [authHeader, sendProgress]);
+  }, [authHeader, sendProgress, videoRef]);
 
   useEffect(() => {
     if (!authHeader) return;
@@ -1685,7 +1693,7 @@ export default function WatchClient({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, [authHeader, flushProgress]);
+  }, [authHeader, flushProgress, videoRef]);
 
   const attemptAutoplay = useCallback(async () => {
     const el = videoRef.current;
@@ -1712,14 +1720,14 @@ export default function WatchClient({
     } catch {
       setAutoplay("blocked");
     }
-  }, []);
+  }, [videoRef]);
 
   useEffect(() => {
     setAutoplay("idle");
     userPausedRef.current = false;
     if (!playback?.url) return;
     void attemptAutoplay();
-  }, [attemptAutoplay, playback?.url]);
+  }, [attemptAutoplay, playback?.url, videoEpoch, videoRef]);
 
   const onLoadedMetadata = useCallback(() => {
     const el = videoRef.current;
@@ -1745,7 +1753,7 @@ export default function WatchClient({
       }
       resumeAppliedRef.current = true;
     }
-  }, [resumeAt, startAtSeconds, toast]);
+  }, [resumeAt, startAtSeconds, toast, videoRef]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -1774,7 +1782,7 @@ export default function WatchClient({
 
     el.addEventListener("timeupdate", onTimeUpdate);
     return () => el.removeEventListener("timeupdate", onTimeUpdate);
-  }, [endAtSeconds, playback?.url, videoId]);
+  }, [endAtSeconds, playback?.url, videoEpoch, videoId, videoRef]);
 
   const recordView = useCallback(async () => {
     if (viewRecordedRef.current) return;
@@ -1821,7 +1829,7 @@ export default function WatchClient({
     if (el.ended) return;
     userPausedRef.current = true;
     flushProgress();
-  }, [flushProgress]);
+  }, [flushProgress, videoRef]);
 
   const onEnded = useCallback(() => {
     const el = videoRef.current;
@@ -1886,6 +1894,7 @@ export default function WatchClient({
     upNextCountdownSeconds,
     upNextVisible,
     videoId,
+    videoRef,
   ]);
 
   useEffect(() => {
@@ -1911,7 +1920,7 @@ export default function WatchClient({
     }
 
     router.push(nextVideoPath);
-  }, [attemptAutoplay, nextVideo, nextVideoPath, router, videoId]);
+  }, [attemptAutoplay, nextVideo, nextVideoPath, router, videoId, videoRef]);
 
   const goPrev = useCallback(() => {
     if (!prevVideoPath) return;
@@ -2189,7 +2198,7 @@ export default function WatchClient({
     resumeAppliedRef.current = true;
     toast({ variant: "info", title: "Restarted from the beginning." });
     void sendProgress(0, el.duration);
-  }, [authHeader, sendProgress, toast]);
+  }, [authHeader, sendProgress, toast, videoRef]);
 
   const onAddToQueue = useCallback(() => {
     if (!video) return;
@@ -2243,7 +2252,7 @@ export default function WatchClient({
         description: url,
       });
     }
-  }, [normalizedGroupId, toast, videoId]);
+  }, [normalizedGroupId, toast, videoId, videoRef]);
 
   const onCopyQueueLink = useCallback(async () => {
     if (queueItems.length === 0) {
@@ -2296,7 +2305,7 @@ export default function WatchClient({
     } catch {
       toast({ variant: "error", title: "Clipboard blocked.", description: url });
     }
-  }, [clipEndSeconds, clipStartSeconds, normalizedGroupId, toast, videoId]);
+  }, [clipEndSeconds, clipStartSeconds, normalizedGroupId, toast, videoId, videoRef]);
 
   const onDownload = useCallback(async () => {
     if (downloadBusy) return;
@@ -2355,7 +2364,7 @@ export default function WatchClient({
     const duration = Number.isFinite(el.duration) ? el.duration : null;
     const safe = duration === null ? seconds : Math.max(0, Math.min(seconds, duration));
     el.currentTime = safe;
-  }, []);
+  }, [videoRef]);
 
   const onTogglePiP = useCallback(async () => {
     const el = videoRef.current;
@@ -2398,7 +2407,68 @@ export default function WatchClient({
         description: (e as Error).message || "PiP was blocked by the browser.",
       });
     }
-  }, [toast]);
+  }, [toast, videoRef]);
+
+  useEffect(() => {
+    if (!video || !playback) return;
+
+    setActive({
+      videoId,
+      watchPath,
+      src: playback.url,
+      authHeader,
+      playbackExpiresAt: playback.expiresAt,
+      autoplayNextEnabled,
+      nextVideoPath,
+      title: video.title,
+      playbackRate,
+      onPlaybackRateChange: setPlaybackRate,
+      storyboard: storyboard ?? undefined,
+      chapters,
+      captionStyle: captionsEnabled
+        ? { fontScale: captionFontScale, backgroundOpacity: captionBgOpacity }
+        : undefined,
+      tracks: captionTracks.map((t) => ({
+        src: t.url,
+        language: t.lang,
+        label: t.label,
+        kind: "subtitles",
+        default: t.lang === (selectedCaption?.lang ?? ""),
+      })),
+      onLoadedMetadata,
+      onPlay,
+      onPause,
+      onEnded,
+      onRequestRetry: refreshPlaybackUrl,
+    });
+  }, [
+    authHeader,
+    autoplayNextEnabled,
+    captionBgOpacity,
+    captionFontScale,
+    captionTracks,
+    captionsEnabled,
+    chapters,
+    clearWatchHandlers,
+    nextVideoPath,
+    onEnded,
+    onLoadedMetadata,
+    onPause,
+    onPlay,
+    playback,
+    playbackRate,
+    refreshPlaybackUrl,
+    selectedCaption?.lang,
+    setActive,
+    storyboard,
+    video,
+    videoId,
+    watchPath,
+  ]);
+
+  useEffect(() => {
+    return () => clearWatchHandlers();
+  }, [clearWatchHandlers]);
 
   if (loading) {
     return (
@@ -2655,49 +2725,68 @@ export default function WatchClient({
             ) : null}
           </div>
 
-            <div className="flex flex-col items-start gap-2 sm:items-end">
+          <div className="flex flex-col items-start gap-2 sm:items-end">
             <div className="flex flex-wrap gap-2">
-	            {authHeader ? (
-	              <>
-	                <button
-	                  type="button"
-	                  onClick={() => void toggleWatchLater()}
-	                  disabled={watchLaterBusy}
-	                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-	                >
-	                  {watchLater === true ? "★ Saved" : "☆ Watch later"}
-	                </button>
-	                <button
-	                  type="button"
-	                  onClick={() => {
-	                    const el = document.getElementById("groups");
-	                    el?.scrollIntoView({ behavior: "smooth", block: "start" });
-	                  }}
-	                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-	                >
-	                  Save to playlist
-	                </button>
-	              </>
-	            ) : (
-	              <Link
-	                href={loginHref(watchPath)}
-	                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-	              >
-	                Log in to save
-	              </Link>
-	            )}
-	            <button
-	              type="button"
-	              onClick={toggleDownload}
-	              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-	            >
-	              {downloaded ? "⬇ Downloaded" : "⬇ Save to downloads"}
-	            </button>
-	            <button
-	              type="button"
-	              onClick={onAddToQueue}
-	              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-	            >
+              {authHeader ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void toggleWatchLater()}
+                    disabled={watchLaterBusy}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  >
+                    {watchLater === true ? "★ Saved" : "☆ Watch later"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const el = document.getElementById("groups");
+                      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  >
+                    Save to playlist
+                  </button>
+                </>
+              ) : (
+                <Link
+                  href={loginHref(watchPath)}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  Log in to save
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !miniEnabled;
+                  setMiniEnabled(next);
+                  toast({
+                    variant: "info",
+                    title: next ? "Mini player enabled." : "Mini player disabled.",
+                    description: next
+                      ? "Navigate away from Watch and the video will keep playing."
+                      : "Leaving Watch will stop playback.",
+                    durationMs: 3500,
+                  });
+                }}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                title="Mini player"
+              >
+                {miniEnabled ? "Mini on" : "Mini off"}
+              </button>
+              <button
+                type="button"
+                onClick={toggleDownload}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                {downloaded ? "⬇ Downloaded" : "⬇ Save to downloads"}
+              </button>
+              <button
+                type="button"
+                onClick={onAddToQueue}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
               Add to queue
             </button>
             <button
@@ -3041,32 +3130,7 @@ export default function WatchClient({
         ) : null}
 
         <div className="relative overflow-hidden rounded-2xl border border-border bg-black">
-          <VideoPlayer
-            src={playback.url}
-            title={video.title}
-            videoRef={videoRef}
-            playbackRate={playbackRate}
-            onPlaybackRateChange={setPlaybackRate}
-            storyboard={storyboard ?? undefined}
-            chapters={chapters}
-            captionStyle={
-              captionsEnabled
-                ? { fontScale: captionFontScale, backgroundOpacity: captionBgOpacity }
-                : undefined
-            }
-            tracks={captionTracks.map((t) => ({
-              src: t.url,
-              language: t.lang,
-              label: t.label,
-              kind: "subtitles",
-              default: t.lang === (selectedCaption?.lang ?? ""),
-            }))}
-            onLoadedMetadata={onLoadedMetadata}
-            onPlay={onPlay}
-            onPause={onPause}
-            onEnded={onEnded}
-            onRequestRetry={refreshPlaybackUrl}
-          />
+          <div ref={setDockTarget} className="w-full" />
 
           {upNextVisible && nextVideo ? (
             <div className="absolute inset-0 flex items-end justify-end bg-black/50 p-4 sm:p-6">

@@ -8,6 +8,7 @@ import HeaderSearch from "./HeaderSearch";
 import SidebarNav from "./SidebarNav";
 import AccountMenu from "./AccountMenu";
 import ThemeToggle from "./ThemeToggle";
+import { GlobalMiniPlayerProvider } from "./GlobalMiniPlayer";
 import { getStoredAuthToken } from "@/lib/uploadAuth";
 import { recordWatchHistory } from "@/lib/history";
 
@@ -129,6 +130,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   const onCloseMobileNav = useCallback(() => setMobileNavOpen(false), []);
 
   return (
+    <GlobalMiniPlayerProvider>
     <div className="min-h-screen bg-gradient-to-b from-background via-background to-surface-2">
       <header className="sticky top-0 z-20 border-b border-border bg-surface/80 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-[1600px] items-center gap-3 px-4">
@@ -236,5 +238,6 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         </div>
       </footer>
     </div>
+    </GlobalMiniPlayerProvider>
   );
 }

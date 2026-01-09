@@ -9,6 +9,7 @@ const KEY_NATIVE_CONTROLS = "vedio.player.nativeControls.v1";
 const KEY_VOLUME = "vedio.player.volume.v1";
 const KEY_MUTED = "vedio.player.muted.v1";
 const KEY_LOOP = "vedio.player.loop.v1";
+const KEY_AUDIO_ONLY = "vedio.player.audioOnly.v1";
 
 const UPDATE_THROTTLE_MS = 250;
 const DOUBLE_CLICK_DELAY_MS = 220;
@@ -20,9 +21,11 @@ type VideoPlayerProps = {
   src: string;
   title?: string;
   poster?: string | null;
+  variant?: "full" | "mini";
   playbackRate?: number;
   onPlaybackRateChange?: (nextRate: number) => void;
   videoRef?: React.MutableRefObject<HTMLVideoElement | null>;
+  onVideoRefChange?: (node: HTMLVideoElement | null) => void;
   tracks?: Array<{
     src: string;
     language?: string;
@@ -217,9 +220,11 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     src,
     title,
     poster,
+    variant = "full",
     playbackRate,
     onPlaybackRateChange,
     videoRef,
+    onVideoRefChange,
     tracks,
     captionStyle,
     storyboard,
@@ -243,6 +248,9 @@ export default function VideoPlayer(props: VideoPlayerProps) {
   const [muted, setMuted] = useState(() => safeBoolFromStorage(KEY_MUTED, false));
   const [volume, setVolume] = useState(() =>
     clamp01(safeNumberFromStorage(KEY_VOLUME, 1)),
+  );
+  const [audioOnly, setAudioOnly] = useState(() =>
+    safeBoolFromStorage(KEY_AUDIO_ONLY, false),
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
@@ -281,8 +289,9 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     (node: HTMLVideoElement | null) => {
       internalVideoRef.current = node;
       if (videoRef) videoRef.current = node;
+      onVideoRefChange?.(node);
     },
-    [videoRef],
+    [onVideoRefChange, videoRef],
   );
 
   const openShortcuts = useCallback(() => {
@@ -334,6 +343,15 @@ export default function VideoPlayer(props: VideoPlayerProps) {
       // ignore
     }
   }, [loop]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      localStorage.setItem(KEY_AUDIO_ONLY, audioOnly ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }, [audioOnly]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -975,7 +993,10 @@ export default function VideoPlayer(props: VideoPlayerProps) {
   }, [bufferedSeconds, playbackRate]);
 
   return (
-    <div ref={containerRef} className="relative w-full select-none">
+    <div
+      ref={containerRef}
+      className={cx("relative w-full select-none", variant === "mini" ? "text-[13px]" : null)}
+    >
       <div
         className="relative"
         role={nativeControls ? undefined : "button"}
@@ -1018,7 +1039,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
           crossOrigin="anonymous"
           playsInline
           preload="metadata"
-          className="aspect-video w-full"
+          className={cx("aspect-video w-full", audioOnly ? "opacity-0" : null)}
           data-vedio-video="1"
           src={src}
           poster={poster ?? undefined}
@@ -1037,6 +1058,15 @@ export default function VideoPlayer(props: VideoPlayerProps) {
 
         {!nativeControls ? (
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-black/0 to-black/0" />
+        ) : null}
+
+        {audioOnly ? (
+          <div className="pointer-events-none absolute inset-0 grid place-items-center">
+            <div className="rounded-2xl border border-white/10 bg-black/70 px-4 py-3 text-center text-xs text-white shadow-sm backdrop-blur">
+              <div className="font-semibold">Audio-only</div>
+              <div className="mt-0.5 text-white/70">Video is hidden to save power.</div>
+            </div>
+          </div>
         ) : null}
 
         {!nativeControls && paused ? (
@@ -1115,11 +1145,12 @@ export default function VideoPlayer(props: VideoPlayerProps) {
                     style={{ left: `calc(${hoverPct}% - 1.5rem)` }}
                   >
                     <div className="w-40 overflow-hidden rounded-lg bg-black/80 text-[11px] font-medium text-white shadow-sm">
-                      {hoverStoryboardItem ? (
-                        <img
-                          src={hoverStoryboardItem.url}
-                          alt=""
-                          className="block aspect-video w-full object-cover"
+	                      {hoverStoryboardItem ? (
+	                        // eslint-disable-next-line @next/next/no-img-element
+	                        <img
+	                          src={hoverStoryboardItem.url}
+	                          alt=""
+	                          className="block aspect-video w-full object-cover"
                           width={storyboard?.width ?? 160}
                           height={storyboard?.height ?? 90}
                           decoding="async"
@@ -1174,6 +1205,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
                       "size-10 p-0",
                     )}
                     aria-label={paused ? "Play" : "Pause"}
+                    title="Play / pause (k)"
                   >
                     {paused ? <PlayIcon className="size-5" /> : <PauseIcon className="size-5" />}
                   </button>
@@ -1194,6 +1226,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
                       "size-10 p-0",
                     )}
                     aria-label={muted ? "Unmute" : "Mute"}
+                    title="Mute (m)"
                   >
                     {muted || volume === 0 ? (
                       <MutedIcon className="size-5" />
@@ -1224,6 +1257,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
                       "size-10 p-0",
                     )}
                     aria-label="Settings"
+                    title="Settings"
                   >
                     <SettingsIcon className="size-5" />
                   </button>
@@ -1238,6 +1272,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
                       "size-10 p-0",
                     )}
                     aria-label="Fullscreen"
+                    title="Fullscreen (f)"
                   >
                     <FullscreenIcon className="size-5" />
                   </button>
@@ -1264,6 +1299,14 @@ export default function VideoPlayer(props: VideoPlayerProps) {
                 >
                   <span>Stats for nerds</span>
                   <ChevronIcon className={cx("size-4 transition", statsOpen ? "rotate-90" : "")} />
+                </button>
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => setAudioOnly((v) => !v)}
+                >
+                  <span>Audio-only</span>
+                  <span className="text-xs text-muted-foreground">{audioOnly ? "On" : "Off"}</span>
                 </button>
 	                <button
 	                  type="button"
