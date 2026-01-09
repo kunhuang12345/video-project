@@ -39,7 +39,7 @@ detect_projects() {
 
 filter_projects() {
   # Only cleanup our own stacks by default.
-  sed -E '/^vedio/d' <<<"$1" || true
+  grep -E '^vedio' <<<"$1" || true
 }
 
 list_projects() {
@@ -150,4 +150,3 @@ case "$cmd" in
     exit 2
     ;;
 esac
-
