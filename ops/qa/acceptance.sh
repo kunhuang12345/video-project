@@ -34,7 +34,7 @@ Optional:
   --p7-pagination Enable P7 pagination invariants gate in smoke (BAD_CURSOR + limit clamp/400).
   --p7-admin     Enable P7 admin gates in smoke (publish-all-in-group + bulk ops).
   --no-build     Skip --build on bring-up.
-  --no-up        Skip bring-up (assume stack already running).
+  --no-up        Skip bring-up (assume stack already running; script will not start/modify services).
 
 Examples:
   bash ops/qa/acceptance.sh
@@ -125,6 +125,11 @@ fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
+
+if [[ -z "${PROJECT_NAME}" && -f "${repo_root}/.git" ]]; then
+  echo "⚠ detected git worktree. Without --project-name, docker compose will derive a per-folder project name and may create a new stack." >&2
+  echo "  Recommendation: run against the shared integration stack by passing --project-name <shared> (and prefer --no-up)." >&2
+fi
 
 compose_base_args=()
 env_file_for_parse=".env"
@@ -322,6 +327,23 @@ if [[ "$NO_UP" != "1" ]]; then
   fi
 fi
 
+if [[ "$NO_UP" == "1" ]]; then
+  echo "▶ preflight: verify stack already running (--no-up)"
+  running_services="$(dc ps --status running --services 2>/dev/null || true)"
+  missing=()
+  for svc in api web minio postgres; do
+    if ! grep -qx "$svc" <<<"$running_services"; then
+      missing+=("$svc")
+    fi
+  done
+  if [[ "${#missing[@]}" -gt 0 ]]; then
+    echo "❌ --no-up requires an already-running stack for this compose project. Missing running services: ${missing[*]}" >&2
+    echo "   Tip: start the shared stack first (e.g. 'docker compose up -d' and '--profile phase3' if thumbnails are required)," >&2
+    echo "   or pass --project-name to target the already-running shared stack." >&2
+    exit 1
+  fi
+fi
+
 echo "▶ health: api/web/minio"
 wait_for_ok api \
   bash -lc "curl -fsS --connect-timeout 1 --max-time 2 'http://localhost:${API_PORT}/healthz' || curl -fsS --connect-timeout 1 --max-time 2 'http://localhost:${API_PORT}/health'"
@@ -355,17 +377,25 @@ if [[ "$P45_AVATAR" == "1" && "$NO_UP" != "1" ]]; then
 fi
 
 if [[ "$THUMBNAILS" == "1" ]]; then
-  echo "▶ ensure phase3 services enabled (worker must be running for thumbnail gate)"
-  dc --profile phase3 up -d --build
+  if [[ "$NO_UP" != "1" ]]; then
+    echo "▶ ensure phase3 services enabled (worker must be running for thumbnail gate)"
+    dc --profile phase3 up -d --build
+  else
+    echo "▶ thumbnails gate: verify thumb-worker already running (--no-up)"
+    if ! dc ps --status running --services 2>/dev/null | grep -qx "thumb-worker"; then
+      echo "❌ thumbnails gate requires thumb-worker to be running. Start the stack with '--profile phase3' or rerun without --no-up." >&2
+      exit 1
+    fi
+  fi
   echo "▶ smoke (with thumbnails gate)"
-  dc --profile qa run --rm \
+  dc --profile qa run --rm --no-deps \
     "${smoke_env_args[@]}" \
     -e EXPECT_THUMBNAILS=1 \
     -e THUMBNAIL_MAX_WAIT_SECONDS="${THUMBNAIL_MAX_WAIT_SECONDS:-60}" \
     smoke
 else
   echo "▶ smoke"
-  dc --profile qa run --rm \
+  dc --profile qa run --rm --no-deps \
     "${smoke_env_args[@]}" \
     smoke
 fi

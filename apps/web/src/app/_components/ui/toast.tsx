@@ -42,7 +42,7 @@ function toastId(): string {
 }
 
 function defaultDurationMs(variant: ToastVariant): number {
-  if (variant === "error") return 7000;
+  if (variant === "error") return 5000;
   return DEFAULT_DURATION_MS;
 }
 
@@ -140,7 +140,7 @@ function ToastViewport({
 
   return (
     <div
-      className="pointer-events-none fixed right-4 top-4 z-50 flex w-[min(420px,calc(100vw-2rem))] flex-col gap-3"
+      className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 flex-col gap-3 sm:left-auto sm:right-4 sm:translate-x-0"
       aria-label="Notifications"
     >
       {toasts.map((t) => (
