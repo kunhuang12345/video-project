@@ -84,9 +84,27 @@ const CAPTIONS_ENABLED_STORAGE_KEY = "vedio.watch.cc.enabled.v1";
 const CAPTION_LANG_STORAGE_KEY = "vedio.watch.cc.lang.v1";
 const CAPTION_STYLE_FONT_SCALE_STORAGE_KEY = "vedio.watch.cc.style.fontScale.v1";
 const CAPTION_STYLE_BG_OPACITY_STORAGE_KEY = "vedio.watch.cc.style.bgOpacity.v1";
+const WATCH_ACTIONS_STORAGE_KEY = "vedio.watch.actions.v1";
+const WATCH_RAIL_STORAGE_KEY = "vedio.watch.rail.v1";
 
 const MAX_SHARE_ITEMS = 50;
 const MAX_SHARE_URL_LENGTH = 1800;
+const MAX_PINNED_ACTIONS = 5;
+const DESKTOP_PRIMARY_ACTIONS = 4;
+const MOBILE_BAR_ACTIONS = 3;
+
+type WatchActionCategory = "Save" | "Share" | "Queue" | "Playback" | "Display" | "Panels" | "Help";
+
+type WatchAction = {
+  id: string;
+  label: string;
+  category: WatchActionCategory;
+  keywords: string[];
+  pinEligible: boolean;
+  run: () => void;
+  rightLabel?: string | null;
+  disabled?: boolean;
+};
 
 function sanitizeUrl(raw: string | null | undefined): string | null {
   const input = (raw ?? "").trim();
@@ -99,6 +117,63 @@ function sanitizeUrl(raw: string | null | undefined): string | null {
   } catch {
     const idx = input.indexOf("?");
     return idx >= 0 ? input.slice(0, idx) : input;
+  }
+}
+
+function normalizeStringArray(raw: unknown, limit: number): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const it of raw) {
+    if (typeof it !== "string") continue;
+    const trimmed = it.trim();
+    if (!trimmed) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function readPinnedActionIds(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(WATCH_ACTIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    const ids = normalizeStringArray((parsed as { pinnedIds?: unknown })?.pinnedIds, 24);
+    return ids ?? [];
+  } catch {
+    return [];
+  }
+}
+
+type WatchRailPrefs = {
+  queueOpen: boolean;
+  upNextOpen: boolean;
+  relatedOpen: boolean;
+  moreOpen: boolean;
+};
+
+function readRailPrefs(): WatchRailPrefs {
+  if (typeof window === "undefined") {
+    return { queueOpen: true, upNextOpen: true, relatedOpen: true, moreOpen: true };
+  }
+
+  try {
+    const raw = localStorage.getItem(WATCH_RAIL_STORAGE_KEY);
+    if (!raw) return { queueOpen: true, upNextOpen: true, relatedOpen: true, moreOpen: true };
+    const parsed = JSON.parse(raw) as unknown;
+    const obj = parsed as Partial<Record<keyof WatchRailPrefs, unknown>>;
+    return {
+      queueOpen: obj.queueOpen === false ? false : true,
+      upNextOpen: obj.upNextOpen === false ? false : true,
+      relatedOpen: obj.relatedOpen === false ? false : true,
+      moreOpen: obj.moreOpen === false ? false : true,
+    };
+  } catch {
+    return { queueOpen: true, upNextOpen: true, relatedOpen: true, moreOpen: true };
   }
 }
 
@@ -720,12 +795,16 @@ export default function WatchClient({
   const [pipActive, setPipActive] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const saveButtonRef = useRef<HTMLButtonElement | null>(null);
-  const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
-  const overflowMenuRef = useRef<HTMLDetailsElement | null>(null);
-  const overflowMenuSummaryRef = useRef<HTMLElement | null>(null);
-  const [shareMenuOpen, setShareMenuOpen] = useState(false);
-  const shareMenuRef = useRef<HTMLDetailsElement | null>(null);
-  const shareMenuSummaryRef = useRef<HTMLElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const actionsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const actionsSearchRef = useRef<HTMLInputElement | null>(null);
+  const [actionsQuery, setActionsQuery] = useState("");
+  const [actionsEditMode, setActionsEditMode] = useState(false);
+  const [actionsActiveIndex, setActionsActiveIndex] = useState(0);
+  const actionsItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [shareSheetOpen, setShareSheetOpen] = useState(false);
+  const shareButtonRef = useRef<HTMLButtonElement | null>(null);
   const [clipOpen, setClipOpen] = useState(false);
   const [clipStartSeconds, setClipStartSeconds] = useState<number | null>(null);
   const [clipEndSeconds, setClipEndSeconds] = useState<number | null>(null);
@@ -734,6 +813,31 @@ export default function WatchClient({
   const reportTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [sleepTimerOpen, setSleepTimerOpen] = useState(false);
   const [abRepeatOpen, setAbRepeatOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  const [pinnedActionIds, setPinnedActionIds] = useState<string[]>(() => {
+    const stored = readPinnedActionIds();
+    if (stored.length > 0) return stored.slice(0, 24);
+    return ["like", "save", "share", "watchLater"];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WATCH_ACTIONS_STORAGE_KEY, JSON.stringify({ pinnedIds: pinnedActionIds }));
+    } catch {
+      // ignore storage failures
+    }
+  }, [pinnedActionIds]);
+
+  const [railPrefs, setRailPrefs] = useState<WatchRailPrefs>(() => readRailPrefs());
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WATCH_RAIL_STORAGE_KEY, JSON.stringify(railPrefs));
+    } catch {
+      // ignore storage failures
+    }
+  }, [railPrefs]);
 
   const sleepTimerLabel = useMemo(() => {
     if (sleepTimer.mode === "off") return "Sleep off";
@@ -952,6 +1056,27 @@ export default function WatchClient({
     [queueItems, videoId],
   );
 
+  type PlaySource = "queue" | "group" | "browse";
+
+  const hasQueueContext = queueIndex >= 0;
+  const hasGroupContext = Boolean(normalizedGroupId);
+
+  const [playSource, setPlaySource] = useState<PlaySource>(() => {
+    if (hasGroupContext) return "group";
+    if (hasQueueContext) return "queue";
+    return "browse";
+  });
+
+  useEffect(() => {
+    setPlaySource((prev) => {
+      if (prev === "queue" && hasQueueContext) return prev;
+      if (prev === "group" && hasGroupContext) return prev;
+      if (hasGroupContext) return "group";
+      if (hasQueueContext) return "queue";
+      return "browse";
+    });
+  }, [hasGroupContext, hasQueueContext]);
+
   const queueCurrentItem = useMemo(() => {
     if (queueIndex < 0) return null;
     return queueItems[queueIndex] ?? null;
@@ -1022,15 +1147,17 @@ export default function WatchClient({
     return prev;
   }, [contextVideos, normalizedGroupId, videoId]);
 
-  const nextVideo = useMemo(
-    () => queueNextVideo ?? contextNextVideo ?? moreNextVideo,
-    [contextNextVideo, moreNextVideo, queueNextVideo],
-  );
+  const nextVideo = useMemo(() => {
+    if (playSource === "queue") return queueNextVideo ?? moreNextVideo;
+    if (playSource === "group") return contextNextVideo ?? moreNextVideo;
+    return moreNextVideo;
+  }, [contextNextVideo, moreNextVideo, playSource, queueNextVideo]);
 
-  const prevVideo = useMemo(
-    () => queuePrevVideo ?? contextPrevVideo ?? null,
-    [contextPrevVideo, queuePrevVideo],
-  );
+  const prevVideo = useMemo(() => {
+    if (playSource === "queue") return queuePrevVideo ?? null;
+    if (playSource === "group") return contextPrevVideo ?? null;
+    return null;
+  }, [contextPrevVideo, playSource, queuePrevVideo]);
 
   const showMoreRail = useMemo(
     () => !moreVideos.error && (moreVideos.loading || moreVideoItems.length > 0),
@@ -1111,7 +1238,6 @@ export default function WatchClient({
   );
 
   const showQueueRail = queueItems.length > 0;
-  const queueDetailsRef = useRef<HTMLDetailsElement | null>(null);
 
   const parsedChapters = useMemo(() => parseChaptersFromDescription(video?.description ?? ""), [
     video?.description,
@@ -1167,6 +1293,19 @@ export default function WatchClient({
     return () => el.removeEventListener("timeupdate", onTimeUpdate);
   }, [playback?.url, videoEpoch, videoId, videoRef]);
 
+  const onJumpToChapter = useCallback(
+    (seconds: number) => {
+      const el = videoRef.current;
+      if (!el) return;
+      if (!Number.isFinite(seconds) || seconds < 0) return;
+
+      const duration = Number.isFinite(el.duration) ? el.duration : null;
+      const safe = duration === null ? seconds : Math.max(0, Math.min(seconds, duration));
+      el.currentTime = safe;
+    },
+    [videoRef],
+  );
+
   const activeChapterIndex = useMemo(() => {
     if (chapters.length < 2) return null;
     if (!Number.isFinite(playbackSeconds) || playbackSeconds < 0) return null;
@@ -1184,26 +1323,7 @@ export default function WatchClient({
     return chapters[activeChapterIndex]?.seconds ?? null;
   }, [activeChapterIndex, chapters]);
 
-  useEffect(() => {
-    const el = queueDetailsRef.current;
-    if (!el) return;
-    if (typeof window === "undefined" || !window.matchMedia) return;
-
-    const mql = window.matchMedia("(min-width: 1024px)");
-    const apply = () => {
-      if (mql.matches) el.open = true;
-    };
-
-    apply();
-
-    if (typeof mql.addEventListener === "function") {
-      mql.addEventListener("change", apply);
-      return () => mql.removeEventListener("change", apply);
-    }
-
-    mql.addListener(apply);
-    return () => mql.removeListener(apply);
-  }, []);
+  // Rail collapse/sticky state is controlled by `railPrefs` (persisted per device).
 
   useEffect(() => {
     setPipActive(false);
@@ -1315,6 +1435,103 @@ export default function WatchClient({
     if (activeTranscriptCueIndex === null) return null;
     return transcriptCues[activeTranscriptCueIndex]?.startSeconds ?? null;
   }, [activeTranscriptCueIndex, transcriptCues]);
+
+  const transcriptMatchIndices = useMemo(() => {
+    const q = transcriptQuery.trim().toLowerCase();
+    if (!q) return [];
+    const out: number[] = [];
+    for (let i = 0; i < transcriptCues.length; i += 1) {
+      const cue = transcriptCues[i];
+      if (cue && cue.text.toLowerCase().includes(q)) out.push(i);
+    }
+    return out;
+  }, [transcriptCues, transcriptQuery]);
+
+  const onNextTranscriptMatch = useCallback(() => {
+    const q = transcriptQuery.trim().toLowerCase();
+    if (!q) return;
+    if (transcriptMatchIndices.length === 0) return;
+
+    const after = playbackSeconds + 0.0001;
+    let target = transcriptMatchIndices[0] ?? null;
+    for (const idx of transcriptMatchIndices) {
+      const cue = transcriptCues[idx];
+      if (cue && cue.startSeconds > after) {
+        target = idx;
+        break;
+      }
+    }
+    if (target === null) return;
+
+    const cue = transcriptCues[target];
+    if (!cue) return;
+    onJumpToChapter(cue.startSeconds);
+  }, [onJumpToChapter, playbackSeconds, transcriptCues, transcriptMatchIndices, transcriptQuery]);
+
+  const buildTranscriptExportText = useCallback(
+    (includeTimestamps: boolean) => {
+      const q = transcriptQuery.trim().toLowerCase();
+      const cues = q
+        ? transcriptMatchIndices.map((idx) => transcriptCues[idx]).filter(Boolean)
+        : transcriptCues;
+      const lines = cues.map((cue) => {
+        const text = cue.text.trim();
+        if (!text) return null;
+        return includeTimestamps ? `${formatSeconds(cue.startSeconds)} ${text}` : text;
+      });
+      return lines.filter(Boolean).join("\n");
+    },
+    [transcriptCues, transcriptMatchIndices, transcriptQuery],
+  );
+
+  const onCopyTranscript = useCallback(
+    async (includeTimestamps: boolean) => {
+      const q = transcriptQuery.trim();
+      const text = buildTranscriptExportText(includeTimestamps);
+      if (!text.trim()) {
+        toast({ variant: "info", title: q ? "No transcript matches." : "No transcript lines." });
+        return;
+      }
+
+      try {
+        await navigator.clipboard.writeText(text);
+        toast({
+          variant: "success",
+          title: q ? "Transcript matches copied." : "Transcript copied.",
+        });
+      } catch {
+        toast({
+          variant: "error",
+          title: "Clipboard blocked.",
+          description: "Try downloading instead.",
+        });
+      }
+    },
+    [buildTranscriptExportText, toast, transcriptQuery],
+  );
+
+  const onDownloadTranscript = useCallback(
+    (includeTimestamps: boolean) => {
+      const q = transcriptQuery.trim();
+      const text = buildTranscriptExportText(includeTimestamps);
+      if (!text.trim()) {
+        toast({ variant: "info", title: q ? "No transcript matches." : "No transcript lines." });
+        return;
+      }
+
+      const suffix = q ? "-matches" : "";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+      a.download = `transcript-${videoId}${suffix}${includeTimestamps ? "-t" : ""}.txt`;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      queueMicrotask(() => URL.revokeObjectURL(a.href));
+      toast({ variant: "success", title: "Transcript downloaded." });
+    },
+    [buildTranscriptExportText, toast, transcriptQuery, videoId],
+  );
 
   const nextVideoPath = useMemo(() => {
     if (!nextVideo) return null;
@@ -2586,6 +2803,29 @@ export default function WatchClient({
     }
   }, [normalizedGroupId, toast, videoId, videoRef]);
 
+  const onCopyChapterLink = useCallback(
+    async (seconds: number) => {
+      const params = new URLSearchParams();
+      if (normalizedGroupId) params.set("groupId", normalizedGroupId);
+      params.set("t", String(Math.max(0, Math.floor(seconds))));
+
+      const href = `/watch/${encodeURIComponent(videoId)}?${params.toString()}`;
+      const url = typeof window !== "undefined" ? `${window.location.origin}${href}` : href;
+
+      try {
+        await navigator.clipboard.writeText(url);
+        toast({ variant: "success", title: "Chapter link copied." });
+      } catch {
+        toast({
+          variant: "error",
+          title: "Clipboard blocked.",
+          description: url,
+        });
+      }
+    },
+    [normalizedGroupId, toast, videoId],
+  );
+
   const onCopyQueueLink = useCallback(async () => {
     if (queueItems.length === 0) {
       toast({ variant: "error", title: "Queue is empty." });
@@ -2687,16 +2927,6 @@ export default function WatchClient({
       setDownloadBusy(false);
     }
   }, [authHeader, downloadBusy, toast, videoId]);
-
-  const onJumpToChapter = useCallback((seconds: number) => {
-    const el = videoRef.current;
-    if (!el) return;
-    if (!Number.isFinite(seconds) || seconds < 0) return;
-
-    const duration = Number.isFinite(el.duration) ? el.duration : null;
-    const safe = duration === null ? seconds : Math.max(0, Math.min(seconds, duration));
-    el.currentTime = safe;
-  }, [videoRef]);
 
   const onTogglePiP = useCallback(async () => {
     const el = videoRef.current;
@@ -2893,58 +3123,97 @@ export default function WatchClient({
     reportTextareaRef.current?.select();
   }, [reportBundleText, reportOpen]);
 
-  const closeOverflowMenu = useCallback(() => {
-    const details = overflowMenuRef.current;
-    if (details?.open) details.open = false;
-    overflowMenuSummaryRef.current?.focus();
+  const restoreLastFocus = useCallback(() => {
+    queueMicrotask(() => {
+      const el = returnFocusRef.current;
+      if (el && typeof el.focus === "function") {
+        el.focus();
+        return;
+      }
+      actionsButtonRef.current?.focus();
+    });
   }, []);
 
-  const dismissOverflowMenu = useCallback(() => {
-    const details = overflowMenuRef.current;
-    if (details?.open) details.open = false;
+  const openActionsSheet = useCallback(() => {
+    if (typeof document !== "undefined") {
+      returnFocusRef.current = document.activeElement as HTMLElement | null;
+    }
+    setActionsEditMode(false);
+    setActionsQuery("");
+    setActionsOpen(true);
   }, []);
 
-  const closeShareMenu = useCallback(() => {
-    const details = shareMenuRef.current;
-    if (details?.open) details.open = false;
-    shareMenuSummaryRef.current?.focus();
+  const closeActionsSheet = useCallback(() => {
+    setActionsOpen(false);
+    restoreLastFocus();
+  }, [restoreLastFocus]);
+
+  const openShareSheet = useCallback(() => {
+    if (typeof document !== "undefined") {
+      returnFocusRef.current = document.activeElement as HTMLElement | null;
+    }
+    setActionsOpen(false);
+    setShareSheetOpen(true);
   }, []);
 
-  const dismissShareMenu = useCallback(() => {
-    const details = shareMenuRef.current;
-    if (details?.open) details.open = false;
+  const openSaveDialog = useCallback(() => {
+    if (typeof document !== "undefined") {
+      returnFocusRef.current = document.activeElement as HTMLElement | null;
+    }
+    setActionsOpen(false);
+    setShareSheetOpen(false);
+    setSaveOpen(true);
   }, []);
+
+  const openClipDialog = useCallback(() => {
+    setShareSheetOpen(false);
+    setClipOpen(true);
+  }, []);
+
+  const openShortcutsDialog = useCallback(() => {
+    if (typeof document !== "undefined") {
+      returnFocusRef.current = document.activeElement as HTMLElement | null;
+    }
+    setActionsOpen(false);
+    setShareSheetOpen(false);
+    setShortcutsOpen(true);
+  }, []);
+
+  const closeShareSheet = useCallback(() => {
+    setShareSheetOpen(false);
+    restoreLastFocus();
+  }, [restoreLastFocus]);
 
   const closeSaveDialog = useCallback(() => {
     setSaveOpen(false);
-    queueMicrotask(() => saveButtonRef.current?.focus());
-  }, []);
+    restoreLastFocus();
+  }, [restoreLastFocus]);
 
   const closeClipDialog = useCallback(() => {
     setClipOpen(false);
-    queueMicrotask(() => shareMenuSummaryRef.current?.focus());
+    queueMicrotask(() => shareButtonRef.current?.focus());
   }, []);
 
   const closeSleepTimerDialog = useCallback(() => {
     setSleepTimerOpen(false);
-    queueMicrotask(() => overflowMenuSummaryRef.current?.focus());
-  }, []);
+    restoreLastFocus();
+  }, [restoreLastFocus]);
 
   const closeAbRepeatDialog = useCallback(() => {
     setAbRepeatOpen(false);
-    queueMicrotask(() => overflowMenuSummaryRef.current?.focus());
-  }, []);
+    restoreLastFocus();
+  }, [restoreLastFocus]);
 
   const closeCaptionStyleDialog = useCallback(() => {
     setCaptionStyleOpen(false);
-    queueMicrotask(() => overflowMenuSummaryRef.current?.focus());
-  }, []);
+    restoreLastFocus();
+  }, [restoreLastFocus]);
 
   const closeReportDialog = useCallback(() => {
     setReportOpen(false);
     setReportBundleText(null);
-    queueMicrotask(() => overflowMenuSummaryRef.current?.focus());
-  }, []);
+    restoreLastFocus();
+  }, [restoreLastFocus]);
 
   useEffect(() => {
     if (
@@ -2954,8 +3223,9 @@ export default function WatchClient({
       !abRepeatOpen &&
       !captionStyleOpen &&
       !reportOpen &&
-      !overflowMenuOpen &&
-      !shareMenuOpen
+      !actionsOpen &&
+      !shareSheetOpen &&
+      !shortcutsOpen
     ) {
       return;
     }
@@ -2994,14 +3264,74 @@ export default function WatchClient({
         return;
       }
 
-      if (overflowMenuOpen) {
-        closeOverflowMenu();
+      if (shortcutsOpen) {
+        setShortcutsOpen(false);
+        restoreLastFocus();
         return;
       }
 
-      if (shareMenuOpen) {
-        closeShareMenu();
+      if (actionsOpen) {
+        closeActionsSheet();
+        return;
       }
+
+      if (shareSheetOpen) {
+        closeShareSheet();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    abRepeatOpen,
+    actionsOpen,
+    captionStyleOpen,
+    clipOpen,
+    closeAbRepeatDialog,
+    closeActionsSheet,
+    closeCaptionStyleDialog,
+    closeClipDialog,
+    closeReportDialog,
+    closeSaveDialog,
+    closeShareSheet,
+    closeSleepTimerDialog,
+    reportOpen,
+    saveOpen,
+    shareSheetOpen,
+    shortcutsOpen,
+    restoreLastFocus,
+    sleepTimerOpen,
+  ]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "?" && !(e.shiftKey && e.code === "Slash")) return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.repeat) return;
+
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const tag = (active as HTMLElement | null)?.tagName?.toLowerCase?.() ?? "";
+      const editable =
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        Boolean((active as HTMLElement | null)?.isContentEditable);
+      if (editable) return;
+
+      if (
+        saveOpen ||
+        clipOpen ||
+        sleepTimerOpen ||
+        abRepeatOpen ||
+        captionStyleOpen ||
+        reportOpen ||
+        shortcutsOpen
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+      openShortcutsDialog();
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -3010,20 +3340,567 @@ export default function WatchClient({
     abRepeatOpen,
     captionStyleOpen,
     clipOpen,
-    closeOverflowMenu,
-    closeAbRepeatDialog,
-    closeCaptionStyleDialog,
-    closeClipDialog,
-    closeReportDialog,
-    closeSaveDialog,
-    closeShareMenu,
-    closeSleepTimerDialog,
-    overflowMenuOpen,
+    openShortcutsDialog,
     reportOpen,
     saveOpen,
-    shareMenuOpen,
+    shortcutsOpen,
     sleepTimerOpen,
   ]);
+
+  const categoryOrder: WatchActionCategory[] = useMemo(
+    () => ["Save", "Share", "Queue", "Playback", "Display", "Panels", "Help"],
+    [],
+  );
+
+  const pinEligibleActionIds = useMemo(
+    () =>
+      new Set<string>([
+        "watchLater",
+        "like",
+        "save",
+        "share",
+        "addToQueue",
+        "playNext",
+        "openQueue",
+        "shortcuts",
+        "chapters",
+        "transcript",
+      ]),
+    [],
+  );
+
+  const defaultPinnedActionIds = useMemo(
+    () => ["like", "save", "share", "watchLater"],
+    [],
+  );
+
+  const normalizedPinnedActionIds = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+
+    for (const id of pinnedActionIds) {
+      if (!pinEligibleActionIds.has(id)) continue;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= MAX_PINNED_ACTIONS) break;
+    }
+
+    if (out.length === 0) return defaultPinnedActionIds.slice(0, MAX_PINNED_ACTIONS);
+    return out;
+  }, [defaultPinnedActionIds, pinEligibleActionIds, pinnedActionIds]);
+
+  useEffect(() => {
+    if (normalizedPinnedActionIds.join("|") === pinnedActionIds.join("|")) return;
+    setPinnedActionIds(normalizedPinnedActionIds);
+  }, [normalizedPinnedActionIds, pinnedActionIds]);
+
+  const pinAction = useCallback(
+    (id: string) => {
+      if (!pinEligibleActionIds.has(id)) return;
+      if (normalizedPinnedActionIds.includes(id)) return;
+      if (normalizedPinnedActionIds.length >= MAX_PINNED_ACTIONS) {
+        toast({
+          variant: "info",
+          title: "Too many pinned actions.",
+          description: `You can pin up to ${MAX_PINNED_ACTIONS} actions. Unpin one to add another.`,
+        });
+        return;
+      }
+      setPinnedActionIds((prev) => [...prev.filter((it) => it !== id), id]);
+    },
+    [normalizedPinnedActionIds, pinEligibleActionIds, toast],
+  );
+
+  const unpinAction = useCallback((id: string) => {
+    setPinnedActionIds((prev) => prev.filter((it) => it !== id));
+  }, []);
+
+  const movePinnedAction = useCallback((id: string, delta: -1 | 1) => {
+    setPinnedActionIds((prev) => {
+      const idx = prev.indexOf(id);
+      if (idx < 0) return prev;
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const next = prev.slice();
+      const tmp = next[idx];
+      next[idx] = next[nextIdx];
+      next[nextIdx] = tmp;
+      return next;
+    });
+  }, []);
+
+  const resetPinnedActions = useCallback(() => {
+    setPinnedActionIds(defaultPinnedActionIds.slice(0, MAX_PINNED_ACTIONS));
+    toast({ variant: "info", title: "Actions reset." });
+  }, [defaultPinnedActionIds, toast]);
+
+  useEffect(() => {
+    if (!actionsOpen) return;
+    queueMicrotask(() => actionsSearchRef.current?.focus());
+  }, [actionsOpen]);
+
+  const actions: WatchAction[] = useMemo(() => {
+    const items: WatchAction[] = [];
+
+    items.push({
+      id: "watchLater",
+      label: "Watch later",
+      category: "Save",
+      keywords: ["watch later", "later", "saved", "save"],
+      pinEligible: true,
+      disabled: Boolean(authHeader) ? watchLaterBusy : false,
+      rightLabel: watchLater === true ? "On" : "Off",
+      run: () => {
+        setActionsOpen(false);
+        if (!authHeader) {
+          router.push(loginHref(watchPath));
+          return;
+        }
+        void toggleWatchLater();
+      },
+    });
+
+    items.push({
+      id: "save",
+      label: "Save",
+      category: "Save",
+      keywords: ["playlist", "group", "add to playlist", "save"],
+      pinEligible: true,
+      run: () => {
+        setActionsOpen(false);
+        if (!authHeader) {
+          router.push(loginHref(watchPath));
+          return;
+        }
+        openSaveDialog();
+      },
+    });
+
+    items.push({
+      id: "download",
+      label: "Download file",
+      category: "Save",
+      keywords: ["download", "file", "offline"],
+      pinEligible: false,
+      disabled: downloadBusy,
+      run: () => {
+        setActionsOpen(false);
+        void onDownload();
+      },
+    });
+
+    items.push({
+      id: "like",
+      label: "Like",
+      category: "Save",
+      keywords: ["like", "heart", "favorite"],
+      pinEligible: true,
+      disabled: Boolean(authHeader) ? likeBusy : false,
+      rightLabel: video?.likedByMe === true ? "On" : "Off",
+      run: () => {
+        setActionsOpen(false);
+        if (!authHeader) {
+          router.push(loginHref(watchPath));
+          return;
+        }
+        void toggleLike();
+      },
+    });
+
+    items.push({
+      id: "share",
+      label: "Share",
+      category: "Share",
+      keywords: ["share", "copy link", "link", "clip"],
+      pinEligible: true,
+      run: () => {
+        setActionsOpen(false);
+        openShareSheet();
+      },
+    });
+
+    items.push({
+      id: "addToQueue",
+      label: "Add to queue",
+      category: "Queue",
+      keywords: ["queue", "up next", "later"],
+      pinEligible: true,
+      run: () => {
+        setActionsOpen(false);
+        onAddToQueue();
+      },
+    });
+
+    items.push({
+      id: "playNext",
+      label: "Play next",
+      category: "Queue",
+      keywords: ["queue", "next", "up next"],
+      pinEligible: true,
+      run: () => {
+        setActionsOpen(false);
+        onPlayNext();
+      },
+    });
+
+    items.push({
+      id: "openQueue",
+      label: "Open queue",
+      category: "Queue",
+      keywords: ["queue", "up next"],
+      pinEligible: true,
+      run: () => {
+        setActionsOpen(false);
+        router.push("/queue");
+      },
+    });
+
+    items.push({
+      id: "refreshLink",
+      label: "Refresh link",
+      category: "Playback",
+      keywords: ["refresh", "link", "expires"],
+      pinEligible: false,
+      disabled: playbackRefreshBusy,
+      run: () => {
+        setActionsOpen(false);
+        refreshPlaybackUrl().catch((e) =>
+          toast({
+            variant: "error",
+            title: "Refresh failed.",
+            description: String(e),
+          }),
+        );
+      },
+    });
+
+    items.push({
+      id: "startOver",
+      label: "Start over",
+      category: "Playback",
+      keywords: ["restart", "start", "over"],
+      pinEligible: false,
+      run: () => {
+        setActionsOpen(false);
+        startOver();
+      },
+    });
+
+    items.push({
+      id: "theatre",
+      label: "Theatre",
+      category: "Display",
+      keywords: ["theatre", "wide", "layout"],
+      pinEligible: false,
+      disabled: !isDesktop,
+      rightLabel: theatreEnabled ? "On" : "Off",
+      run: () => {
+        setActionsOpen(false);
+        if (!isDesktop) return;
+        setTheatreMode((v) => !v);
+      },
+    });
+
+    items.push({
+      id: "miniPlayer",
+      label: "Mini player",
+      category: "Display",
+      keywords: ["mini", "picture", "dock"],
+      pinEligible: false,
+      rightLabel: miniEnabled ? "On" : "Off",
+      run: () => {
+        setActionsOpen(false);
+        const next = !miniEnabled;
+        setMiniEnabled(next);
+        toast({
+          variant: "info",
+          title: next ? "Mini player enabled." : "Mini player disabled.",
+          description: next
+            ? "Navigate away from Watch and the video will keep playing."
+            : "Leaving Watch will stop playback.",
+          durationMs: 3500,
+        });
+      },
+    });
+
+    items.push({
+      id: "audioOnly",
+      label: "Audio-only",
+      category: "Display",
+      keywords: ["audio", "audio only"],
+      pinEligible: false,
+      rightLabel: audioOnlyMode ? "On" : "Off",
+      run: () => {
+        setActionsOpen(false);
+        toggleAudioOnlyMode();
+      },
+    });
+
+    items.push({
+      id: "ambient",
+      label: "Ambient",
+      category: "Display",
+      keywords: ["ambient", "glow", "background"],
+      pinEligible: false,
+      disabled: !isDesktop,
+      rightLabel: ambientEnabled ? "On" : "Off",
+      run: () => {
+        setActionsOpen(false);
+        if (!isDesktop) return;
+        setAmbientMode((v) => !v);
+      },
+    });
+
+    items.push({
+      id: "chapters",
+      label: "Chapters",
+      category: "Panels",
+      keywords: ["chapters", "timeline"],
+      pinEligible: true,
+      disabled: chapters.length === 0,
+      run: () => {
+        setActionsOpen(false);
+        setChaptersOpen(true);
+        queueMicrotask(() => setChaptersOpen(true));
+      },
+    });
+
+    items.push({
+      id: "transcript",
+      label: "Transcript",
+      category: "Panels",
+      keywords: ["transcript", "captions", "text"],
+      pinEligible: true,
+      disabled: captionTracks.length === 0,
+      run: () => {
+        setActionsOpen(false);
+        setTranscriptOpen(true);
+      },
+    });
+
+    items.push({
+      id: "shortcuts",
+      label: "Keyboard shortcuts",
+      category: "Help",
+      keywords: ["keyboard", "shortcuts", "help", "keys"],
+      pinEligible: true,
+      run: () => {
+        openShortcutsDialog();
+      },
+    });
+
+    items.push({
+      id: "reportProblem",
+      label: "Report a problem",
+      category: "Help",
+      keywords: ["report", "problem", "bug"],
+      pinEligible: false,
+      run: () => {
+        setActionsOpen(false);
+        void onReportProblem();
+      },
+    });
+
+    return items;
+  }, [
+    ambientEnabled,
+    audioOnlyMode,
+    authHeader,
+    captionTracks.length,
+    chapters.length,
+    downloadBusy,
+    isDesktop,
+    likeBusy,
+    miniEnabled,
+    onAddToQueue,
+    onDownload,
+    onPlayNext,
+    onReportProblem,
+    openSaveDialog,
+    openShareSheet,
+    openShortcutsDialog,
+    playbackRefreshBusy,
+    refreshPlaybackUrl,
+    router,
+    setAmbientMode,
+    setChaptersOpen,
+    setMiniEnabled,
+    setTheatreMode,
+    setTranscriptOpen,
+    startOver,
+    theatreEnabled,
+    toast,
+    toggleAudioOnlyMode,
+    toggleLike,
+    toggleWatchLater,
+    video?.likedByMe,
+    watchLater,
+    watchLaterBusy,
+    watchPath,
+  ]);
+
+  const actionsById = useMemo(() => {
+    const map = new Map<string, WatchAction>();
+    for (const action of actions) {
+      map.set(action.id, action);
+    }
+    return map;
+  }, [actions]);
+
+  const pinnedActions = useMemo(
+    () =>
+      normalizedPinnedActionIds
+        .map((id) => actionsById.get(id))
+        .filter(Boolean) as WatchAction[],
+    [actionsById, normalizedPinnedActionIds],
+  );
+
+  const mobileBarActions = useMemo(
+    () => pinnedActions.slice(0, MOBILE_BAR_ACTIONS),
+    [pinnedActions],
+  );
+
+  const normalizedActionsQuery = useMemo(
+    () => actionsQuery.trim().toLowerCase(),
+    [actionsQuery],
+  );
+
+  const filteredActionSections = useMemo(() => {
+    const q = normalizedActionsQuery;
+    const categoryMatches = new Set<WatchActionCategory>();
+
+    if (q) {
+      for (const cat of categoryOrder) {
+        if (cat.toLowerCase().includes(q)) categoryMatches.add(cat);
+      }
+    }
+
+    const matchesAction = (action: WatchAction): boolean => {
+      if (!q) return true;
+      if (action.label.toLowerCase().includes(q)) return true;
+      for (const kw of action.keywords) {
+        if (kw.toLowerCase().includes(q)) return true;
+      }
+      return false;
+    };
+
+    const out: Array<{ category: WatchActionCategory; items: WatchAction[] }> = [];
+    for (const cat of categoryOrder) {
+      const inCat = actions.filter((a) => a.category === cat);
+      const items = q
+        ? categoryMatches.has(cat)
+          ? inCat
+          : inCat.filter(matchesAction)
+        : inCat;
+      if (items.length > 0) out.push({ category: cat, items });
+    }
+    return out;
+  }, [actions, categoryOrder, normalizedActionsQuery]);
+
+  const filteredPinEligibleActions = useMemo(() => {
+    const q = normalizedActionsQuery;
+    const categoryMatches = new Set<WatchActionCategory>();
+
+    if (q) {
+      for (const cat of categoryOrder) {
+        if (cat.toLowerCase().includes(q)) categoryMatches.add(cat);
+      }
+    }
+
+    const matchesAction = (action: WatchAction): boolean => {
+      if (!q) return true;
+      if (categoryMatches.has(action.category)) return true;
+      if (action.label.toLowerCase().includes(q)) return true;
+      for (const kw of action.keywords) {
+        if (kw.toLowerCase().includes(q)) return true;
+      }
+      return false;
+    };
+
+    return actions.filter((a) => a.pinEligible && matchesAction(a));
+  }, [actions, categoryOrder, normalizedActionsQuery]);
+
+  const flatFilteredActionIds = useMemo(() => {
+    if (actionsEditMode) return [];
+    const ids: string[] = [];
+    for (const section of filteredActionSections) {
+      for (const action of section.items) ids.push(action.id);
+    }
+    return ids;
+  }, [actionsEditMode, filteredActionSections]);
+
+  const filteredActionIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    flatFilteredActionIds.forEach((id, idx) => map.set(id, idx));
+    return map;
+  }, [flatFilteredActionIds]);
+
+  const focusFilteredActionAt = useCallback(
+    (idx: number) => {
+      const clamped = Math.max(0, Math.min(idx, flatFilteredActionIds.length - 1));
+      const id = flatFilteredActionIds[clamped];
+      if (!id) return;
+      queueMicrotask(() => actionsItemRefs.current[id]?.focus());
+    },
+    [flatFilteredActionIds],
+  );
+
+  useEffect(() => {
+    if (!actionsOpen) return;
+    if (actionsEditMode) return;
+    setActionsActiveIndex(0);
+  }, [actionsEditMode, actionsOpen, normalizedActionsQuery]);
+
+  const onActionsPanelKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (actionsEditMode) return;
+      if (flatFilteredActionIds.length === 0) return;
+
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const next = Math.min(actionsActiveIndex + 1, flatFilteredActionIds.length - 1);
+        setActionsActiveIndex(next);
+        focusFilteredActionAt(next);
+        return;
+      }
+
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const next = Math.max(actionsActiveIndex - 1, 0);
+        setActionsActiveIndex(next);
+        focusFilteredActionAt(next);
+        return;
+      }
+
+      if (e.key === "Home") {
+        e.preventDefault();
+        setActionsActiveIndex(0);
+        focusFilteredActionAt(0);
+        return;
+      }
+
+      if (e.key === "End") {
+        e.preventDefault();
+        const last = flatFilteredActionIds.length - 1;
+        setActionsActiveIndex(last);
+        focusFilteredActionAt(last);
+        return;
+      }
+
+      if (e.key === "Enter") {
+        const id = flatFilteredActionIds[actionsActiveIndex];
+        const el = id ? actionsItemRefs.current[id] : null;
+        if (!el) return;
+        if (el.disabled) {
+          e.preventDefault();
+          return;
+        }
+        el.click();
+      }
+    },
+    [actionsActiveIndex, actionsEditMode, flatFilteredActionIds, focusFilteredActionAt],
+  );
 
   if (loading) {
     return (
@@ -3082,22 +3959,22 @@ export default function WatchClient({
     "disabled:cursor-not-allowed disabled:opacity-50",
   );
 
-  const openSaveDialog = () => {
-    dismissOverflowMenu();
-    dismissShareMenu();
-    setSaveOpen(true);
-  };
-
-  const openClipDialog = () => {
-    dismissShareMenu();
-    setClipOpen(true);
-  };
+  const anyModalOpen =
+    saveOpen ||
+    shareSheetOpen ||
+    actionsOpen ||
+    clipOpen ||
+    sleepTimerOpen ||
+    abRepeatOpen ||
+    captionStyleOpen ||
+    reportOpen ||
+    shortcutsOpen;
 
   return (
     <>
     <div
       className={cx(
-        "space-y-6",
+        "space-y-6 pb-24 lg:pb-0",
         theatreEnabled
           ? null
           : "lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,420px)] lg:items-start lg:gap-6 lg:space-y-0 xl:gap-8",
@@ -3134,6 +4011,70 @@ export default function WatchClient({
               </Link>
             ) : null}
 
+            {hasQueueContext || hasGroupContext ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-muted-foreground">
+                <span>Playing from</span>
+                {hasQueueContext && hasGroupContext ? (
+                  <div className="inline-flex overflow-hidden rounded-full border border-border bg-surface">
+                    <button
+                      type="button"
+                      onClick={() => setPlaySource("queue")}
+                      className={cx(
+                        "px-3 py-1 text-[11px] font-medium transition",
+                        playSource === "queue"
+                          ? "bg-surface-2 text-foreground"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Queue
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPlaySource("group")}
+                      className={cx(
+                        "px-3 py-1 text-[11px] font-medium transition",
+                        playSource === "group"
+                          ? "bg-surface-2 text-foreground"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {contextGroupName ? contextGroupName : "Playlist"}
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-foreground">
+                    {playSource === "queue"
+                      ? "Queue"
+                      : playSource === "group" && contextGroupName
+                        ? contextGroupName
+                        : playSource === "group"
+                          ? "Playlist"
+                          : "Browse"}
+                  </span>
+                )}
+
+                {playSource === "queue" ? (
+                  <Link
+                    href="/queue"
+                    className="text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                  >
+                    Open
+                  </Link>
+                ) : playSource === "group" && normalizedGroupId ? (
+                  <Link
+                    href={
+                      authHeader
+                        ? `/groups/${encodeURIComponent(normalizedGroupId)}`
+                        : `/playlists/${encodeURIComponent(normalizedGroupId)}`
+                    }
+                    className="text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                  >
+                    Open
+                  </Link>
+                ) : null}
+              </div>
+            ) : null}
+
             {tags.length > 0 ? (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {tags.map((tag) => (
@@ -3164,439 +4105,58 @@ export default function WatchClient({
           </div>
 
           <div className="flex flex-col items-start gap-2 sm:items-end">
-            <div className="flex max-w-full items-center gap-2 overflow-x-auto pb-1 sm:flex-nowrap sm:pb-0">
+            <div className="hidden max-w-full items-center gap-2 overflow-x-auto pb-1 lg:flex lg:flex-nowrap lg:pb-0">
               {authHeader ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => void toggleWatchLater()}
-                    disabled={watchLaterBusy}
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
-                  >
-                    {watchLater === true ? "★ Saved" : "☆ Watch later"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void toggleLike()}
-                    disabled={likeBusy}
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
-                  >
-                    {likeBusy ? "Saving…" : video.likedByMe === true ? "♥ Liked" : "♡ Like"}
-                  </button>
-                  <button
-                    ref={saveButtonRef}
-                    type="button"
-                    onClick={openSaveDialog}
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
-                  >
-                    Save
-                  </button>
+                  {pinnedActions.slice(0, DESKTOP_PRIMARY_ACTIONS).map((action) => {
+                    const label = (() => {
+                      if (action.id === "watchLater") return watchLater === true ? "★ Saved" : "☆ Watch later";
+                      if (action.id === "like") {
+                        return likeBusy ? "Saving…" : video.likedByMe === true ? "♥ Liked" : "♡ Like";
+                      }
+                      return action.label;
+                    })();
+
+                    return (
+                      <button
+                        key={action.id}
+                        ref={
+                          action.id === "save"
+                            ? saveButtonRef
+                            : action.id === "share"
+                              ? shareButtonRef
+                              : undefined
+                        }
+                        type="button"
+                        onClick={action.run}
+                        disabled={action.disabled}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </>
               ) : (
-                <Link
-                  href={loginHref(watchPath)}
+                <button
+                  ref={shareButtonRef}
+                  type="button"
+                  onClick={openShareSheet}
                   className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
                 >
-                  Log in to save
-                </Link>
+                  Share
+                </button>
               )}
 
-              <details
-                ref={shareMenuRef}
-                className="relative shrink-0"
-                onToggle={() => setShareMenuOpen(Boolean(shareMenuRef.current?.open))}
+              <button
+                ref={actionsButtonRef}
+                type="button"
+                onClick={openActionsSheet}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.icon, "shrink-0")}
+                aria-label="More actions"
               >
-                <summary
-                  ref={shareMenuSummaryRef}
-                  className={cx(
-                    "list-none [&::-webkit-details-marker]:hidden",
-                    ui.button.base,
-                    ui.button.secondary,
-                    ui.button.sm,
-                  )}
-                  aria-label="Share menu"
-                >
-                  Share
-                </summary>
-                <div
-                  className={[
-                    "absolute right-0 top-[calc(100%+0.5rem)] z-30 w-64 overflow-hidden rounded-2xl border border-border bg-surface shadow-lg",
-                    "max-h-[70vh] overflow-y-auto overscroll-contain",
-                    "p-2",
-                  ].join(" ")}
-                  role="menu"
-                >
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissShareMenu();
-                      void onCopyWatchLink();
-                    }}
-                    role="menuitem"
-                  >
-                    Copy link
-                  </button>
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissShareMenu();
-                      void onCopyTimestampLink();
-                    }}
-                    role="menuitem"
-                  >
-                    Copy link at time
-                  </button>
-                  <button type="button" className={menuItemClass} onClick={openClipDialog} role="menuitem">
-                    Clip link…
-                  </button>
-                </div>
-              </details>
-
-              <details
-                ref={overflowMenuRef}
-                className="relative shrink-0"
-                onToggle={() => setOverflowMenuOpen(Boolean(overflowMenuRef.current?.open))}
-              >
-                <summary
-                  ref={overflowMenuSummaryRef}
-                  className={cx(
-                    "list-none [&::-webkit-details-marker]:hidden",
-                    ui.button.base,
-                    ui.button.secondary,
-                    ui.button.icon,
-                  )}
-                  aria-label="More actions"
-                >
-                  ⋯
-                </summary>
-                <div
-                  className={[
-                    "absolute right-0 top-[calc(100%+0.5rem)] z-30 w-72 overflow-hidden rounded-2xl border border-border bg-surface shadow-lg",
-                    "max-h-[70vh] overflow-y-auto overscroll-contain",
-                    "p-2",
-                  ].join(" ")}
-                  role="menu"
-                >
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      onAddToQueue();
-                    }}
-                    role="menuitem"
-                  >
-                    Add to queue
-                  </button>
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      onPlayNext();
-                    }}
-                    role="menuitem"
-                  >
-                    Play next
-                  </button>
-                  <Link
-                    href="/queue"
-                    className={menuItemClass}
-                    onClick={dismissOverflowMenu}
-                    role="menuitem"
-                  >
-                    Open queue
-                  </Link>
-                  <div className="my-2 h-px bg-border" />
-
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      const next = !miniEnabled;
-                      setMiniEnabled(next);
-                      toast({
-                        variant: "info",
-                        title: next ? "Mini player enabled." : "Mini player disabled.",
-                        description: next
-                          ? "Navigate away from Watch and the video will keep playing."
-                          : "Leaving Watch will stop playback.",
-                        durationMs: 3500,
-                      });
-                    }}
-                    role="menuitem"
-                  >
-                    <span>Mini player</span>
-                    <span className="text-muted-foreground">{miniEnabled ? "On" : "Off"}</span>
-                  </button>
-                  {isDesktop ? (
-                    <button
-                      type="button"
-                      className={menuItemClass}
-                      onClick={() => {
-                        dismissOverflowMenu();
-                        setTheatreMode((v) => !v);
-                      }}
-                      role="menuitem"
-                    >
-                      <span>Theatre</span>
-                      <span className="text-muted-foreground">{theatreEnabled ? "On" : "Off"}</span>
-                    </button>
-                  ) : null}
-                  {isDesktop ? (
-                    <button
-                      type="button"
-                      className={menuItemClass}
-                      onClick={() => {
-                        dismissOverflowMenu();
-                        setAmbientMode((v) => !v);
-                      }}
-                      role="menuitem"
-                    >
-                      <span>Ambient</span>
-                      <span className="text-muted-foreground">{ambientEnabled ? "On" : "Off"}</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      toggleAudioOnlyMode();
-                    }}
-                    role="menuitem"
-                  >
-                    <span>Audio-only</span>
-                    <span className="text-muted-foreground">{audioOnlyMode ? "On" : "Off"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      void onTogglePiP();
-                    }}
-                    role="menuitem"
-                  >
-                    <span>Picture-in-Picture</span>
-                    <span className="text-muted-foreground">{pipActive ? "On" : "Off"}</span>
-                  </button>
-                  <div className="my-2 h-px bg-border" />
-
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      setSleepTimerOpen(true);
-                    }}
-                    role="menuitem"
-                  >
-                    <span>Sleep timer</span>
-                    <span className="text-muted-foreground">{sleepTimerLabel}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      setAbRepeatOpen(true);
-                    }}
-                    role="menuitem"
-                  >
-                    <span>A–B repeat</span>
-                    <span className="text-muted-foreground">{abRepeatLabel}</span>
-                  </button>
-
-                  <div className="my-2 h-px bg-border" />
-                  <div className="px-3 py-2 text-xs font-semibold text-muted-foreground">Playback speed</div>
-                  {PLAYBACK_RATES.map((rate) => (
-                    <button
-                      key={rate}
-                      type="button"
-                      className={menuItemClass}
-                      onClick={() => {
-                        dismissOverflowMenu();
-                        setPlaybackRate(rate);
-                      }}
-                      role="menuitem"
-                    >
-                      <span>{rate}×</span>
-                      {Number(playbackRate) === rate ? (
-                        <span className="text-muted-foreground">✓</span>
-                      ) : (
-                        <span />
-                      )}
-                    </button>
-                  ))}
-
-                  {authHeader && resumeAt && resumeAt > 0 && startAtSeconds === null ? (
-                    <button
-                      type="button"
-                      className={menuItemClass}
-                      onClick={() => {
-                        dismissOverflowMenu();
-                        startOver();
-                      }}
-                      role="menuitem"
-                    >
-                      Start over
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    disabled={playbackRefreshBusy}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      refreshPlaybackUrl().catch((e) =>
-                        toast({
-                          variant: "error",
-                          title: "Refresh failed.",
-                          description: String(e),
-                        }),
-                      );
-                    }}
-                    role="menuitem"
-                  >
-                    {playbackRefreshBusy ? "Refreshing…" : "Refresh link"}
-                  </button>
-
-                  {captionTracks.length > 0 ? (
-                    <>
-                      <div className="my-2 h-px bg-border" />
-                      <button
-                        type="button"
-                        className={menuItemClass}
-                        onClick={() => {
-                          dismissOverflowMenu();
-                          setCaptionsEnabled((v) => !v);
-                        }}
-                        role="menuitem"
-                      >
-                        <span>Captions</span>
-                        <span className="text-muted-foreground">{captionsEnabled ? "On" : "Off"}</span>
-                      </button>
-                      {captionTracks.length > 1 ? (
-                        <div className="px-3 py-2 text-xs font-semibold text-muted-foreground">
-                          Caption language
-                        </div>
-                      ) : null}
-                      {captionTracks.length > 1
-                        ? captionTracks.map((t) => (
-                            <button
-                              key={`${t.lang}:${t.url}`}
-                              type="button"
-                              className={menuItemClass}
-                              onClick={() => {
-                                dismissOverflowMenu();
-                                setCaptionLang(t.lang);
-                              }}
-                              role="menuitem"
-                            >
-                              <span>{t.label}</span>
-                              {selectedCaption?.lang === t.lang ? (
-                                <span className="text-muted-foreground">✓</span>
-                              ) : (
-                                <span />
-                              )}
-                            </button>
-                          ))
-                        : null}
-                      <button
-                        type="button"
-                        className={menuItemClass}
-                        disabled={!captionsEnabled}
-                        onClick={() => {
-                          dismissOverflowMenu();
-                          setCaptionStyleOpen(true);
-                        }}
-                        role="menuitem"
-                      >
-                        Caption style…
-                      </button>
-                      <button
-                        type="button"
-                        className={menuItemClass}
-                        onClick={() => {
-                          dismissOverflowMenu();
-                          setTranscriptOpen(true);
-                        }}
-                        role="menuitem"
-                      >
-                        Transcript panel
-                      </button>
-                    </>
-                  ) : null}
-
-                  <div className="my-2 h-px bg-border" />
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      toggleDownload();
-                    }}
-                    role="menuitem"
-                  >
-                    {downloaded ? "Remove from Downloads" : "Save to Downloads"}
-                  </button>
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    disabled={downloadBusy}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      void onDownload();
-                    }}
-                    role="menuitem"
-                  >
-                    {downloadBusy ? "Downloading…" : "Download file"}
-                  </button>
-
-                  <div className="my-2 h-px bg-border" />
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    disabled={!prevVideoPath}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      goPrev();
-                    }}
-                    role="menuitem"
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    disabled={!nextVideoPath}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      goNext();
-                    }}
-                    role="menuitem"
-                  >
-                    Next
-                  </button>
-
-                  <div className="my-2 h-px bg-border" />
-                  <button
-                    type="button"
-                    className={menuItemClass}
-                    onClick={() => {
-                      dismissOverflowMenu();
-                      void onReportProblem();
-                    }}
-                    role="menuitem"
-                  >
-                    Report a problem
-                  </button>
-                </div>
-              </details>
+                ⋯
+              </button>
             </div>
           </div>
 
@@ -3817,26 +4377,40 @@ export default function WatchClient({
                     const active =
                       activeChapterSeconds !== null && ch.seconds === activeChapterSeconds;
                     return (
-                      <button
+                      <div
                         key={`${ch.seconds}-${ch.title}`}
-                        type="button"
-                        onClick={() => onJumpToChapter(ch.seconds)}
                         className={cx(
-                          "flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left transition",
-                          active ? "border-accent/70 bg-accent/10" : null,
-                          "hover:border-muted-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          "flex items-center gap-2 rounded-xl border px-2 py-1 transition",
+                          active
+                            ? "border-accent/70 bg-accent/10"
+                            : "border-border bg-surface-2 hover:border-muted-foreground/40",
                         )}
                       >
-                        <span className="shrink-0 text-xs font-semibold text-foreground">
-                          {formatSeconds(ch.seconds)}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                          {ch.title}
-                        </span>
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                          {active ? "Now" : "→"}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onJumpToChapter(ch.seconds)}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-1 py-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span className="shrink-0 text-xs font-semibold text-foreground">
+                            {formatSeconds(ch.seconds)}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                            {ch.title}
+                          </span>
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {active ? "Now" : "→"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onCopyChapterLink(ch.seconds)}
+                          className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                          title="Copy chapter link"
+                          aria-label={`Copy chapter link at ${formatSeconds(ch.seconds)}`}
+                        >
+                          ⧉
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -3877,6 +4451,37 @@ export default function WatchClient({
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       )}
                     />
+                    {transcriptQuery.trim() ? (
+                      <button
+                        type="button"
+                        onClick={onNextTranscriptMatch}
+                        disabled={transcriptMatchIndices.length === 0}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                      >
+                        Next match
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => void onCopyTranscript(false)}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                    >
+                      {transcriptQuery.trim() ? "Copy matches" : "Copy transcript"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onCopyTranscript(true)}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                    >
+                      Copy + time
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDownloadTranscript(true)}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                    >
+                      Download .txt
+                    </button>
                     {transcriptError ? (
                       <button
                         type="button"
@@ -3972,7 +4577,11 @@ export default function WatchClient({
         >
           {showQueueRail ? (
             <details
-              ref={queueDetailsRef}
+              open={railPrefs.queueOpen}
+              onToggle={(e) => {
+                const open = (e.currentTarget as HTMLDetailsElement).open;
+                setRailPrefs((prev) => (prev.queueOpen === open ? prev : { ...prev, queueOpen: open }));
+              }}
               className="rounded-2xl border border-border bg-surface p-4"
             >
               <summary className="list-none text-sm font-semibold [&::-webkit-details-marker]:hidden">
@@ -4083,11 +4692,24 @@ export default function WatchClient({
           ) : null}
 
           {normalizedGroupId ? (
-            <div className="space-y-3">
-              <div className="flex items-baseline justify-between gap-3">
-                <div className="text-sm font-semibold">
+            <details
+              open={railPrefs.upNextOpen}
+              onToggle={(e) => {
+                const open = (e.currentTarget as HTMLDetailsElement).open;
+                setRailPrefs((prev) => (prev.upNextOpen === open ? prev : { ...prev, upNextOpen: open }));
+              }}
+              className="rounded-2xl border border-border bg-surface p-4"
+            >
+              <summary className="list-none text-sm font-semibold [&::-webkit-details-marker]:hidden">
+                <span>
                   Up next{contextGroupName ? ` in ${contextGroupName}` : ""}
-                </div>
+                </span>
+                <span className="ml-2 text-xs font-normal text-muted-foreground">
+                  {contextLoading ? "(Loading…)" : contextItems.length > 0 ? `(${contextItems.length})` : ""}
+                </span>
+              </summary>
+
+              <div className="mt-3 space-y-3">
                 <Link
                   href={
                     authHeader
@@ -4098,111 +4720,492 @@ export default function WatchClient({
                 >
                   Open playlist
                 </Link>
-              </div>
 
-              {contextLoading ? (
-                <div className="space-y-3">
-                  {Array.from({ length: 3 }).map((_, i) => (
-                    <div key={i} className={cx("h-20", ui.skeleton)} />
-                  ))}
-                </div>
-              ) : contextError ? (
-                <div className={cx(ui.banner.base, ui.banner.error)}>
-                  <div className="font-medium">Couldn’t load group context</div>
-                  <div className="mt-1 text-muted-foreground">{contextError}</div>
-                </div>
-              ) : contextVideos.length === 0 ? (
-                <div className="rounded-2xl border border-border bg-surface p-4 text-xs text-muted-foreground">
-                  This group has no videos yet.
-                </div>
-              ) : contextItems.length === 0 ? (
-                <div className="rounded-2xl border border-border bg-surface p-4 text-xs text-muted-foreground">
-                  {contextVideos.some((v) => v.videoId === videoId)
-                    ? "You’re at the end of this group."
-                    : "This video isn’t part of the selected group."}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {contextItems.map((v) => (
-                    <MoreVideoRow
-                      key={v.videoId}
-                      video={v}
-                      href={
-                        groupContextQuery
-                          ? `/watch/${encodeURIComponent(v.videoId)}?${groupContextQuery}`
-                          : `/watch/${encodeURIComponent(v.videoId)}`
-                      }
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
+                {contextLoading ? (
+                  <div className="space-y-3">
+                    {Array.from({ length: 3 }).map((_, i) => (
+                      <div key={i} className={cx("h-20", ui.skeleton)} />
+                    ))}
+                  </div>
+                ) : contextError ? (
+                  <div className={cx(ui.banner.base, ui.banner.error)}>
+                    <div className="font-medium">Couldn’t load group context</div>
+                    <div className="mt-1 text-muted-foreground">{contextError}</div>
+                  </div>
+                ) : contextVideos.length === 0 ? (
+                  <div className="rounded-2xl border border-border bg-surface p-4 text-xs text-muted-foreground">
+                    This group has no videos yet.
+                  </div>
+                ) : contextItems.length === 0 ? (
+                  <div className="rounded-2xl border border-border bg-surface p-4 text-xs text-muted-foreground">
+                    {contextVideos.some((v) => v.videoId === videoId)
+                      ? "You’re at the end of this group."
+                      : "This video isn’t part of the selected group."}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {contextItems.map((v) => (
+                      <MoreVideoRow
+                        key={v.videoId}
+                        video={v}
+                        href={
+                          groupContextQuery
+                            ? `/watch/${encodeURIComponent(v.videoId)}?${groupContextQuery}`
+                            : `/watch/${encodeURIComponent(v.videoId)}`
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </details>
           ) : null}
 
           {showRelatedRail ? (
-            <div className="space-y-4">
-              <div className="flex items-baseline justify-between gap-3">
-                <div className="text-sm font-semibold">Related</div>
-                <div className="text-xs text-muted-foreground">{relatedSubtitle}</div>
+            <details
+              open={railPrefs.relatedOpen}
+              onToggle={(e) => {
+                const open = (e.currentTarget as HTMLDetailsElement).open;
+                setRailPrefs((prev) => (prev.relatedOpen === open ? prev : { ...prev, relatedOpen: open }));
+              }}
+              className="rounded-2xl border border-border bg-surface p-4"
+            >
+              <summary className="flex list-none items-baseline justify-between gap-3 text-sm font-semibold [&::-webkit-details-marker]:hidden">
+                <span>Related</span>
+                <span className="text-xs font-normal text-muted-foreground">{relatedSubtitle}</span>
+              </summary>
+              <div className="mt-3">
+                {relatedByCreator.loading || relatedByTag.loading ? (
+                  <div className="space-y-3">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                      <div key={i} className={cx("h-20", ui.skeleton)} />
+                    ))}
+                  </div>
+                ) : related.items.length === 0 ? null : (
+                  <div className="space-y-2">
+                    {related.items.map((v) => (
+                      <MoreVideoRow key={v.videoId} video={v} />
+                    ))}
+                  </div>
+                )}
               </div>
-              {relatedByCreator.loading || relatedByTag.loading ? (
-                <div className="space-y-3">
-                  {Array.from({ length: 4 }).map((_, i) => (
-                    <div key={i} className={cx("h-20", ui.skeleton)} />
-                  ))}
-                </div>
-              ) : related.items.length === 0 ? null : (
-                <div className="space-y-2">
-                  {related.items.map((v) => (
-                    <MoreVideoRow key={v.videoId} video={v} />
-                  ))}
-                </div>
-              )}
-            </div>
+            </details>
           ) : null}
 
           {showLatestRail ? (
-            <div className="space-y-4">
-              <div className="flex items-baseline justify-between gap-3">
-                <div className="text-sm font-semibold">More videos</div>
-                <div className="text-xs text-muted-foreground">Latest</div>
+            <details
+              open={railPrefs.moreOpen}
+              onToggle={(e) => {
+                const open = (e.currentTarget as HTMLDetailsElement).open;
+                setRailPrefs((prev) => (prev.moreOpen === open ? prev : { ...prev, moreOpen: open }));
+              }}
+              className="rounded-2xl border border-border bg-surface p-4"
+            >
+              <summary className="flex list-none items-baseline justify-between gap-3 text-sm font-semibold [&::-webkit-details-marker]:hidden">
+                <span>More videos</span>
+                <span className="text-xs font-normal text-muted-foreground">Latest</span>
+              </summary>
+              <div className="mt-3">
+                {moreVideos.loading ? (
+                  <div className="space-y-3">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                      <div key={i} className={cx("h-20", ui.skeleton)} />
+                    ))}
+                  </div>
+                ) : moreVideoItems.length === 0 ? null : (
+                  <div className="space-y-2">
+                    {moreVideoItems.map((v) => (
+                      <MoreVideoRow key={v.videoId} video={v} />
+                    ))}
+                    {moreVideos.hasMore ? (
+                      <button
+                        type="button"
+                        onClick={moreVideos.loadMore}
+                        disabled={moreVideos.loadingMore}
+                        className={cx(
+                          "w-full",
+                          ui.button.base,
+                          ui.button.secondary,
+                          ui.button.md,
+                        )}
+                      >
+                        {moreVideos.loadingMore ? "Loading…" : "Load more"}
+                      </button>
+                    ) : null}
+                  </div>
+                )}
               </div>
-              {moreVideos.loading ? (
-                <div className="space-y-3">
-                  {Array.from({ length: 4 }).map((_, i) => (
-                    <div
-                      key={i}
-                      className={cx("h-20", ui.skeleton)}
-                    />
-                  ))}
-                </div>
-              ) : moreVideoItems.length === 0 ? null : (
-                <div className="space-y-2">
-                  {moreVideoItems.map((v) => (
-                    <MoreVideoRow key={v.videoId} video={v} />
-                  ))}
-                  {moreVideos.hasMore ? (
-                    <button
-                      type="button"
-                      onClick={moreVideos.loadMore}
-                      disabled={moreVideos.loadingMore}
-                      className={cx(
-                        "w-full",
-                        ui.button.base,
-                        ui.button.secondary,
-                        ui.button.md,
-                      )}
-                    >
-                      {moreVideos.loadingMore ? "Loading…" : "Load more"}
-                    </button>
-                  ) : null}
-                </div>
-              )}
-            </div>
+            </details>
           ) : null}
         </aside>
       ) : null}
     </div>
+
+      {!isDesktop && !anyModalOpen ? (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-surface/95 backdrop-blur">
+          <div className="mx-auto flex max-w-3xl items-center gap-2 px-3 py-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
+            {authHeader ? (
+              <>
+                {mobileBarActions.map((action) => {
+                  const label = (() => {
+                    if (action.id === "watchLater") return watchLater === true ? "★ Saved" : "☆ Watch later";
+                    if (action.id === "like") {
+                      return likeBusy ? "Saving…" : video.likedByMe === true ? "♥ Liked" : "♡ Like";
+                    }
+                    return action.label;
+                  })();
+
+                  return (
+                    <button
+                      key={action.id}
+                      ref={
+                        action.id === "save"
+                          ? saveButtonRef
+                          : action.id === "share"
+                            ? shareButtonRef
+                            : undefined
+                      }
+                      type="button"
+                      onClick={action.run}
+                      disabled={action.disabled}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </>
+            ) : (
+              <button
+                ref={shareButtonRef}
+                type="button"
+                onClick={openShareSheet}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
+              >
+                Share
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={openActionsSheet}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.icon, "ml-auto shrink-0")}
+              aria-label="More actions"
+            >
+              ⋯
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {actionsOpen ? (
+        <div className="fixed inset-0 z-50 bg-black/40" role="presentation" onClick={closeActionsSheet}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Actions"
+            className={cx(
+              "fixed inset-x-0 bottom-0 max-h-[85vh] overflow-hidden rounded-t-2xl border border-border bg-surface shadow-2xl",
+              "sm:inset-x-1/2 sm:bottom-auto sm:top-24 sm:max-h-[70vh] sm:w-[min(34rem,calc(100vw-2rem))] sm:-translate-x-1/2 sm:rounded-2xl",
+            )}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={onActionsPanelKeyDown}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border p-3">
+              <div>
+                <div className="text-sm font-semibold">Actions</div>
+                <div className="mt-0.5 text-xs text-muted-foreground">
+                  {actionsEditMode
+                    ? `Pin up to ${MAX_PINNED_ACTIONS} actions. Desktop shows the first ${DESKTOP_PRIMARY_ACTIONS}; mobile shows the first ${MOBILE_BAR_ACTIONS}.`
+                    : "Search and run actions without clutter."}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActionsEditMode((v) => !v)}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  {actionsEditMode ? "Done" : "Customize"}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeActionsSheet}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            <div className="p-3">
+              <input
+                ref={actionsSearchRef}
+                value={actionsQuery}
+                onChange={(e) => setActionsQuery(e.target.value)}
+                onKeyDown={onActionsPanelKeyDown}
+                placeholder="Search actions"
+                className={cx(
+                  "h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                )}
+                aria-label="Search actions"
+              />
+
+              <div className="mt-3 max-h-[calc(85vh-7rem)] overflow-auto pr-1 sm:max-h-[calc(70vh-7rem)]">
+                {actionsEditMode ? (
+                  <div className="space-y-5">
+                    <div className="rounded-2xl border border-border bg-surface p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="text-sm font-semibold">Primary actions</div>
+                          <div className="mt-1 text-xs text-muted-foreground">
+                            Pinned actions appear in the top row (desktop) and bottom bar (mobile).
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={resetPinnedActions}
+                          className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                        >
+                          Reset
+                        </button>
+                      </div>
+
+                      <div className="mt-3 space-y-2">
+                        {normalizedPinnedActionIds.map((id, idx) => {
+                          const action = actionsById.get(id);
+                          if (!action) return null;
+                          return (
+                            <div
+                              key={id}
+                              className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-medium">{action.label}</div>
+                                <div className="mt-0.5 text-xs text-muted-foreground">{action.category}</div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => movePinnedAction(id, -1)}
+                                  disabled={idx === 0}
+                                  className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                                  aria-label="Move up"
+                                  title="Move up"
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => movePinnedAction(id, 1)}
+                                  disabled={idx === normalizedPinnedActionIds.length - 1}
+                                  className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                                  aria-label="Move down"
+                                  title="Move down"
+                                >
+                                  ↓
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => unpinAction(id)}
+                                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                                >
+                                  Unpin
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {normalizedPinnedActionIds.length === 0 ? (
+                          <div className="text-xs text-muted-foreground">No pinned actions.</div>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-muted-foreground">Pin eligible</div>
+                      {filteredPinEligibleActions.length === 0 ? (
+                        <div className="rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
+                          No actions match your search.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {filteredPinEligibleActions.map((action) => {
+                            const pinned = normalizedPinnedActionIds.includes(action.id);
+                            return (
+                              <div
+                                key={action.id}
+                                className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate text-sm font-medium">{action.label}</div>
+                                  <div className="mt-0.5 text-xs text-muted-foreground">{action.category}</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => (pinned ? unpinAction(action.id) : pinAction(action.id))}
+                                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                                >
+                                  {pinned ? "Unpin" : "Pin"}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4" role="menu" aria-label="Action list">
+                    {filteredActionSections.map((section) => (
+                      <div key={section.category} className="space-y-2">
+                        <div className="text-xs font-semibold text-muted-foreground">{section.category}</div>
+                        <div className="space-y-1">
+                          {section.items.map((action) => {
+                            const idx = filteredActionIndexById.get(action.id) ?? 0;
+                            const active = idx === actionsActiveIndex;
+                            return (
+                              <button
+                                key={action.id}
+                                ref={(el) => {
+                                  actionsItemRefs.current[action.id] = el;
+                                }}
+                                type="button"
+                                className={cx(menuItemClass, active ? "bg-surface-2" : null)}
+                                disabled={action.disabled}
+                                onMouseEnter={() => setActionsActiveIndex(idx)}
+                                onFocus={() => setActionsActiveIndex(idx)}
+                                onClick={action.run}
+                                role="menuitem"
+                              >
+                                <span>{action.label}</span>
+                                <span className="text-muted-foreground">{action.rightLabel ?? ""}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {shareSheetOpen ? (
+        <div className="fixed inset-0 z-50 bg-black/40 p-4" role="presentation" onClick={closeShareSheet}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Share"
+            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold">Share</div>
+              <button
+                type="button"
+                onClick={closeShareSheet}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-1">
+              <button
+                type="button"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.md, "w-full")}
+                onClick={() => void onCopyWatchLink()}
+              >
+                Copy link
+              </button>
+              <button
+                type="button"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.md, "w-full")}
+                onClick={() => void onCopyTimestampLink()}
+              >
+                Copy link at time
+              </button>
+              <button
+                type="button"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.md, "w-full")}
+                onClick={openClipDialog}
+              >
+                Clip link…
+              </button>
+            </div>
+
+            <div className="mt-3 text-xs text-muted-foreground">
+              Links use <span className="text-foreground">t</span> and{" "}
+              <span className="text-foreground">end</span> query params when applicable.
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {shortcutsOpen ? (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 p-4"
+          role="presentation"
+          onClick={() => {
+            setShortcutsOpen(false);
+            restoreLastFocus();
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Keyboard shortcuts"
+            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold">Keyboard shortcuts</div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShortcutsOpen(false);
+                  restoreLastFocus();
+                }}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-2 text-sm">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
+                <div>Play / Pause</div>
+                <div className="font-mono text-xs text-muted-foreground">Space</div>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
+                <div>Seek ±5s</div>
+                <div className="font-mono text-xs text-muted-foreground">← / →</div>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
+                <div>Seek ±10s</div>
+                <div className="font-mono text-xs text-muted-foreground">J / L</div>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
+                <div>Toggle captions</div>
+                <div className="font-mono text-xs text-muted-foreground">C</div>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
+                <div>Close dialogs</div>
+                <div className="font-mono text-xs text-muted-foreground">Esc</div>
+              </div>
+            </div>
+
+            <div className="mt-3 text-xs text-muted-foreground">
+              Some shortcuts depend on your browser and player focus.
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {saveOpen ? (
         <div
