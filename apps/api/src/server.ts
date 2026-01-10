@@ -2228,11 +2228,11 @@ export function buildServer(deps: AppDeps) {
 		    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
 		    const sort = query.sort ?? "new";
         const viewer = await authenticate(req.headers as Record<string, unknown>);
+        if (sort === "likes") return reply.code(400).send({ error: "BAD_REQUEST" });
 
 		    let cursorCreatedAt: string | null = null;
 		    let cursorId: string | null = null;
 		    let cursorViewCount: number | null = null;
-        let cursorLikeCount: number | null = null;
 		    if (query.cursor) {
 		      const decoded = (() => {
 		        try {
@@ -2265,16 +2265,6 @@ export function buildServer(deps: AppDeps) {
 		          return;
 		        }
 		        cursorViewCount = raw;
-		      } else if (sort === "likes") {
-		        const raw =
-		          decoded && typeof decoded === "object" && "likeCount" in decoded
-		            ? (decoded as { likeCount?: unknown }).likeCount
-		            : undefined;
-		        if (typeof raw !== "number") {
-		          badCursor(reply);
-		          return;
-		        }
-		        cursorLikeCount = raw;
 		      }
 		    }
 
@@ -2292,13 +2282,6 @@ export function buildServer(deps: AppDeps) {
 		        }
 		        params.push(cursorViewCount, cursorCreatedAt, cursorId);
 		        where += ` AND (v.view_count, v.created_at, v.id) < ($${params.length - 2}::int, $${params.length - 1}::timestamptz, $${params.length}::uuid)`;
-		      } else if (sort === "likes") {
-		        if (cursorLikeCount === null) {
-		          badCursor(reply);
-		          return;
-		        }
-		        params.push(cursorLikeCount, cursorCreatedAt, cursorId);
-		        where += ` AND (COALESCE(lc.like_count, 0)::int, v.published_at, v.id) < ($${params.length - 2}::int, $${params.length - 1}::timestamptz, $${params.length}::uuid)`;
 		      } else {
 		        params.push(cursorCreatedAt, cursorId);
 		        where += ` AND (v.created_at, v.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
@@ -2334,9 +2317,7 @@ export function buildServer(deps: AppDeps) {
 		        ORDER BY ${
 		          sort === "views"
 		            ? "v.view_count DESC, v.created_at DESC, v.id DESC"
-		            : sort === "likes"
-		              ? "COALESCE(lc.like_count, 0) DESC, v.published_at DESC NULLS LAST, v.id DESC"
-		              : "v.created_at DESC, v.id DESC"
+		            : "v.created_at DESC, v.id DESC"
 		        }
 		        LIMIT $${params.length} + 1
 		      `,
@@ -2349,11 +2330,10 @@ export function buildServer(deps: AppDeps) {
 		      ? encodeCursor({
 		          v: 1,
 		          t: "videos_user_public",
-		          createdAt: (sort === "likes" ? (last.published_at ?? last.created_at) : last.created_at).toISOString(),
+		          createdAt: last.created_at.toISOString(),
 		          id: last.id,
 		          sort,
 		          viewCount: sort === "views" ? last.view_count : undefined,
-              likeCount: sort === "likes" ? last.like_count : undefined,
 		          q: q ?? undefined,
 		          userId
 		        })
