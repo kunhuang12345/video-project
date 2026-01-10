@@ -114,6 +114,9 @@ EXPECT_ITER6_SEARCH_UNWATCHED="${EXPECT_ITER6_SEARCH_UNWATCHED:-0}"
 EXPECT_ITER6_SESSIONS="${EXPECT_ITER6_SESSIONS:-0}"
 EXPECT_ITER6_PLAYLIST_DUPLICATE="${EXPECT_ITER6_PLAYLIST_DUPLICATE:-0}"
 
+# Iteration 7 opt-in gates (disabled by default).
+EXPECT_ITER7_FEATURED_PLAYLIST="${EXPECT_ITER7_FEATURED_PLAYLIST:-0}"
+
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
@@ -407,6 +410,7 @@ echo "EXPECT_ITER6_CHANNEL_BANNER=${EXPECT_ITER6_CHANNEL_BANNER}"
 echo "EXPECT_ITER6_SEARCH_UNWATCHED=${EXPECT_ITER6_SEARCH_UNWATCHED}"
 echo "EXPECT_ITER6_SESSIONS=${EXPECT_ITER6_SESSIONS}"
 echo "EXPECT_ITER6_PLAYLIST_DUPLICATE=${EXPECT_ITER6_PLAYLIST_DUPLICATE}"
+echo "EXPECT_ITER7_FEATURED_PLAYLIST=${EXPECT_ITER7_FEATURED_PLAYLIST}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -2616,6 +2620,47 @@ if [ "${EXPECT_ITER6_PLAYLIST_DUPLICATE}" = "1" ]; then
 
   curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_id}" -H "${auth_header}" >/dev/null
   curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${new_id}" -H "${auth_header}" >/dev/null || true
+fi
+
+if [ "${EXPECT_ITER7_FEATURED_PLAYLIST}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER7_FEATURED_PLAYLIST=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-7 featured playlist (opt-in): PATCH /v1/profile/me featuredPlaylistId -> GET /v1/users/:id includes"
+
+  [ "$(http_code -X PATCH "${API_BASE_URL}/v1/profile/me" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"featuredPlaylistId":"not-a-uuid"}')" = "400" ] || exit 1
+
+  stamp="$(date +%s)"
+  g_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"qa-smoke-iter7-featured-${stamp}\",\"visibility\":\"public\"}")"
+  g_id="$(extract_json_string groupId "${g_json}")"
+  [ -n "${g_id}" ] || { echo "❌ iter7 featured playlist: could not extract groupId" >&2; echo "${g_json}" >&2; exit 1; }
+
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${g_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+
+  patch_code="$(http_code -X PATCH "${API_BASE_URL}/v1/profile/me" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"featuredPlaylistId\":\"${g_id}\"}")"
+  [ "${patch_code}" = "200" ] || { echo "❌ iter7 featured playlist: expected 200 from PATCH /v1/profile/me, got ${patch_code}" >&2; exit 1; }
+
+  me_uid="$(me_user_id_for_iter3)" || exit 1
+  user_json="$(curl -fsS "${API_BASE_URL}/v1/users/${me_uid}")"
+  printf '%s' "${user_json}" | tr -d '\n' | grep -q "\"featuredPlaylistId\":\"${g_id}\"" || {
+    echo "❌ iter7 featured playlist: expected /v1/users/:id to include featuredPlaylistId=${g_id}" >&2
+    echo "${user_json}" >&2
+    exit 1
+  }
+
+  http_code -X PATCH "${API_BASE_URL}/v1/profile/me" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"featuredPlaylistId":null}' >/dev/null || true
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_id}" -H "${auth_header}" >/dev/null || true
 fi
 
 if [ "${EXPECT_ITER1_TAGS}" = "1" ]; then
