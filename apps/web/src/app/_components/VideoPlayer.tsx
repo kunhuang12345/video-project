@@ -1495,6 +1495,20 @@ export default function VideoPlayer(props: VideoPlayerProps) {
               </div>
 
               <div className="rounded-2xl border border-border bg-surface-2 p-4">
+                <div className="text-xs font-semibold text-muted-foreground">Chapters</div>
+                <div className="mt-3 grid gap-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">Shift+n</span>
+                    <span>Next chapter</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-mono">Shift+p</span>
+                    <span>Previous chapter</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-border bg-surface-2 p-4">
                 <div className="text-xs font-semibold text-muted-foreground">Sound & screen</div>
                 <div className="mt-3 grid gap-2">
                   <div className="flex items-center justify-between gap-4">
