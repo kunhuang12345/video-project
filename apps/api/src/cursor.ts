@@ -17,6 +17,7 @@ export type CursorPayload = {
   sort?: "new" | "views" | "likes";
   viewCount?: number;
   likeCount?: number;
+  unwatched?: boolean;
   q?: string;
   status?: string;
   duration?: "short" | "medium" | "long";
@@ -24,6 +25,7 @@ export type CursorPayload = {
   publishedWithinDays?: number;
   ownerEmail?: string;
   userId?: string;
+  creatorUserId?: string;
   tag?: string;
   groupId?: string;
 };
@@ -37,6 +39,7 @@ const cursorSchema = z.object({
   sort: z.enum(["new", "views", "likes"]).optional(),
   viewCount: z.number().int().nonnegative().optional(),
   likeCount: z.number().int().nonnegative().optional(),
+  unwatched: z.boolean().optional(),
   q: z.string().optional(),
   status: z.string().optional(),
   duration: z.enum(["short", "medium", "long"]).optional(),
@@ -44,6 +47,7 @@ const cursorSchema = z.object({
   publishedWithinDays: z.number().int().positive().optional(),
   ownerEmail: z.string().optional(),
   userId: z.string().uuid().optional(),
+  creatorUserId: z.string().uuid().optional(),
   tag: z.string().min(1).optional(),
   groupId: z.string().uuid().optional()
 });

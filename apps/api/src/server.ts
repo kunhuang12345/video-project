@@ -1612,6 +1612,26 @@ export function buildServer(deps: AppDeps) {
 
     const query = meFollowingQuerySchema.parse(req.query ?? {});
     const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+    const creatorUserId = (() => {
+      const raw = (req.query as Record<string, unknown> | undefined)?.creatorUserId;
+      if (raw === undefined) return null;
+      const parsed = z.string().uuid().safeParse(raw);
+      if (!parsed.success) return "__invalid__";
+      return parsed.data;
+    })();
+    if (creatorUserId === "__invalid__") return reply.code(400).send({ error: "BAD_REQUEST" });
+
+    const requestedUnwatched = (() => {
+      const raw = (req.query as Record<string, unknown> | undefined)?.unwatched;
+      if (raw === undefined) return false;
+      const n = z.coerce.number().int().safeParse(raw);
+      if (!n.success) return "__invalid__";
+      return n.data === 1 ? true : "__invalid__";
+    })();
+    if (requestedUnwatched === "__invalid__") return reply.code(400).send({ error: "BAD_REQUEST" });
+
+    const paused = await historyPausedForUser(user.userId);
+    const unwatched = requestedUnwatched === true && !paused;
 
     let cursorCreatedAt: string | null = null;
     let cursorId: string | null = null;
@@ -1623,7 +1643,19 @@ export function buildServer(deps: AppDeps) {
           return null;
         }
       })();
-      if (!decoded || decoded.t !== "subscriptions_me" || decoded.userId !== user.userId) {
+      const cursorUnwatched =
+        decoded && typeof decoded === "object" && "unwatched" in decoded ? (decoded as { unwatched?: unknown }).unwatched : undefined;
+      const cursorCreatorUserId =
+        decoded && typeof decoded === "object" && "creatorUserId" in decoded
+          ? (decoded as { creatorUserId?: unknown }).creatorUserId
+          : undefined;
+      if (
+        !decoded ||
+        decoded.t !== "subscriptions_me" ||
+        decoded.userId !== user.userId ||
+        (cursorUnwatched ?? false) !== requestedUnwatched ||
+        (cursorCreatorUserId ?? undefined) !== (creatorUserId ?? undefined)
+      ) {
         badCursor(reply);
         return;
       }
@@ -1633,6 +1665,13 @@ export function buildServer(deps: AppDeps) {
 
     const params: Array<string | number> = [user.userId];
     let where = `WHERE f.follower_user_id = $1 AND v.status = 'published' AND v.hidden_at IS NULL`;
+    if (creatorUserId) {
+      params.push(creatorUserId);
+      where += ` AND f.followed_user_id = $${params.length}::uuid`;
+    }
+    if (unwatched) {
+      where += ` AND NOT EXISTS (SELECT 1 FROM watch_history_events h WHERE h.user_id = $1 AND h.video_id = v.id)`;
+    }
     if (cursorCreatedAt && cursorId) {
       params.push(cursorCreatedAt, cursorId);
       where += ` AND (v.published_at, v.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
@@ -1679,7 +1718,9 @@ export function buildServer(deps: AppDeps) {
           t: "subscriptions_me",
           createdAt: (last.published_at ?? last.created_at).toISOString(),
           id: last.id,
-          userId: user.userId
+          userId: user.userId,
+          unwatched: requestedUnwatched || undefined,
+          creatorUserId: creatorUserId ?? undefined
         })
       : null;
 
@@ -2223,12 +2264,23 @@ export function buildServer(deps: AppDeps) {
 			    const duration = query.duration ?? null;
 			    const uploaded = query.uploaded ?? null;
 			    const publishedWithinDays = query.publishedWithinDays ?? null;
+          const requestedUnwatched = (() => {
+            const raw = (req.query as Record<string, unknown> | undefined)?.unwatched;
+            if (raw === undefined) return false;
+            const n = z.coerce.number().int().safeParse(raw);
+            if (!n.success) return "__invalid__";
+            return n.data === 1 ? true : "__invalid__";
+          })();
+          if (requestedUnwatched === "__invalid__") return reply.code(400).send({ error: "BAD_REQUEST" });
+          if (requestedUnwatched === true && !viewer) return reply.code(400).send({ error: "BAD_REQUEST" });
+          const paused = viewer ? await historyPausedForUser(viewer.userId) : false;
+          const unwatched = requestedUnwatched === true && Boolean(viewer) && !paused;
 
-		    let cursorCreatedAt: string | null = null;
-		    let cursorId: string | null = null;
-		    let cursorViewCount: number | null = null;
-        let cursorLikeCount: number | null = null;
-		    if (query.cursor) {
+			    let cursorCreatedAt: string | null = null;
+			    let cursorId: string | null = null;
+			    let cursorViewCount: number | null = null;
+	        let cursorLikeCount: number | null = null;
+			    if (query.cursor) {
 	      const decoded = (() => {
 	        try {
 	          return decodeCursor(query.cursor);
@@ -2248,6 +2300,8 @@ export function buildServer(deps: AppDeps) {
 		        decoded && typeof decoded === "object" && "publishedWithinDays" in decoded
 		          ? (decoded as { publishedWithinDays?: unknown }).publishedWithinDays
 		          : undefined;
+          const cursorUnwatched =
+            decoded && typeof decoded === "object" && "unwatched" in decoded ? (decoded as { unwatched?: unknown }).unwatched : undefined;
 		      if (
 		        !decoded ||
 		        decoded.t !== "videos_public" ||
@@ -2255,7 +2309,8 @@ export function buildServer(deps: AppDeps) {
 		        (cursorSort ?? "new") !== sort ||
 		        (cursorDuration ?? undefined) !== (duration ?? undefined) ||
 		        (cursorUploaded ?? undefined) !== (uploaded ?? undefined) ||
-		        (cursorPublishedWithinDays ?? undefined) !== (publishedWithinDays ?? undefined)
+		        (cursorPublishedWithinDays ?? undefined) !== (publishedWithinDays ?? undefined) ||
+            (cursorUnwatched ?? false) !== requestedUnwatched
 		      ) {
 		        badCursor(reply);
 		        return;
@@ -2316,6 +2371,10 @@ export function buildServer(deps: AppDeps) {
 		        where += ` AND (dur.duration_seconds IS NULL OR dur.duration_seconds > ${mediumMax})`;
 		      }
 		    }
+        if (unwatched && viewer) {
+          params.push(viewer.userId);
+          where += ` AND NOT EXISTS (SELECT 1 FROM watch_history_events h WHERE h.user_id = $${params.length}::uuid AND h.video_id = v.id)`;
+        }
 		    if (cursorCreatedAt && cursorId) {
 		      if (sort === "views") {
 		        if (cursorViewCount === null) {
@@ -2391,6 +2450,7 @@ export function buildServer(deps: AppDeps) {
 		          sort,
 		          viewCount: sort === "views" ? last.view_count : undefined,
               likeCount: sort === "likes" ? last.like_count : undefined,
+              unwatched: requestedUnwatched || undefined,
 		          q: q ?? undefined,
 		          duration: duration ?? undefined,
 		          uploaded: uploaded ?? undefined,
