@@ -5,10 +5,13 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
+import VideoFiltersPanel from "@/app/_components/VideoFiltersPanel";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import { extractGroupItems, type GroupListItem, type GroupVisibility } from "@/lib/groupModels";
+import { useHybridList } from "@/lib/hybridList";
+import type { VideoSort } from "@/lib/p5Discoverability";
 import {
   clearSavedSearches,
   removeSavedSearch,
@@ -16,9 +19,14 @@ import {
   useSavedSearches,
 } from "@/lib/savedSearches";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
+import {
+  buildVideoFiltersBaseQuery,
+  buildVideoFiltersQueryString,
+  type DurationFilter,
+  type UploadedFilter,
+} from "@/lib/videoFilters";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
-const PAGE_SIZE = 24;
 const MAX_LIMIT = 100;
 const BULK_SAVE_LIMIT = 25;
 const BULK_SAVE_CONCURRENCY = 5;
@@ -29,25 +37,36 @@ function loginHref(next: string): string {
   return `/login?${params.toString()}`;
 }
 
-function buildSearchHref(params: { q: string; unwatched: boolean }): string {
-  const sp = new URLSearchParams();
-  if (params.q.trim()) sp.set("q", params.q.trim());
-  if (params.unwatched) sp.set("unwatched", "1");
-  const qs = sp.toString();
-  return qs ? `/search?${qs}` : "/search";
+function buildSearchHref(params: {
+  q: string;
+  sort: VideoSort;
+  duration: DurationFilter;
+  uploaded: UploadedFilter;
+  unwatched: boolean;
+}): string {
+  return `/search${buildVideoFiltersQueryString(params)}`;
 }
 
 export default function SearchClient({
   initialQuery,
   initialUnwatched,
+  initialSort,
+  initialDuration,
+  initialUploaded,
 }: {
   initialQuery: string;
   initialUnwatched: boolean;
+  initialSort: VideoSort;
+  initialDuration: DurationFilter;
+  initialUploaded: UploadedFilter;
 }) {
   const router = useRouter();
   const { toast } = useToast();
 
   const q = initialQuery.trim();
+  const sort = initialSort;
+  const duration = initialDuration;
+  const uploaded = initialUploaded;
   const unwatched = initialUnwatched;
 
   const [token, setToken] = useState<string | null>(null);
@@ -59,22 +78,49 @@ export default function SearchClient({
     });
   }, []);
 
-  const [input, setInput] = useState(q);
-  const [page, setPage] = useState(1);
+  const [input, setInput] = useState(initialQuery);
 
-  const limit = Math.min(PAGE_SIZE * page, MAX_LIMIT);
-
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [items, setItems] = useState<ReturnType<typeof extractVideoItems>>([]);
+  const currentHref = useMemo(
+    () => buildSearchHref({ q, sort, duration, uploaded, unwatched }),
+    [duration, q, sort, uploaded, unwatched],
+  );
 
   const savedSearches = useSavedSearches();
-  const currentHref = useMemo(() => buildSearchHref({ q, unwatched }), [q, unwatched]);
   const currentSaved = useMemo(
     () => savedSearches.some((it) => it.href === currentHref),
     [currentHref, savedSearches],
   );
+
+  const searchEnabled = Boolean(q) && (!unwatched || Boolean(authHeader));
+  const baseQuery = useMemo(
+    () =>
+      buildVideoFiltersBaseQuery({
+        q,
+        sort,
+        duration,
+        uploaded,
+        unwatched: unwatched && Boolean(authHeader),
+      }),
+    [authHeader, duration, q, sort, uploaded, unwatched],
+  );
+
+  const onUnauthorized = useCallback(() => {
+    clearStoredAuthToken();
+    setToken(null);
+  }, []);
+
+  const videoList = useHybridList<VideoListItem>({
+    enabled: searchEnabled,
+    key: `search:${q}:${sort}:${duration}:${uploaded}:${unwatched}:${Boolean(authHeader)}`,
+    endpoint: "/v1/videos",
+    baseQuery,
+    pageSize: 24,
+    maxLimit: MAX_LIMIT,
+    headers: authHeader ? { Authorization: authHeader } : undefined,
+    onUnauthorized,
+    extractItems: extractVideoItems,
+    notFoundMessage: "Search isn’t available yet.",
+  });
 
   const [saveAllOpen, setSaveAllOpen] = useState(false);
   const [myGroups, setMyGroups] = useState<GroupListItem[]>([]);
@@ -124,8 +170,7 @@ export default function SearchClient({
 
   useEffect(() => {
     setInput(q);
-    setPage(1);
-  }, [q, unwatched]);
+  }, [q]);
 
   useEffect(() => {
     if (!saveAllOpen) return;
@@ -217,74 +262,17 @@ export default function SearchClient({
     return () => ac.abort();
   }, [authHeader, currentHref, router, saveAllOpen, selectedGroupId]);
 
-  useEffect(() => {
-    if (!q) {
-      setItems([]);
-      setError(null);
-      setLoading(false);
-      setLoadingMore(false);
-      return;
-    }
-
-    if (unwatched && !authHeader) {
-      setItems([]);
-      setError(null);
-      setLoading(false);
-      setLoadingMore(false);
-      return;
-    }
-
-    const ac = new AbortController();
-    (async () => {
-      try {
-        if (page === 1) {
-          setLoading(true);
-        } else {
-          setLoadingMore(true);
-        }
-        setError(null);
-        const params = new URLSearchParams();
-        params.set("q", q);
-        params.set("limit", String(limit));
-        if (unwatched) params.set("unwatched", "1");
-        const url = apiPath(`/v1/videos?${params.toString()}`);
-        const res = await fetch(url, {
-          signal: ac.signal,
-          headers: { accept: "application/json", ...(authHeader ? { Authorization: authHeader } : {}) },
-        });
-        if (res.status === 401 || res.status === 403) {
-          clearStoredAuthToken();
-          setToken(null);
-          throw new Error("UNAUTHORIZED");
-        }
-        if (!res.ok) throw new Error(`Search failed: ${res.status}`);
-        setItems(extractVideoItems((await res.json()) as unknown));
-      } catch (e) {
-        if ((e as Error).name !== "AbortError") {
-          const msg = (e as Error).message || "Search failed";
-          setError(msg === "UNAUTHORIZED" ? "Log in to filter unwatched videos." : msg);
-        }
-      } finally {
-        setLoading(false);
-        setLoadingMore(false);
-      }
-    })();
-
-    return () => ac.abort();
-  }, [authHeader, limit, page, q, unwatched]);
-
   const onSubmit = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
       const nextQ = input.trim();
-      setPage(1);
       if (!nextQ) {
         router.push("/search");
         return;
       }
-      router.push(buildSearchHref({ q: nextQ, unwatched }));
+      router.push(buildSearchHref({ q: nextQ, sort, duration, uploaded, unwatched }));
     },
-    [input, router, unwatched],
+    [duration, input, router, sort, uploaded, unwatched],
   );
 
   const content = useMemo(() => {
@@ -299,162 +287,173 @@ export default function SearchClient({
       );
     }
 
-    if (unwatched && !authHeader) {
-      return (
-        <div className="rounded-2xl border border-border bg-surface p-6">
-          <div className="text-sm font-medium">Log in to filter unwatched</div>
-          <div className="mt-1 text-sm text-muted-foreground">
-            Unwatched-only search requires an account.
-          </div>
-          <div className="mt-5 flex flex-wrap gap-2">
-            <Link
-              href={loginHref(currentHref)}
-              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
-            >
-              Log in
-            </Link>
-            <button
-              type="button"
-              onClick={() => router.push(buildSearchHref({ q, unwatched: false }))}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-            >
-              Show all
-            </button>
-          </div>
-        </div>
-      );
-    }
-
-    if (loading) {
-      return (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div
-              key={i}
-              className="h-56 animate-pulse rounded-2xl border border-border bg-muted"
-            />
-          ))}
-        </div>
-      );
-    }
-
-    if (error) {
-      return (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-foreground">
-          <div className="text-sm font-medium">Couldn’t search</div>
-          <div className="mt-1 text-sm text-muted-foreground">{error}</div>
-          <div className="mt-4 flex gap-2">
-            <button
-              type="button"
-              onClick={() => location.reload()}
-              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Reload
-            </button>
-            <Link
-              href="/"
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Back
-            </Link>
-          </div>
-        </div>
-      );
-    }
-
-    if (items.length === 0) {
-      return (
-        <div className="rounded-2xl border border-border bg-surface p-6">
-          <div className="text-sm font-medium">{unwatched ? "No unwatched results" : "No results"}</div>
-          <div className="mt-1 text-sm text-muted-foreground">
-            {unwatched ? (
-              <>
-                No unwatched videos matched <span className="text-foreground">{q}</span>.
-              </>
-            ) : (
-              <>
-                No published videos matched <span className="text-foreground">{q}</span>.
-              </>
-            )}
-          </div>
-          <div className="mt-5 flex flex-wrap gap-2">
-            <Link
-              href="/"
-              className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Back to Browse
-            </Link>
-            <button
-              type="button"
-              onClick={() => router.push("/search")}
-              className="rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Clear search
-            </button>
-          </div>
-        </div>
-      );
-    }
-
     return (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={unwatched}
-                onChange={(e) => {
-                  if (e.target.checked && !authHeader) {
-                    router.push(loginHref(buildSearchHref({ q, unwatched: true })));
-                    return;
-                  }
-                  router.push(buildSearchHref({ q, unwatched: e.target.checked }));
-                }}
-                className={ui.control.checkbox}
-              />
-              <span className="text-muted-foreground">Unwatched only</span>
-            </label>
+      <div className="space-y-6">
+        <VideoFiltersPanel
+          sort={sort}
+          duration={duration}
+          uploaded={uploaded}
+          unwatched={unwatched}
+          onChange={(next) => {
+            if (next.unwatched && !authHeader) {
+              router.push(
+                loginHref(
+                  buildSearchHref({
+                    q,
+                    sort: next.sort,
+                    duration: next.duration,
+                    uploaded: next.uploaded,
+                    unwatched: true,
+                  }),
+                ),
+              );
+              return;
+            }
+            router.push(
+              buildSearchHref({
+                q,
+                sort: next.sort,
+                duration: next.duration,
+                uploaded: next.uploaded,
+                unwatched: next.unwatched,
+              }),
+            );
+          }}
+        />
 
-            <button
-              type="button"
-              onClick={openSaveAll}
-              disabled={items.length === 0}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-            >
-              Save results to playlist
-            </button>
+        {unwatched && !authHeader ? (
+          <div className="rounded-2xl border border-border bg-surface p-6">
+            <div className="text-sm font-medium">Log in to filter unwatched</div>
+            <div className="mt-1 text-sm text-muted-foreground">
+              Unwatched-only search requires an account.
+            </div>
+            <div className="mt-5 flex flex-wrap gap-2">
+              <Link
+                href={loginHref(currentHref)}
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+              >
+                Log in
+              </Link>
+              <button
+                type="button"
+                onClick={() => router.push(buildSearchHref({ q, sort, duration, uploaded, unwatched: false }))}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                Show all
+              </button>
+            </div>
           </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-          {items.map((v) => (
-            <VideoCard
-              key={v.videoId}
-              video={v}
-              href={`/watch/${encodeURIComponent(v.videoId)}`}
-              showStatus={false}
-            />
-          ))}
-        </div>
-
-        {items.length === limit && limit < MAX_LIMIT ? (
-          <div className="flex justify-center">
-            <button
-              type="button"
-              onClick={() => setPage((p) => p + 1)}
-              disabled={loadingMore}
-              className="rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {loadingMore ? "Loading…" : "Load more"}
-            </button>
+        ) : videoList.loading && videoList.items.length === 0 ? (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className={cx("h-56", ui.skeleton)} />
+            ))}
           </div>
-        ) : null}
+        ) : videoList.error ? (
+          <div className={cx(ui.banner.base, ui.banner.error)}>
+            <div className="text-sm font-medium">Couldn’t search</div>
+            <div className="mt-1 text-sm text-muted-foreground">{videoList.error}</div>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => location.reload()}
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+              >
+                Reload
+              </button>
+              <Link href="/" className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}>
+                Back
+              </Link>
+            </div>
+          </div>
+        ) : videoList.items.length === 0 ? (
+          <div className="rounded-2xl border border-border bg-surface p-6">
+            <div className="text-sm font-medium">{unwatched ? "No unwatched results" : "No results"}</div>
+            <div className="mt-1 text-sm text-muted-foreground">
+              {unwatched ? (
+                <>
+                  No unwatched videos matched <span className="text-foreground">{q}</span>.
+                </>
+              ) : (
+                <>
+                  No published videos matched <span className="text-foreground">{q}</span>.
+                </>
+              )}
+            </div>
+            <div className="mt-5 flex flex-wrap gap-2">
+              <Link href="/" className={cx(ui.button.base, ui.button.primary, ui.button.sm)}>
+                Back to Browse
+              </Link>
+              <button
+                type="button"
+                onClick={() => router.push("/search")}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                Clear search
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={openSaveAll}
+                disabled={videoList.items.length === 0}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                Save results to playlist
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+              {videoList.items.map((v) => (
+                <VideoCard
+                  key={v.videoId}
+                  video={v}
+                  href={`/watch/${encodeURIComponent(v.videoId)}`}
+                  showStatus={false}
+                />
+              ))}
+            </div>
+
+            {videoList.hasMore ? (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={videoList.loadMore}
+                  disabled={videoList.loadingMore}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
+                >
+                  {videoList.loadingMore ? "Loading…" : "Load more"}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        )}
       </div>
     );
-  }, [authHeader, currentHref, error, items, limit, loading, loadingMore, openSaveAll, q, router, unwatched]);
+  }, [
+    authHeader,
+    currentHref,
+    duration,
+    openSaveAll,
+    q,
+    router,
+    sort,
+    uploaded,
+    unwatched,
+    videoList.error,
+    videoList.hasMore,
+    videoList.items,
+    videoList.loading,
+    videoList.loadingMore,
+    videoList.loadMore,
+  ]);
 
   const bulkCandidates = useMemo(
-    () => items.slice(0, BULK_SAVE_LIMIT),
-    [items],
+    () => videoList.items.slice(0, BULK_SAVE_LIMIT),
+    [videoList.items],
   );
 
   const selectedGroupVideoIdSet = useMemo(
@@ -815,14 +814,14 @@ export default function SearchClient({
             className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="text-sm font-semibold">Save results to playlist</div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  Saves the first {Math.min(BULK_SAVE_LIMIT, items.length)} result
-                  {items.length === 1 ? "" : "s"} to one playlist.
-                </div>
-              </div>
+	          <div className="flex items-start justify-between gap-3">
+	            <div>
+	              <div className="text-sm font-semibold">Save results to playlist</div>
+	              <div className="mt-1 text-xs text-muted-foreground">
+	                Saves the first {Math.min(BULK_SAVE_LIMIT, videoList.items.length)} result
+	                {videoList.items.length === 1 ? "" : "s"} to one playlist.
+	              </div>
+	            </div>
               <button
                 type="button"
                 onClick={closeSaveAll}

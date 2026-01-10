@@ -6,14 +6,22 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import UserAvatar from "@/app/_components/UserAvatar";
 import VideoCard from "@/app/_components/VideoCard";
-import VideoSortToggle from "@/app/_components/VideoSortToggle";
+import VideoFiltersPanel from "@/app/_components/VideoFiltersPanel";
 import { EmptyState, ErrorState } from "@/app/_components/ui/states";
 import { useToast } from "@/app/_components/ui/toast";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
 import { useHybridList } from "@/lib/hybridList";
-import { parseVideoSort, shortId, sortToParam, type VideoSort } from "@/lib/p5Discoverability";
+import { parseVideoSort, shortId, type VideoSort } from "@/lib/p5Discoverability";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
+import {
+  buildVideoFiltersBaseQuery,
+  buildVideoFiltersQueryString,
+  parseDurationFilter,
+  parseUploadedFilter,
+  type DurationFilter,
+  type UploadedFilter,
+} from "@/lib/videoFilters";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 type TopCreator = {
@@ -23,22 +31,20 @@ type TopCreator = {
   publishedVideoCount: number;
 };
 
-function buildQueryString(params: Record<string, string | null | undefined>) {
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (!v) continue;
-    sp.set(k, v);
-  }
-  const qs = sp.toString();
-  return qs ? `?${qs}` : "";
-}
-
 export default function TagClient({ tag }: { tag: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast } = useToast();
 
   const q = (searchParams.get("q") ?? "").trim();
+  const duration: DurationFilter = useMemo(
+    () => parseDurationFilter(searchParams.get("duration")),
+    [searchParams],
+  );
+  const uploaded: UploadedFilter = useMemo(
+    () => parseUploadedFilter(searchParams.get("uploaded")),
+    [searchParams],
+  );
   const sort: VideoSort = useMemo(
     () => parseVideoSort(searchParams.get("sort")),
     [searchParams],
@@ -104,9 +110,15 @@ export default function TagClient({ tag }: { tag: string }) {
 
   const loginHref = useMemo(() => {
     const params = new URLSearchParams();
-    params.set("next", `/tags/${encodeURIComponent(tag)}`);
+    const next = `/tags/${encodeURIComponent(tag)}${buildVideoFiltersQueryString({
+      q,
+      sort,
+      duration,
+      uploaded,
+    })}`;
+    params.set("next", next);
     return `/login?${params.toString()}`;
-  }, [tag]);
+  }, [duration, q, sort, tag, uploaded]);
 
   const toggleFollow = useCallback(async () => {
     if (!authHeader) {
@@ -160,12 +172,8 @@ export default function TagClient({ tag }: { tag: string }) {
   }, [authHeader, followBusy, followSupported, followed, loginHref, router, tag, toast]);
 
   const baseQuery = useMemo(() => {
-    const params = new URLSearchParams();
-    if (q) params.set("q", q);
-    const sortParam = sortToParam(sort);
-    if (sortParam) params.set("sort", sortParam);
-    return params.toString();
-  }, [q, sort]);
+    return buildVideoFiltersBaseQuery({ q, sort, duration, uploaded });
+  }, [duration, q, sort, uploaded]);
 
   const [topCreators, setTopCreators] = useState<TopCreator[] | null>(null);
   const [topCreatorsLoading, setTopCreatorsLoading] = useState(false);
@@ -233,7 +241,7 @@ export default function TagClient({ tag }: { tag: string }) {
 
   const list = useHybridList<VideoListItem>({
     enabled: true,
-    key: `tag:${tag}:${q}:${sort}`,
+    key: `tag:${tag}:${q}:${sort}:${duration}:${uploaded}`,
     endpoint: `/v1/tags/${encodeURIComponent(tag)}`,
     baseQuery,
     pageSize: 24,
@@ -244,30 +252,26 @@ export default function TagClient({ tag }: { tag: string }) {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const onApplyQ = useCallback(
-    (nextQ: string, nextSort: VideoSort = sort) => {
-      const trimmed = nextQ.trim();
+  const replaceFilters = useCallback(
+    (next: { q: string; sort: VideoSort; duration: DurationFilter; uploaded: UploadedFilter }) => {
       router.replace(
-        `/tags/${encodeURIComponent(tag)}${buildQueryString({
-          q: trimmed ? trimmed : null,
-          sort: sortToParam(nextSort),
+        `/tags/${encodeURIComponent(tag)}${buildVideoFiltersQueryString({
+          q: next.q,
+          sort: next.sort,
+          duration: next.duration,
+          uploaded: next.uploaded,
         })}`,
       );
     },
-    [router, sort, tag],
+    [router, tag],
   );
 
   const onSubmit = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      onApplyQ(inputRef.current?.value ?? "");
+      replaceFilters({ q: inputRef.current?.value ?? "", sort, duration, uploaded });
     },
-    [onApplyQ],
-  );
-
-  const onChangeSort = useCallback(
-    (next: VideoSort) => onApplyQ(q, next),
-    [onApplyQ, q],
+    [duration, replaceFilters, sort, uploaded],
   );
 
   return (
@@ -302,7 +306,6 @@ export default function TagClient({ tag }: { tag: string }) {
                   ? "Unfollow"
                   : "Follow"}
           </button>
-          <VideoSortToggle sort={sort} onChange={onChangeSort} />
           <Link
             href="/"
             className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
@@ -311,6 +314,17 @@ export default function TagClient({ tag }: { tag: string }) {
           </Link>
         </div>
       </div>
+
+      <VideoFiltersPanel
+        sort={sort}
+        duration={duration}
+        uploaded={uploaded}
+        unwatched={false}
+        allowUnwatched={false}
+        onChange={(next) =>
+          replaceFilters({ q, sort: next.sort, duration: next.duration, uploaded: next.uploaded })
+        }
+      />
 
       {topCreatorsLoading ? (
         <div className={cx("h-24", ui.skeleton)} />
@@ -380,7 +394,7 @@ export default function TagClient({ tag }: { tag: string }) {
         {q ? (
           <button
             type="button"
-            onClick={() => onApplyQ("", sort)}
+            onClick={() => replaceFilters({ q: "", sort, duration, uploaded })}
             className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
             Clear

@@ -58,6 +58,24 @@ function UsersIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+function SearchIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M11 19a8 8 0 1 0-8-8 8 8 0 0 0 8 8Z"
+        stroke="currentColor"
+        strokeWidth="2"
+      />
+      <path
+        d="m21 21-4.35-4.35"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 function BellIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
@@ -239,6 +257,13 @@ export default function SidebarNav({
         active: (p, s) => p === "/" && (s.get("view") ?? "videos") !== "groups",
       },
       {
+        key: "search",
+        label: "Search",
+        href: "/search",
+        icon: <SearchIcon className="size-5" />,
+        active: (p) => p === "/search" || p.startsWith("/search/"),
+      },
+      {
         key: "browse-groups",
         label: "Browse groups",
         href: "/?view=groups",
@@ -250,7 +275,16 @@ export default function SidebarNav({
         label: "Tags",
         href: "/tags",
         icon: <TagIcon className="size-5" />,
-        active: (p) => p === "/tags" || p.startsWith("/tags/"),
+        active: (p) =>
+          p === "/tags" || (p.startsWith("/tags/") && !p.startsWith("/tags/following")),
+      },
+      {
+        key: "followed-tags-feed",
+        label: "Followed tags",
+        href: "/tags/following/feed",
+        requiresAuth: true,
+        icon: <TagIcon className="size-5" />,
+        active: (p) => p === "/tags/following/feed" || p.startsWith("/tags/following/feed/"),
       },
       {
         key: "tag-bundles",

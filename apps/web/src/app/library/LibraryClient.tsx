@@ -1037,17 +1037,25 @@ export default function LibraryClient() {
             </section>
           ) : null}
 
-          {tab === "all" && followedTags && followedTags.length > 0 ? (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-semibold">Followed tags</h2>
-                <span className="text-xs text-muted-foreground">
-                  {followedTags.length} tags
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {followedTags.map((it) => (
-                  <Link
+	          {tab === "all" && followedTags && followedTags.length > 0 ? (
+	            <section className="space-y-3">
+	              <div className="flex items-center justify-between">
+	                <h2 className="text-lg font-semibold">Followed tags</h2>
+	                <div className="flex items-center gap-2">
+	                  <span className="text-xs text-muted-foreground">
+	                    {followedTags.length} tags
+	                  </span>
+	                  <Link
+	                    href="/tags/following/feed"
+	                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                  >
+	                    Open feed
+	                  </Link>
+	                </div>
+	              </div>
+	              <div className="flex flex-wrap gap-2">
+	                {followedTags.map((it) => (
+	                  <Link
                     key={it.tag}
                     href={`/tags/${encodeURIComponent(it.tag)}`}
                     className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
