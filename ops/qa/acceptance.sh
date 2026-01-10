@@ -71,6 +71,7 @@ Optional:
   --iter6-sessions Enable Iter-6 sessions management gate in smoke (GET /v1/auth/sessions + revoke validation).
   --iter6-playlist-duplicate Enable Iter-6 playlist duplicate gate in smoke (POST /v1/me/groups/:id/duplicate).
   --iter7-featured-playlist Enable Iter-7 featured playlist gate in smoke (PATCH /v1/profile/me featuredPlaylistId + GET /v1/users/:id includes).
+  --iter8-updates-seed Enable Iter-8 deterministic Updates seed gate in smoke (create an unseen notifications item; supports F117/F118 observability).
   --no-build     Skip --build on bring-up.
   --no-up        Skip bring-up (assume stack already running; script will not start/modify services).
 
@@ -137,6 +138,7 @@ ITER6_SEARCH_UNWATCHED=0
 ITER6_SESSIONS=0
 ITER6_PLAYLIST_DUPLICATE=0
 ITER7_FEATURED_PLAYLIST=0
+ITER8_UPDATES_SEED=0
 NO_BUILD=0
 NO_UP=0
 ENV_FILE=""
@@ -215,6 +217,7 @@ while [[ $# -gt 0 ]]; do
     --iter6-sessions) ITER6_SESSIONS=1; shift ;;
     --iter6-playlist-duplicate) ITER6_PLAYLIST_DUPLICATE=1; shift ;;
     --iter7-featured-playlist) ITER7_FEATURED_PLAYLIST=1; shift ;;
+    --iter8-updates-seed) ITER8_UPDATES_SEED=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --no-up) NO_UP=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -594,6 +597,9 @@ if [[ "$ITER6_PLAYLIST_DUPLICATE" == "1" ]]; then
 fi
 if [[ "$ITER7_FEATURED_PLAYLIST" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_ITER7_FEATURED_PLAYLIST=1")
+fi
+if [[ "$ITER8_UPDATES_SEED" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER8_UPDATES_SEED=1")
 fi
 
 if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" || "$P7_ADMIN" == "1" ) ]]; then

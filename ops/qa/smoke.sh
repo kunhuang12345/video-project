@@ -117,6 +117,9 @@ EXPECT_ITER6_PLAYLIST_DUPLICATE="${EXPECT_ITER6_PLAYLIST_DUPLICATE:-0}"
 # Iteration 7 opt-in gates (disabled by default).
 EXPECT_ITER7_FEATURED_PLAYLIST="${EXPECT_ITER7_FEATURED_PLAYLIST:-0}"
 
+# Iteration 8 opt-in gates (disabled by default).
+EXPECT_ITER8_UPDATES_SEED="${EXPECT_ITER8_UPDATES_SEED:-0}"
+
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
@@ -411,6 +414,7 @@ echo "EXPECT_ITER6_SEARCH_UNWATCHED=${EXPECT_ITER6_SEARCH_UNWATCHED}"
 echo "EXPECT_ITER6_SESSIONS=${EXPECT_ITER6_SESSIONS}"
 echo "EXPECT_ITER6_PLAYLIST_DUPLICATE=${EXPECT_ITER6_PLAYLIST_DUPLICATE}"
 echo "EXPECT_ITER7_FEATURED_PLAYLIST=${EXPECT_ITER7_FEATURED_PLAYLIST}"
+echo "EXPECT_ITER8_UPDATES_SEED=${EXPECT_ITER8_UPDATES_SEED}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -1293,6 +1297,63 @@ create_ready_video() {
   status="$(extract_json_string status "${complete_json}")"
   if [ "${status}" != "ready" ]; then
     echo "❌ iter2: expected upload-complete status=ready, got '${status}'" >&2
+    echo "${complete_json}" >&2
+    return 1
+  fi
+
+  printf '%s' "${vid}"
+}
+
+create_ready_video_for_auth_header() {
+  # usage: create_ready_video_for_auth_header "<authorization: Bearer ...>" "<title>" -> prints videoId
+  user_auth_header="$1"
+  title="$2"
+
+  if [ -z "${user_auth_header}" ]; then
+    echo "❌ create_ready_video_for_auth_header requires a user bearer token" >&2
+    return 1
+  fi
+
+  create_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos" \
+    -H "${user_auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"title\":\"${title}\",\"description\":\"iter8 updates seed\"}")" || return 1
+  vid="$(extract_json_string videoId "${create_json}")"
+  if [ -z "${vid}" ]; then
+    echo "❌ iter8: could not extract videoId from create response" >&2
+    echo "${create_json}" >&2
+    return 1
+  fi
+
+  upload_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${vid}/upload-url" \
+    -H "${user_auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{}')" || return 1
+  upload_id="$(extract_json_string uploadId "${upload_json}")"
+  put_url="$(extract_json_string url "${upload_json}")"
+  if [ -z "${upload_id}" ] || [ -z "${put_url}" ]; then
+    echo "❌ iter8: could not extract uploadId/url for upload-url" >&2
+    echo "${upload_json}" >&2
+    return 1
+  fi
+
+  put_without_scheme="${put_url#http://}"
+  put_without_scheme="${put_without_scheme#https://}"
+  put_signed_host="${put_without_scheme%%/*}"
+  put_rest="${put_without_scheme#*/}"
+  if [ -z "${put_signed_host}" ] || [ "${put_rest}" = "${put_without_scheme}" ]; then
+    echo "❌ iter8: could not parse put url host/path" >&2
+    echo "${put_url}" >&2
+    return 1
+  fi
+  put_path_query="/${put_rest}"
+
+  curl -fsS -X PUT -H "Host: ${put_signed_host}" -H 'Content-Type: video/mp4' --upload-file "${seed_tmp_mp4}" "${MINIO_BASE_URL}${put_path_query}" >/dev/null || return 1
+
+  complete_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/videos/${vid}/upload-complete" \
+    -H "${user_auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"uploadId\":\"${upload_id}\"}")" || return 1
+  status="$(extract_json_string status "${complete_json}")"
+  if [ "${status}" != "ready" ]; then
+    echo "❌ iter8: expected upload-complete status=ready, got '${status}'" >&2
     echo "${complete_json}" >&2
     return 1
   fi
@@ -2661,6 +2722,93 @@ if [ "${EXPECT_ITER7_FEATURED_PLAYLIST}" = "1" ]; then
     -d '{"featuredPlaylistId":null}' >/dev/null || true
 
   curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_id}" -H "${auth_header}" >/dev/null || true
+fi
+
+if [ "${EXPECT_ITER8_UPDATES_SEED}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER8_UPDATES_SEED=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  if [ -z "${admin_auth_header}" ] && ! ( [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ] ); then
+    echo "❌ EXPECT_ITER8_UPDATES_SEED=1 requires admin auth (bearer preferred; legacy: ADMIN_KEY if allowed)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-8 updates seed (opt-in): create unseen notifications item for Updates UI (F117/F118)"
+
+  invite_json="$(admin_curl -X POST "${API_BASE_URL}/v1/admin/invite-codes" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"maxUses":5}')" || exit 1
+  invite_code="$(extract_json_string inviteCode "${invite_json}")"
+  if [ -z "${invite_code}" ]; then
+    echo "❌ iter8 updates seed: could not extract inviteCode from admin invite-codes response" >&2
+    echo "${invite_json}" >&2
+    exit 1
+  fi
+
+  creator_email="iter8updates+$(date +%s)@vedio.local"
+  creator_password="iter8_updates_password_123"
+  reg_code="$(curl -sS -o "${tmpdir}/iter8.creator.register.json" -w '%{http_code}' \
+    -X POST "${API_BASE_URL}/v1/auth/register" \
+    -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"inviteCode\":\"${invite_code}\",\"email\":\"${creator_email}\",\"password\":\"${creator_password}\"}")"
+  if [ "${reg_code}" != "200" ]; then
+    echo "❌ iter8 updates seed: expected 200 from POST /v1/auth/register, got ${reg_code}" >&2
+    cat "${tmpdir}/iter8.creator.register.json" >&2 || true
+    exit 1
+  fi
+
+  reg_json="$(cat "${tmpdir}/iter8.creator.register.json")"
+  creator_token="$(extract_json_string token "${reg_json}")"
+  creator_user_id="$(extract_json_string userId "${reg_json}")"
+  if [ -z "${creator_token}" ] || [ -z "${creator_user_id}" ]; then
+    echo "❌ iter8 updates seed: could not extract token/userId from register response" >&2
+    echo "${reg_json}" >&2
+    exit 1
+  fi
+  creator_auth_header="authorization: Bearer ${creator_token}"
+
+  notif_vid="$(create_ready_video_for_auth_header "${creator_auth_header}" "qa-smoke-iter8-updates-$(date +%s)")" || exit 1
+
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/following/${creator_user_id}")" = "204" ] || exit 1
+  notify_patch_code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/following/${creator_user_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"notifyEnabled":true}')"
+  case "${notify_patch_code}" in
+    200|204) : ;;
+    *) echo "❌ iter8 updates seed: expected 200/204 for notifyEnabled=true, got ${notify_patch_code}" >&2; exit 1 ;;
+  esac
+
+  [ "$(http_code -X POST -H "${auth_header}" "${API_BASE_URL}/v1/me/notifications/mark-all-seen")" = "204" ] || exit 1
+  sleep 2
+
+  notifs_before_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/notifications?limit=5")"
+  notifs_before_compact="$(printf '%s' "${notifs_before_json}" | tr -d '\n\r\t ')"
+  if ! printf '%s' "${notifs_before_compact}" | grep -q '"items":\\[\\]'; then
+    echo "❌ iter8 updates seed: expected notifications list to be empty after mark-all-seen" >&2
+    echo "${notifs_before_json}" >&2
+    exit 1
+  fi
+
+  admin_curl -X POST "${API_BASE_URL}/v1/videos/${notif_vid}/publish" >/dev/null
+
+  tries=0
+  while true; do
+    notifs_after_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/notifications?limit=5")"
+    notifs_after_compact="$(printf '%s' "${notifs_after_json}" | tr -d '\n\r\t ')"
+    if ! printf '%s' "${notifs_after_compact}" | grep -q '"items":\\[\\]'; then
+      break
+    fi
+    tries=$((tries + 1))
+    if [ "${tries}" -ge 10 ]; then
+      echo "❌ iter8 updates seed: notifications list remained empty after publish (expected >=1 item)" >&2
+      echo "${notifs_after_json}" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+
+  echo "✅ Iter-8 updates seed ok (created unseen notifications item)"
 fi
 
 if [ "${EXPECT_ITER1_TAGS}" = "1" ]; then
