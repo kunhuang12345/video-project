@@ -1108,17 +1108,17 @@ export default function HomeSearchClient() {
             </div>
           ) : null}
 
-          {continueRail && continueRail.length > 0 ? (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="text-lg font-semibold">Continue watching</h2>
-                <Link
-                  href="/library?tab=continue"
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-                >
-                  View all
-                </Link>
-              </div>
+	          {continueRail && continueRail.length > 0 ? (
+	            <section className="space-y-3">
+	              <div className="flex items-center justify-between gap-3">
+	                <h2 className="text-lg font-semibold">Continue watching</h2>
+	                <Link
+	                  href="/continue-watching"
+	                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                >
+	                  View all
+	                </Link>
+	              </div>
               <div className="flex gap-4 overflow-x-auto pb-2">
                 {continueRail.map((item) => (
                   <div key={item.videoId} className="w-72 shrink-0 space-y-2">
@@ -1156,17 +1156,17 @@ export default function HomeSearchClient() {
             </section>
           ) : null}
 
-          {watchLaterRail && watchLaterRail.length > 0 ? (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="text-lg font-semibold">Watch later</h2>
-                <Link
-                  href="/library?tab=later"
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-                >
-                  View all
-                </Link>
-              </div>
+	          {watchLaterRail && watchLaterRail.length > 0 ? (
+	            <section className="space-y-3">
+	              <div className="flex items-center justify-between gap-3">
+	                <h2 className="text-lg font-semibold">Watch later</h2>
+	                <Link
+	                  href="/watch-later"
+	                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                >
+	                  View all
+	                </Link>
+	              </div>
               <div className="flex gap-4 overflow-x-auto pb-2">
                 {watchLaterRail.map((item) => (
                   <div key={item.videoId} className="w-72 shrink-0">

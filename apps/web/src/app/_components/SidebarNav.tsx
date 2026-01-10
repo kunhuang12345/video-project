@@ -161,6 +161,56 @@ function TagIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+function ClockIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M12 22a10 10 0 1 0-10-10 10 10 0 0 0 10 10Z"
+        stroke="currentColor"
+        strokeWidth="2"
+      />
+      <path
+        d="M12 6v6l4 2"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function PlayCircleIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M12 22a10 10 0 1 0-10-10 10 10 0 0 0 10 10Z"
+        stroke="currentColor"
+        strokeWidth="2"
+      />
+      <path
+        d="M10 8.5v7l6-3.5-6-3.5Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function HeartIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M12 21s-7-4.6-9.2-9.2A5.5 5.5 0 0 1 12 5.7a5.5 5.5 0 0 1 9.2 6.1C19 16.4 12 21 12 21Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export default function SidebarNav({
   onNavigate,
 }: {
@@ -247,6 +297,30 @@ export default function SidebarNav({
         requiresAuth: true,
         icon: <LibraryIcon className="size-5" />,
         active: (p) => p === "/library" || p.startsWith("/library/"),
+      },
+      {
+        key: "continue-watching",
+        label: "Continue watching",
+        href: "/continue-watching",
+        requiresAuth: true,
+        icon: <PlayCircleIcon className="size-5" />,
+        active: (p) => p === "/continue-watching" || p.startsWith("/continue-watching/"),
+      },
+      {
+        key: "watch-later",
+        label: "Watch later",
+        href: "/watch-later",
+        requiresAuth: true,
+        icon: <ClockIcon className="size-5" />,
+        active: (p) => p === "/watch-later" || p.startsWith("/watch-later/"),
+      },
+      {
+        key: "liked",
+        label: "Liked",
+        href: "/liked",
+        requiresAuth: true,
+        icon: <HeartIcon className="size-5" />,
+        active: (p) => p === "/liked" || p.startsWith("/liked/"),
       },
       {
         key: "history",
