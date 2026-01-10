@@ -63,6 +63,13 @@ Optional:
   --iter5-subscriptions Enable Iter-5 subscriptions gates in smoke (subscriptions feed cursor + published-only).
   --iter5-playlist-description Enable Iter-5 playlist description gate in smoke (groups.description create/edit/public).
   --iter5-admin-social-diagnostics Enable Iter-5 admin social diagnostics gate in smoke (GET /v1/admin/diagnostics/social).
+  --iter6-history Enable Iter-6 history gates in smoke (history list + pause + mark watched/unwatched + cursor binding).
+  --iter6-subscriptions-filters Enable Iter-6 subscriptions filters gates in smoke (unwatched + creatorUserId + cursor binding).
+  --iter6-notifications Enable Iter-6 notifications gates in smoke (notifications list + mark-all-seen + per-creator notify toggle validation).
+  --iter6-channel-banner Enable Iter-6 channel banner upload gate in smoke (banner upload-url + upload-complete + users/:id bannerUrl).
+  --iter6-search-unwatched Enable Iter-6 search unwatched filter gate in smoke (GET /v1/videos?unwatched=1 + cursor binding).
+  --iter6-sessions Enable Iter-6 sessions management gate in smoke (GET /v1/auth/sessions + revoke validation).
+  --iter6-playlist-duplicate Enable Iter-6 playlist duplicate gate in smoke (POST /v1/me/groups/:id/duplicate).
   --no-build     Skip --build on bring-up.
   --no-up        Skip bring-up (assume stack already running; script will not start/modify services).
 
@@ -121,6 +128,13 @@ ITER5_FOLLOWS=0
 ITER5_SUBSCRIPTIONS=0
 ITER5_PLAYLIST_DESCRIPTION=0
 ITER5_ADMIN_SOCIAL_DIAGNOSTICS=0
+ITER6_HISTORY=0
+ITER6_SUBSCRIPTIONS_FILTERS=0
+ITER6_NOTIFICATIONS=0
+ITER6_CHANNEL_BANNER=0
+ITER6_SEARCH_UNWATCHED=0
+ITER6_SESSIONS=0
+ITER6_PLAYLIST_DUPLICATE=0
 NO_BUILD=0
 NO_UP=0
 ENV_FILE=""
@@ -191,6 +205,13 @@ while [[ $# -gt 0 ]]; do
     --iter5-subscriptions) ITER5_SUBSCRIPTIONS=1; shift ;;
     --iter5-playlist-description) ITER5_PLAYLIST_DESCRIPTION=1; shift ;;
     --iter5-admin-social-diagnostics) ITER5_ADMIN_SOCIAL_DIAGNOSTICS=1; shift ;;
+    --iter6-history) ITER6_HISTORY=1; shift ;;
+    --iter6-subscriptions-filters) ITER6_SUBSCRIPTIONS_FILTERS=1; shift ;;
+    --iter6-notifications) ITER6_NOTIFICATIONS=1; shift ;;
+    --iter6-channel-banner) ITER6_CHANNEL_BANNER=1; shift ;;
+    --iter6-search-unwatched) ITER6_SEARCH_UNWATCHED=1; shift ;;
+    --iter6-sessions) ITER6_SESSIONS=1; shift ;;
+    --iter6-playlist-duplicate) ITER6_PLAYLIST_DUPLICATE=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --no-up) NO_UP=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -546,6 +567,27 @@ if [[ "$ITER5_PLAYLIST_DESCRIPTION" == "1" ]]; then
 fi
 if [[ "$ITER5_ADMIN_SOCIAL_DIAGNOSTICS" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS=1")
+fi
+if [[ "$ITER6_HISTORY" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER6_HISTORY=1")
+fi
+if [[ "$ITER6_SUBSCRIPTIONS_FILTERS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER6_SUBSCRIPTIONS_FILTERS=1")
+fi
+if [[ "$ITER6_NOTIFICATIONS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER6_NOTIFICATIONS=1")
+fi
+if [[ "$ITER6_CHANNEL_BANNER" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER6_CHANNEL_BANNER=1")
+fi
+if [[ "$ITER6_SEARCH_UNWATCHED" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER6_SEARCH_UNWATCHED=1")
+fi
+if [[ "$ITER6_SESSIONS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER6_SESSIONS=1")
+fi
+if [[ "$ITER6_PLAYLIST_DUPLICATE" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER6_PLAYLIST_DUPLICATE=1")
 fi
 
 if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" || "$P7_ADMIN" == "1" ) ]]; then

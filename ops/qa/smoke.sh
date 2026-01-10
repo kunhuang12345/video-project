@@ -105,6 +105,15 @@ EXPECT_ITER5_SUBSCRIPTIONS="${EXPECT_ITER5_SUBSCRIPTIONS:-0}"
 EXPECT_ITER5_PLAYLIST_DESCRIPTION="${EXPECT_ITER5_PLAYLIST_DESCRIPTION:-0}"
 EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS="${EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS:-0}"
 
+# Iteration 6 opt-in gates (disabled by default).
+EXPECT_ITER6_HISTORY="${EXPECT_ITER6_HISTORY:-0}"
+EXPECT_ITER6_SUBSCRIPTIONS_FILTERS="${EXPECT_ITER6_SUBSCRIPTIONS_FILTERS:-0}"
+EXPECT_ITER6_NOTIFICATIONS="${EXPECT_ITER6_NOTIFICATIONS:-0}"
+EXPECT_ITER6_CHANNEL_BANNER="${EXPECT_ITER6_CHANNEL_BANNER:-0}"
+EXPECT_ITER6_SEARCH_UNWATCHED="${EXPECT_ITER6_SEARCH_UNWATCHED:-0}"
+EXPECT_ITER6_SESSIONS="${EXPECT_ITER6_SESSIONS:-0}"
+EXPECT_ITER6_PLAYLIST_DUPLICATE="${EXPECT_ITER6_PLAYLIST_DUPLICATE:-0}"
+
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
@@ -391,6 +400,13 @@ echo "EXPECT_ITER5_FOLLOWS=${EXPECT_ITER5_FOLLOWS}"
 echo "EXPECT_ITER5_SUBSCRIPTIONS=${EXPECT_ITER5_SUBSCRIPTIONS}"
 echo "EXPECT_ITER5_PLAYLIST_DESCRIPTION=${EXPECT_ITER5_PLAYLIST_DESCRIPTION}"
 echo "EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS=${EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS}"
+echo "EXPECT_ITER6_HISTORY=${EXPECT_ITER6_HISTORY}"
+echo "EXPECT_ITER6_SUBSCRIPTIONS_FILTERS=${EXPECT_ITER6_SUBSCRIPTIONS_FILTERS}"
+echo "EXPECT_ITER6_NOTIFICATIONS=${EXPECT_ITER6_NOTIFICATIONS}"
+echo "EXPECT_ITER6_CHANNEL_BANNER=${EXPECT_ITER6_CHANNEL_BANNER}"
+echo "EXPECT_ITER6_SEARCH_UNWATCHED=${EXPECT_ITER6_SEARCH_UNWATCHED}"
+echo "EXPECT_ITER6_SESSIONS=${EXPECT_ITER6_SESSIONS}"
+echo "EXPECT_ITER6_PLAYLIST_DUPLICATE=${EXPECT_ITER6_PLAYLIST_DUPLICATE}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -2343,6 +2359,263 @@ if [ "${EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS}" = "1" ]; then
   printf '%s' "${one_line}" | grep -q '"totals"' || { echo "❌ iter5 diagnostics: expected totals" >&2; echo "${diag_json}" >&2; exit 1; }
   printf '%s' "${one_line}" | grep -q '"topLikedVideos"' || { echo "❌ iter5 diagnostics: expected topLikedVideos" >&2; echo "${diag_json}" >&2; exit 1; }
   printf '%s' "${one_line}" | grep -q '"topFollowedCreators"' || { echo "❌ iter5 diagnostics: expected topFollowedCreators" >&2; echo "${diag_json}" >&2; exit 1; }
+fi
+
+########################################
+# Iter-6 opt-in gates (API-stability only)
+########################################
+
+if [ "${EXPECT_ITER6_HISTORY}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER6_HISTORY=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  if [ -z "${admin_auth_header}" ] && ! ( [ "${ALLOW_ADMIN_KEY}" = "1" ] && [ -n "${ADMIN_KEY:-}" ] ); then
+    echo "❌ EXPECT_ITER6_HISTORY=1 requires admin auth (bearer preferred; legacy: ADMIN_KEY if allowed)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-6 history (opt-in): history list + pause + mark watched/unwatched + cursor binding"
+
+  extra_vid="$(create_ready_video "qa-smoke-iter6-history-$(date +%s)")" || exit 1
+  admin_curl -X POST "${API_BASE_URL}/v1/videos/${extra_vid}/publish" >/dev/null
+
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/history")" = "204" ] || exit 1
+  [ "$(http_code -H "${auth_header}" "${API_BASE_URL}/v1/me/history?limit=5")" = "200" ] || exit 1
+
+  [ "$(http_code -X PUT "${API_BASE_URL}/v1/me/history/${video_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{}')" = "204" ] || exit 1
+  [ "$(http_code -X PUT "${API_BASE_URL}/v1/me/history/${video_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{}')" = "204" ] || exit 1
+
+  [ "$(http_code -X PUT "${API_BASE_URL}/v1/me/history/${extra_vid}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{}')" = "204" ] || exit 1
+
+  hist_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/history?limit=50")"
+  printf '%s' "${hist_json}" | grep -q "\"videoId\":\"${video_id}\"" || {
+    echo "❌ iter6 history: expected history list to include videoId ${video_id}" >&2
+    echo "${hist_json}" >&2
+    exit 1
+  }
+
+  page1_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/history?limit=1")"
+  cursor="$(extract_json_string nextCursor "${page1_json}")"
+  if [ -z "${cursor}" ]; then
+    echo "❌ iter6 history: expected nextCursor for limit=1 with >=2 history items" >&2
+    echo "${page1_json}" >&2
+    exit 1
+  fi
+
+  mismatch_code="$(http_code -H "${auth_header}" "${API_BASE_URL}/v1/me/history?limit=1&q=mismatch&cursor=${cursor}")"
+  [ "${mismatch_code}" = "400" ] || { echo "❌ iter6 history: expected 400 for cursor/q mismatch, got ${mismatch_code}" >&2; exit 1; }
+
+  p7_expect_bad_cursor "iter6 history bad cursor" "${tmpdir}/iter6.history.badcursor.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/me/history?limit=2&cursor=${P7_BAD_CURSOR}"
+
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/history/pause")" = "204" ] || exit 1
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/history/pause")" = "204" ] || exit 1
+
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/history/${video_id}")" = "204" ] || exit 1
+  hist2_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/history?limit=50")"
+  if printf '%s' "${hist2_json}" | grep -q "\"videoId\":\"${video_id}\""; then
+    echo "❌ iter6 history: expected deleted entry to be removed from list" >&2
+    echo "${hist2_json}" >&2
+    exit 1
+  fi
+
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/history")" = "204" ] || exit 1
+
+  # Best-effort cleanup extra video.
+  http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/videos/${extra_vid}" >/dev/null || true
+fi
+
+if [ "${EXPECT_ITER6_SUBSCRIPTIONS_FILTERS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER6_SUBSCRIPTIONS_FILTERS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-6 subscriptions filters (opt-in): unwatched + creatorUserId + cursor binding"
+
+  [ "$(http_code -H "${auth_header}" "${API_BASE_URL}/v1/me/subscriptions?limit=5&creatorUserId=not-a-uuid")" = "400" ] || exit 1
+  [ "$(http_code -H "${auth_header}" "${API_BASE_URL}/v1/me/subscriptions?limit=5&unwatched=1&cursor=${P7_BAD_CURSOR}")" = "400" ] || exit 1
+
+  p7_expect_bad_cursor "iter6 subscriptions bad cursor (unwatched=1)" "${tmpdir}/iter6.subs.badcursor.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/me/subscriptions?limit=2&unwatched=1&cursor=${P7_BAD_CURSOR}"
+
+  me_uid="$(me_user_id_for_iter3)" || exit 1
+  creators_json="$(curl -fsS "${API_BASE_URL}/v1/creators?limit=20" || true)"
+  target_uid="$(pick_other_user_id_for_iter5 "${me_uid}" "${creators_json}")"
+  if [ -n "${target_uid}" ] && [ "${target_uid}" != "${me_uid}" ]; then
+    [ "$(http_code -H "${auth_header}" "${API_BASE_URL}/v1/me/subscriptions?limit=5&creatorUserId=${target_uid}")" = "200" ] || exit 1
+    [ "$(http_code -H "${auth_header}" "${API_BASE_URL}/v1/me/subscriptions?limit=5&creatorUserId=${target_uid}&unwatched=1")" = "200" ] || exit 1
+  fi
+fi
+
+if [ "${EXPECT_ITER6_NOTIFICATIONS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER6_NOTIFICATIONS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-6 notifications (opt-in): list + mark-all-seen + notifyEnabled validation"
+
+  notifs_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/notifications?limit=10")"
+  one_line="$(printf '%s' "${notifs_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q '"items"' || { echo "❌ iter6 notifications: expected items" >&2; echo "${notifs_json}" >&2; exit 1; }
+  printf '%s' "${one_line}" | grep -q '"nextCursor"' || { echo "❌ iter6 notifications: expected nextCursor" >&2; echo "${notifs_json}" >&2; exit 1; }
+
+  p7_expect_bad_cursor "iter6 notifications bad cursor" "${tmpdir}/iter6.notifs.badcursor.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/me/notifications?limit=2&cursor=${P7_BAD_CURSOR}"
+
+  [ "$(http_code -X POST -H "${auth_header}" "${API_BASE_URL}/v1/me/notifications/mark-all-seen")" = "204" ] || exit 1
+
+  [ "$(http_code -X PATCH "${API_BASE_URL}/v1/me/following/not-a-uuid" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"notifyEnabled":true}')" = "400" ] || exit 1
+
+  # Best-effort: if we can pick a follow target, toggle notifyEnabled.
+  me_uid="$(me_user_id_for_iter3)" || exit 1
+  creators_json="$(curl -fsS "${API_BASE_URL}/v1/creators?limit=20" || true)"
+  target_uid="$(pick_other_user_id_for_iter5 "${me_uid}" "${creators_json}")"
+  if [ -n "${target_uid}" ] && [ "${target_uid}" != "${me_uid}" ]; then
+    http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/following/${target_uid}" >/dev/null || true
+    code="$(http_code -X PATCH "${API_BASE_URL}/v1/me/following/${target_uid}" \
+      -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+      -d '{"notifyEnabled":true}')"
+    case "${code}" in
+      200|204) : ;;
+      *) echo "❌ iter6 notifications: expected 200/204 for notifyEnabled=true, got ${code}" >&2; exit 1 ;;
+    esac
+  fi
+fi
+
+if [ "${EXPECT_ITER6_CHANNEL_BANNER}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER6_CHANNEL_BANNER=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+  if [ ! -f "/seed/demo.jpg" ]; then
+    echo "❌ EXPECT_ITER6_CHANNEL_BANNER=1 requires /seed/demo.jpg to exist; mount ./ops/seed to /seed in compose" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-6 channel banner (opt-in): upload-url -> PUT -> upload-complete -> users/:id bannerUrl"
+
+  up_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/profile/banner-upload-url" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{"contentType":"image/jpeg"}')"
+  upload_id="$(extract_json_string uploadId "${up_json}")"
+  put_url="$(extract_json_string url "${up_json}")"
+  if [ -z "${upload_id}" ] || [ -z "${put_url}" ]; then
+    echo "❌ iter6 banner: could not extract uploadId/url from banner-upload-url response" >&2
+    echo "${up_json}" >&2
+    exit 1
+  fi
+
+  put_without_scheme="${put_url#http://}"
+  put_without_scheme="${put_without_scheme#https://}"
+  put_signed_host="${put_without_scheme%%/*}"
+  put_rest="${put_without_scheme#*/}"
+  if [ -z "${put_signed_host}" ] || [ "${put_rest}" = "${put_without_scheme}" ]; then
+    echo "❌ iter6 banner: could not parse put url host/path" >&2
+    echo "${put_url}" >&2
+    exit 1
+  fi
+  put_path_query="/${put_rest}"
+
+  curl -fsS -X PUT -H "Host: ${put_signed_host}" -H 'Content-Type: image/jpeg' --data-binary "@/seed/demo.jpg" "${MINIO_BASE_URL}${put_path_query}" >/dev/null
+
+  complete_code="$(http_code -X POST "${API_BASE_URL}/v1/profile/banner-upload-complete" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"uploadId\":\"${upload_id}\"}")"
+  case "${complete_code}" in
+    200|204) : ;;
+    *) echo "❌ iter6 banner: expected 200/204 from banner-upload-complete, got ${complete_code}" >&2; exit 1 ;;
+  esac
+
+  me_uid="$(me_user_id_for_iter3)" || exit 1
+  user_json="$(curl -fsS "${API_BASE_URL}/v1/users/${me_uid}")"
+  printf '%s' "${user_json}" | tr -d '\n' | grep -q '"bannerUrl"' || {
+    echo "❌ iter6 banner: expected /v1/users/:id to include bannerUrl" >&2
+    echo "${user_json}" >&2
+    exit 1
+  }
+fi
+
+if [ "${EXPECT_ITER6_SEARCH_UNWATCHED}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER6_SEARCH_UNWATCHED=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-6 search unwatched (opt-in): /v1/videos?unwatched=1 excludes watched + BAD_CURSOR"
+
+  http_code -X PUT "${API_BASE_URL}/v1/me/history/${video_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d '{}' >/dev/null || true
+
+  unwatched_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/videos?limit=200&unwatched=1")"
+  if printf '%s' "${unwatched_json}" | grep -q "\"videoId\":\"${video_id}\""; then
+    echo "❌ iter6 search unwatched: expected watched video to be excluded" >&2
+    echo "${unwatched_json}" >&2
+    exit 1
+  fi
+
+  p7_expect_bad_cursor "iter6 videos unwatched bad cursor" "${tmpdir}/iter6.videos.unwatched.badcursor.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/videos?limit=2&unwatched=1&cursor=${P7_BAD_CURSOR}"
+fi
+
+if [ "${EXPECT_ITER6_SESSIONS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER6_SESSIONS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-6 sessions (opt-in): sessions list + revoke validation"
+
+  sessions_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/auth/sessions")"
+  one_line="$(printf '%s' "${sessions_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q '"items"' || { echo "❌ iter6 sessions: expected items" >&2; echo "${sessions_json}" >&2; exit 1; }
+
+  [ "$(http_code -X POST "${API_BASE_URL}/v1/auth/sessions/not-a-uuid/revoke" -H "${auth_header}")" = "400" ] || exit 1
+fi
+
+if [ "${EXPECT_ITER6_PLAYLIST_DUPLICATE}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER6_PLAYLIST_DUPLICATE=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-6 playlist duplicate (opt-in): duplicate returns new groupId and preserves videos"
+
+  stamp="$(date +%s)"
+  g_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"qa-smoke-iter6-dup-${stamp}\",\"visibility\":\"public\"}")"
+  g_id="$(extract_json_string groupId "${g_json}")"
+  [ -n "${g_id}" ] || { echo "❌ iter6 dup: could not extract groupId" >&2; echo "${g_json}" >&2; exit 1; }
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${g_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+
+  dup_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups/${g_id}/duplicate" -H "${auth_header}")"
+  new_id="$(extract_json_string groupId "${dup_json}")"
+  if [ -z "${new_id}" ]; then
+    new_id="$(extract_json_string newGroupId "${dup_json}")"
+  fi
+  [ -n "${new_id}" ] || { echo "❌ iter6 dup: could not extract new groupId" >&2; echo "${dup_json}" >&2; exit 1; }
+
+  public_json="$(curl -fsS "${API_BASE_URL}/v1/groups/${new_id}?limit=50")"
+  printf '%s' "${public_json}" | grep -q "\"videoId\":\"${video_id}\"" || {
+    echo "❌ iter6 dup: expected duplicated playlist to include original video" >&2
+    echo "${public_json}" >&2
+    exit 1
+  }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_id}" -H "${auth_header}" >/dev/null
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${new_id}" -H "${auth_header}" >/dev/null || true
 fi
 
 if [ "${EXPECT_ITER1_TAGS}" = "1" ]; then
