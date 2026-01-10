@@ -7,7 +7,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiPath } from "@/lib/apiBasePath";
 import { clearDownloads, removeDownload, useDownloads } from "@/lib/downloads";
 import { clearWatchHistory, type WatchHistoryItem, useWatchHistory } from "@/lib/history";
-import type { VideoListItem } from "@/lib/videoModels";
+import { useHybridList } from "@/lib/hybridList";
+import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import {
   bearerToken,
   clearStoredAuthToken,
@@ -108,10 +109,12 @@ export default function LibraryClient() {
           ? "history"
           : tabParam === "downloads"
             ? "downloads"
+          : tabParam === "likes"
+            ? "likes"
           : "all";
 
   const setTabAndUrl = useCallback(
-    (next: "all" | "continue" | "later" | "history" | "downloads") => {
+    (next: "all" | "continue" | "later" | "history" | "downloads" | "likes") => {
       try {
         const params = new URLSearchParams(searchParams.toString());
         if (next === "all") params.delete("tab");
@@ -124,6 +127,23 @@ export default function LibraryClient() {
     },
     [router, searchParams],
   );
+
+  const likedList = useHybridList<VideoListItem>({
+    enabled: Boolean(authHeader) && (tab === "all" || tab === "likes"),
+    key: `likes:${Boolean(authHeader)}`,
+    endpoint: "/v1/me/likes",
+    baseQuery: "",
+    pageSize: 24,
+    maxLimit: 200,
+    headers: authHeader ? { Authorization: authHeader } : undefined,
+    onUnauthorized: () => {
+      clearStoredAuthToken();
+      setToken(null);
+      router.replace(loginHref("/library"));
+    },
+    extractItems: extractVideoItems,
+    notFoundMessage: "Likes aren’t available yet.",
+  });
 
   const history = useWatchHistory();
   const [historyDetailsById, setHistoryDetailsById] = useState<Record<string, VideoListItem>>(
@@ -510,6 +530,7 @@ export default function LibraryClient() {
 	      <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
 	        {[
 	          { key: "all", label: "All" },
+            { key: "likes", label: "Liked" },
 	          { key: "downloads", label: "Downloads (this device)" },
 	          { key: "continue", label: "Continue Watching" },
 	          { key: "later", label: "Watch Later" },
@@ -521,7 +542,7 @@ export default function LibraryClient() {
 	              key={t.key}
 	              type="button"
 	              onClick={() =>
-	                setTabAndUrl(t.key as "all" | "continue" | "later" | "history" | "downloads")
+	                setTabAndUrl(t.key as "all" | "continue" | "later" | "history" | "downloads" | "likes")
 	              }
 	              className={
 	                active
@@ -824,6 +845,61 @@ export default function LibraryClient() {
                   title="Your Watch Later list is empty"
                   description="Save videos from a watch page to find them here later."
                 />
+              )}
+            </section>
+          ) : null}
+
+          {tab === "all" || tab === "likes" ? (
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold">Liked</h2>
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                  <span>{likedList.items.length} items</span>
+                </div>
+              </div>
+
+              {likedList.loading ? (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <div key={i} className={cx("h-56", ui.skeleton)} />
+                  ))}
+                </div>
+              ) : likedList.error ? (
+                <div className={cx(ui.banner.base, ui.banner.error)}>
+                  <div className="font-medium">Couldn’t load likes</div>
+                  <div className="mt-1 text-muted-foreground">{likedList.error}</div>
+                </div>
+              ) : likedList.items.length === 0 ? (
+                <EmptyState
+                  title="No liked videos yet"
+                  description="Tap Like on a video to save it here."
+                />
+              ) : (
+                <div className="space-y-6">
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                    {likedList.items.map((item) => (
+                      <VideoCard
+                        key={item.videoId}
+                        video={item}
+                        href={`/watch/${encodeURIComponent(item.videoId)}`}
+                        showStatus={false}
+                      />
+                    ))}
+                  </div>
+
+                  {likedList.hasMore ? (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        onClick={likedList.loadMore}
+                        disabled={likedList.loadingMore}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
+                      >
+                        {likedList.loadingMore ? "Loading…" : "Load more"}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               )}
             </section>
           ) : null}

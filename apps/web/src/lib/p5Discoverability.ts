@@ -1,7 +1,8 @@
-export type VideoSort = "new" | "views";
+export type VideoSort = "new" | "views" | "likes";
 
 export function parseVideoSort(value: string | null | undefined): VideoSort {
   const raw = (value ?? "").trim().toLowerCase();
+  if (raw === "likes" || raw === "like") return "likes";
   if (raw === "views" || raw === "view") return "views";
   if (raw === "new" || raw === "newest") return "new";
   return "new";
@@ -55,4 +56,3 @@ export function normalizeTag(raw: string): string | null {
   if (normalized.length < 1 || normalized.length > 24) return null;
   return normalized;
 }
-

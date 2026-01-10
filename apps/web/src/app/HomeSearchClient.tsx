@@ -49,6 +49,8 @@ type VideoApiItem = {
   creatorDisplayName?: string | null;
   creatorAvatarUrl?: string | null;
   viewCount?: number | null;
+  likeCount?: number | null;
+  likedByMe?: boolean;
   tags?: string[] | null;
 };
 
@@ -74,6 +76,12 @@ function normalizeVideoListItem(raw: VideoApiItem): VideoListItem {
       if (!Number.isFinite(n) || n < 0) return null;
       return Math.floor(n);
     })(),
+    likeCount: (() => {
+      const n = typeof raw.likeCount === "number" ? raw.likeCount : Number(raw.likeCount);
+      if (!Number.isFinite(n) || n < 0) return null;
+      return Math.floor(n);
+    })(),
+    likedByMe: typeof raw.likedByMe === "boolean" ? raw.likedByMe : undefined,
     tags: Array.isArray(raw.tags) ? raw.tags : null,
   };
 }
@@ -207,6 +215,11 @@ export default function HomeSearchClient() {
     return params.toString();
   }, [duration, q, sort, uploaded]);
 
+  const videoListHeaders = useMemo(
+    () => (authHeader ? { Authorization: authHeader } : undefined),
+    [authHeader],
+  );
+
   const groupBaseQuery = useMemo(() => {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
@@ -215,11 +228,12 @@ export default function HomeSearchClient() {
 
   const videoList = useHybridList<VideoListItem>({
     enabled: view === "videos",
-    key: `videos:${q}:${sort}:${duration}:${uploaded}`,
+    key: `videos:${q}:${sort}:${duration}:${uploaded}:${Boolean(authHeader)}`,
     endpoint: "/v1/videos",
     baseQuery: videoBaseQuery,
     pageSize: PAGE_SIZE,
     maxLimit: MAX_LIMIT,
+    headers: videoListHeaders,
     extractItems: extractVideoItems,
   });
 
@@ -249,6 +263,23 @@ export default function HomeSearchClient() {
     pageSize: 12,
     maxLimit: 12,
     extractItems: extractVideoItems,
+  });
+
+  const subscriptionsEnabled = view === "videos" && !q && Boolean(authHeader);
+  const subscriptionsList = useHybridList<VideoListItem>({
+    enabled: subscriptionsEnabled,
+    key: `subscriptions-shelf:${Boolean(authHeader)}`,
+    endpoint: "/v1/me/subscriptions",
+    baseQuery: "",
+    pageSize: 12,
+    maxLimit: 12,
+    headers: authHeader ? { Authorization: authHeader } : undefined,
+    onUnauthorized: () => {
+      clearStoredAuthToken();
+      setToken(null);
+    },
+    extractItems: extractVideoItems,
+    notFoundMessage: "Subscriptions aren’t available yet.",
   });
 
   const groupList = useHybridList<GroupListItem>({
@@ -876,6 +907,58 @@ export default function HomeSearchClient() {
               </div>
             </div>
           ) : null}
+        </section>
+      ) : null}
+
+      {subscriptionsEnabled &&
+      (subscriptionsList.loading || subscriptionsList.error || subscriptionsList.items.length > 0) ? (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">Subscriptions</h2>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                href="/subscriptions"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                See all
+              </Link>
+              <Link
+                href="/creators"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Find creators
+              </Link>
+            </div>
+          </div>
+
+          {subscriptionsList.loading ? (
+            <div className="flex gap-4 overflow-x-auto pb-2">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className={cx("h-40 w-72 shrink-0", ui.skeleton)} />
+              ))}
+            </div>
+          ) : subscriptionsList.error ? (
+            <div className={cx(ui.banner.base, ui.banner.error)}>
+              <div className="font-medium">Subscriptions unavailable</div>
+              <div className="mt-1 text-muted-foreground">{subscriptionsList.error}</div>
+            </div>
+          ) : subscriptionsList.items.length === 0 ? (
+            <div className="rounded-2xl border border-border bg-surface p-5 text-sm text-muted-foreground">
+              Follow creators to see their new videos here.
+            </div>
+          ) : (
+            <div className="flex gap-4 overflow-x-auto pb-2">
+              {subscriptionsList.items.map((item) => (
+                <div key={item.videoId} className="w-72 shrink-0">
+                  <VideoCard
+                    video={item}
+                    href={`/watch/${encodeURIComponent(item.videoId)}`}
+                    showStatus={false}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       ) : null}
 

@@ -9,9 +9,11 @@ import VideoCard from "@/app/_components/VideoCard";
 import VideoSortToggle from "@/app/_components/VideoSortToggle";
 import { EmptyState, ErrorState } from "@/app/_components/ui/states";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import { useHybridList } from "@/lib/hybridList";
 import { parseVideoSort, shortId, sortToParam, type VideoSort } from "@/lib/p5Discoverability";
+import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 type PublicUserResponse = {
@@ -19,9 +21,11 @@ type PublicUserResponse = {
   displayName?: string | null;
   avatarUrl?: string | null;
   publishedVideoCount?: number | null;
+  followerCount?: number | null;
   bio?: string | null;
   links?: unknown;
   featuredVideoId?: string | null;
+  followedByMe?: boolean;
 };
 
 type TopTag = { tag: string; publishedVideoCount: number };
@@ -60,27 +64,120 @@ function buildQueryString(params: Record<string, string | null | undefined>) {
 export default function ChannelClient({ userId }: { userId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { toast } = useToast();
 
   const q = (searchParams.get("q") ?? "").trim();
-  const sort: VideoSort = useMemo(
+  const parsedSort: VideoSort = useMemo(
     () => parseVideoSort(searchParams.get("sort")),
     [searchParams],
   );
+  const sort: VideoSort = parsedSort === "likes" ? "new" : parsedSort;
+
+  const channelPath = useMemo(
+    () =>
+      `/channel/${encodeURIComponent(userId)}${buildQueryString({
+        q: q ? q : null,
+        sort: sortToParam(sort),
+      })}`,
+    [q, sort, userId],
+  );
+
+  useEffect(() => {
+    if (parsedSort !== "likes") return;
+    router.replace(
+      `/channel/${encodeURIComponent(userId)}${buildQueryString({
+        q: q ? q : null,
+      })}`,
+    );
+  }, [parsedSort, q, router, userId]);
+
+  const [token, setToken] = useState<string | null>(null);
+  const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setToken(getStoredAuthToken());
+    });
+  }, [userId]);
 
   const [profile, setProfile] = useState<PublicUserResponse | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [featuredVideo, setFeaturedVideo] = useState<VideoListItem | null>(null);
   const [featuredVideoError, setFeaturedVideoError] = useState<string | null>(null);
 
+  const [followBusy, setFollowBusy] = useState(false);
+
+  const onToggleFollow = useCallback(async () => {
+    if (followBusy) return;
+    if (!authHeader) {
+      router.push(`/login?next=${encodeURIComponent(channelPath)}`);
+      return;
+    }
+
+    const prevFollowed = profile?.followedByMe === true;
+    const nextFollowed = !prevFollowed;
+    const prevCountRaw = profile?.followerCount;
+    const prevCount = typeof prevCountRaw === "number" ? prevCountRaw : Number(prevCountRaw);
+    const baseCount = Number.isFinite(prevCount) && prevCount >= 0 ? Math.floor(prevCount) : 0;
+    const nextCount = Math.max(0, baseCount + (nextFollowed ? 1 : -1));
+
+    setFollowBusy(true);
+    setProfile((prev) =>
+      prev ? { ...prev, followedByMe: nextFollowed, followerCount: nextCount } : prev,
+    );
+
+    try {
+      const res = await fetch(apiPath(`/v1/me/following/${encodeURIComponent(userId)}`), {
+        method: nextFollowed ? "PUT" : "DELETE",
+        headers: { accept: "application/json", Authorization: authHeader },
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        throw new Error("UNAUTHORIZED");
+      }
+
+      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+      toast({
+        variant: nextFollowed ? "success" : "info",
+        title: nextFollowed ? "Followed." : "Unfollowed.",
+      });
+    } catch (e) {
+      setProfile((prev) =>
+        prev ? { ...prev, followedByMe: prevFollowed, followerCount: baseCount } : prev,
+      );
+      toast({
+        variant: "error",
+        title:
+          (e as Error).message === "UNAUTHORIZED" ? "Session expired." : "Follow failed.",
+      });
+    } finally {
+      setFollowBusy(false);
+    }
+  }, [authHeader, channelPath, followBusy, profile?.followedByMe, profile?.followerCount, router, toast, userId]);
+
   useEffect(() => {
     const ac = new AbortController();
     (async () => {
       try {
         setProfileError(null);
-        const res = await fetch(apiPath(`/v1/users/${encodeURIComponent(userId)}`), {
-          signal: ac.signal,
-          headers: { accept: "application/json" },
-        });
+        const fetchOnce = async (authorization?: string | null) =>
+          fetch(apiPath(`/v1/users/${encodeURIComponent(userId)}`), {
+            signal: ac.signal,
+            headers: {
+              accept: "application/json",
+              ...(authorization ? { Authorization: authorization } : {}),
+            },
+          });
+
+        let res = await fetchOnce(authHeader);
+        if ((res.status === 401 || res.status === 403) && authHeader) {
+          clearStoredAuthToken();
+          setToken(null);
+          res = await fetchOnce(null);
+        }
         if (!res.ok) {
           if (res.status === 404) {
             setProfile(null);
@@ -97,7 +194,7 @@ export default function ChannelClient({ userId }: { userId: string }) {
     })();
 
     return () => ac.abort();
-  }, [userId]);
+  }, [authHeader, userId]);
 
   useEffect(() => {
     setFeaturedVideo(null);
@@ -150,6 +247,16 @@ export default function ChannelClient({ userId }: { userId: string }) {
     const rounded = Math.floor(n);
     return `${rounded} video${rounded === 1 ? "" : "s"}`;
   }, [profile?.publishedVideoCount]);
+
+  const followerCountLabel = useMemo(() => {
+    const n =
+      typeof profile?.followerCount === "number"
+        ? profile.followerCount
+        : Number(profile?.followerCount);
+    if (!Number.isFinite(n) || n < 0) return "— followers";
+    const rounded = Math.floor(n);
+    return `${rounded} follower${rounded === 1 ? "" : "s"}`;
+  }, [profile?.followerCount]);
 
   const [topTags, setTopTags] = useState<TopTag[] | null>(null);
   const [topTagsLoading, setTopTagsLoading] = useState(false);
@@ -275,7 +382,7 @@ export default function ChannelClient({ userId }: { userId: string }) {
                 {displayName}
               </h1>
               <div className="mt-1 text-sm text-muted-foreground">
-                {publishedCountLabel}
+                {publishedCountLabel} • {followerCountLabel}
               </div>
             </div>
           </div>
@@ -335,7 +442,32 @@ export default function ChannelClient({ userId }: { userId: string }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <VideoSortToggle sort={sort} onChange={onChangeSort} />
+          {authHeader ? (
+            <button
+              type="button"
+              onClick={() => void onToggleFollow()}
+              disabled={followBusy || !profile}
+              className={cx(
+                ui.button.base,
+                profile?.followedByMe === true ? ui.button.secondary : ui.button.primary,
+                ui.button.sm,
+              )}
+            >
+              {followBusy
+                ? "Saving…"
+                : profile?.followedByMe === true
+                  ? "Following"
+                  : "Follow"}
+            </button>
+          ) : (
+            <Link
+              href={`/login?next=${encodeURIComponent(channelPath)}`}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Log in to follow
+            </Link>
+          )}
+          <VideoSortToggle sort={sort} onChange={onChangeSort} allowLikes={false} />
           <Link
             href="/"
             className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}

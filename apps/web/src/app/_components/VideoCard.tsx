@@ -66,6 +66,28 @@ export default function VideoCard({
     return `${formatted ?? "—"} views`;
   }, [video.viewCount]);
 
+  const [likeCount, setLikeCount] = useState<number | null>(() => {
+    const n = typeof video.likeCount === "number" ? video.likeCount : Number(video.likeCount);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return Math.floor(n);
+  });
+
+  const [likedByMe, setLikedByMe] = useState<boolean | null>(() =>
+    typeof video.likedByMe === "boolean" ? video.likedByMe : null,
+  );
+  const [likeBusy, setLikeBusy] = useState(false);
+
+  useEffect(() => {
+    const n = typeof video.likeCount === "number" ? video.likeCount : Number(video.likeCount);
+    setLikeCount(Number.isFinite(n) && n >= 0 ? Math.floor(n) : null);
+    setLikedByMe(typeof video.likedByMe === "boolean" ? video.likedByMe : null);
+  }, [video.likeCount, video.likedByMe, video.videoId]);
+
+  const statsLabel = useMemo(() => {
+    const likes = likeCount === null ? null : `${formatViewCount(likeCount) ?? likeCount} likes`;
+    return likes ? `${viewCountLabel} • ${likes}` : viewCountLabel;
+  }, [likeCount, viewCountLabel]);
+
   const title = highlightQuery ? highlightText(video.title, highlightQuery) : video.title;
   const description = video.description
     ? highlightQuery
@@ -160,6 +182,60 @@ export default function VideoCard({
     toast({ variant: "success", title: "Queued as next." });
   }, [closeMenu, currentVideoId, toast, video.thumbnailUrl, video.title, video.videoId]);
 
+  const onToggleLike = useCallback(async () => {
+    closeMenu();
+
+    if (likeBusy) return;
+
+    const stored = token ?? getStoredAuthToken();
+    if (!stored) {
+      toast({ variant: "info", title: "Log in to like videos." });
+      return;
+    }
+
+    setToken(stored);
+    const auth = bearerToken(stored);
+
+    const prevLiked = likedByMe === true;
+    const nextLiked = !prevLiked;
+    const prevCount = likeCount ?? 0;
+    const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+
+    setLikedByMe(nextLiked);
+    setLikeCount(nextCount);
+
+    setLikeBusy(true);
+    try {
+      const res = await fetch(apiPath(`/v1/me/likes/${encodeURIComponent(video.videoId)}`), {
+        method: nextLiked ? "PUT" : "DELETE",
+        headers: { accept: "application/json", Authorization: auth },
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        throw new Error("UNAUTHORIZED");
+      }
+
+      if (res.status === 404) throw new Error("NOT_FOUND");
+      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+      toast({ variant: nextLiked ? "success" : "info", title: nextLiked ? "Liked." : "Unliked." });
+    } catch (e) {
+      setLikedByMe(prevLiked);
+      setLikeCount(prevCount);
+
+      const msg = (e as Error).message;
+      toast({
+        variant: "error",
+        title: msg === "UNAUTHORIZED" ? "Session expired." : "Like failed.",
+        description: msg === "NOT_FOUND" ? "This video isn’t available." : undefined,
+      });
+    } finally {
+      setLikeBusy(false);
+    }
+  }, [closeMenu, likeBusy, likeCount, likedByMe, toast, token, video.videoId]);
+
   const onOpenSave = useCallback(() => {
     closeMenu();
     setSaveOpen(true);
@@ -174,9 +250,9 @@ export default function VideoCard({
   }, [createGroupBusy]);
 
   useEffect(() => {
-    if (!saveOpen) return;
+    if (!saveOpen && !open) return;
     setToken(getStoredAuthToken());
-  }, [saveOpen]);
+  }, [open, saveOpen]);
 
   useEffect(() => {
     if (!saveOpen) return;
@@ -504,7 +580,7 @@ export default function VideoCard({
 
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="shrink-0">{when}</span>
-          <span className="min-w-0 truncate">{viewCountLabel}</span>
+          <span className="min-w-0 truncate">{statsLabel}</span>
           <span className="shrink-0 text-muted-foreground group-hover:text-foreground">
             Watch →
           </span>
@@ -546,6 +622,15 @@ export default function VideoCard({
             role="menuitem"
           >
             Play next
+          </button>
+          <button
+            type="button"
+            className={menuItemClass}
+            onClick={() => void onToggleLike()}
+            disabled={likeBusy}
+            role="menuitem"
+          >
+            {likeBusy ? "Saving…" : likedByMe === true ? "Unlike" : "Like"}
           </button>
           <button
             type="button"

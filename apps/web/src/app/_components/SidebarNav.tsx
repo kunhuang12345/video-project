@@ -164,6 +164,21 @@ export default function SidebarNav({
         active: (p) => p === "/tag-bundles",
       },
       {
+        key: "creators",
+        label: "Creators",
+        href: "/creators",
+        icon: <UsersIcon className="size-5" />,
+        active: (p) => p === "/creators" || p.startsWith("/creators/"),
+      },
+      {
+        key: "subscriptions",
+        label: "Subscriptions",
+        href: "/subscriptions",
+        requiresAuth: true,
+        icon: <CollectionIcon className="size-5" />,
+        active: (p) => p === "/subscriptions" || p.startsWith("/subscriptions/"),
+      },
+      {
         key: "my-groups",
         label: "My groups",
         href: "/groups",

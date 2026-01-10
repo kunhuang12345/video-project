@@ -12,6 +12,8 @@ export type VideoListItem = {
   creatorDisplayName?: string | null;
   creatorAvatarUrl?: string | null;
   viewCount?: number | null;
+  likeCount?: number | null;
+  likedByMe?: boolean;
   tags?: string[] | null;
 };
 

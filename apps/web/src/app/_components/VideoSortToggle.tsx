@@ -2,20 +2,32 @@
 
 import type { VideoSort } from "@/lib/p5Discoverability";
 import { cx, ui } from "./ui/uiClasses";
+import { useMemo } from "react";
 
 export default function VideoSortToggle({
   sort,
   onChange,
+  allowLikes = true,
   size = "sm",
   className,
 }: {
   sort: VideoSort;
   onChange: (next: VideoSort) => void;
+  allowLikes?: boolean;
   size?: "xs" | "sm" | "md";
   className?: string;
 }) {
   const buttonSize =
     size === "xs" ? ui.button.xs : size === "md" ? ui.button.md : ui.button.sm;
+
+  const items = useMemo(() => {
+    const base: Array<{ key: VideoSort; label: string }> = [
+      { key: "new", label: "Newest" },
+      { key: "views", label: "Most viewed" },
+    ];
+    if (allowLikes) base.push({ key: "likes", label: "Most liked" });
+    return base;
+  }, [allowLikes]);
 
   return (
     <div
@@ -26,12 +38,7 @@ export default function VideoSortToggle({
       role="group"
       aria-label="Sort"
     >
-      {(
-        [
-          { key: "new" as const, label: "Newest" },
-          { key: "views" as const, label: "Most viewed" },
-        ] as const
-      ).map((item) => {
+      {items.map((item) => {
         const isActive = sort === item.key;
         return (
           <button
@@ -57,4 +64,3 @@ export default function VideoSortToggle({
     </div>
   );
 }
-

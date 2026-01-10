@@ -248,6 +248,14 @@ export default function AccountMenu({
             >
               Library
             </Link>
+            <Link
+              href="/subscriptions"
+              className={itemClass}
+              onClick={closeMenu}
+              role="menuitem"
+            >
+              Subscriptions
+            </Link>
             {isAdmin ? (
               <Link
                 href="/admin"

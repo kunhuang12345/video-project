@@ -11,6 +11,8 @@ import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/upl
 
 const NAV_ITEMS = [
   { href: "/", label: "Browse" },
+  { href: "/creators", label: "Creators" },
+  { href: "/subscriptions", label: "Subscriptions" },
   { href: "/groups", label: "My groups" },
   { href: "/library", label: "Library" },
 ];

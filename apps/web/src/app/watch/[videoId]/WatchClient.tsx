@@ -46,6 +46,8 @@ type Video = {
   creatorDisplayName?: string | null;
   creatorAvatarUrl?: string | null;
   viewCount?: number | null;
+  likeCount?: number | null;
+  likedByMe?: boolean;
   tags?: string[] | null;
 };
 
@@ -778,6 +780,7 @@ export default function WatchClient({
 
   const [watchLater, setWatchLater] = useState<boolean | null>(null);
   const [watchLaterBusy, setWatchLaterBusy] = useState(false);
+  const [likeBusy, setLikeBusy] = useState(false);
 
   const [myGroups, setMyGroups] = useState<GroupListItem[]>([]);
   const [myGroupsLoading, setMyGroupsLoading] = useState(false);
@@ -1658,16 +1661,26 @@ export default function WatchClient({
         setLoading(true);
         setError(null);
 
-        const [videoRes, playbackRes] = await Promise.all([
+        const fetchVideo = async (authorization?: string | null) =>
           fetch(apiPath(`/v1/videos/${encodeURIComponent(videoId)}`), {
             signal: ac.signal,
-            headers: { accept: "application/json" },
-          }),
-          fetch(apiPath(`/v1/videos/${encodeURIComponent(videoId)}/playback-url`), {
-            signal: ac.signal,
-            headers: { accept: "application/json" },
-          }),
-        ]);
+            headers: {
+              accept: "application/json",
+              ...(authorization ? { Authorization: authorization } : {}),
+            },
+          });
+
+        let videoRes = await fetchVideo(authHeader);
+        if ((videoRes.status === 401 || videoRes.status === 403) && authHeader) {
+          clearStoredAuthToken();
+          setToken(null);
+          videoRes = await fetchVideo(null);
+        }
+
+        const playbackRes = await fetch(apiPath(`/v1/videos/${encodeURIComponent(videoId)}/playback-url`), {
+          signal: ac.signal,
+          headers: { accept: "application/json" },
+        });
 
         if (!videoRes.ok) throw new Error(`Video load failed: ${videoRes.status}`);
         if (!playbackRes.ok) throw new Error(`Playback URL failed: ${playbackRes.status}`);
@@ -1683,7 +1696,7 @@ export default function WatchClient({
       }
     })();
     return () => ac.abort();
-  }, [videoId]);
+  }, [authHeader, videoId]);
 
   const fetchResume = useCallback(async () => {
     if (!authHeader) return;
@@ -2314,6 +2327,59 @@ export default function WatchClient({
     }
   }, [authHeader, toast, videoId, watchLater, watchLaterBusy]);
 
+  const toggleLike = useCallback(async () => {
+    if (!authHeader) {
+      router.push(loginHref(watchPath));
+      return;
+    }
+    if (!video) return;
+    if (likeBusy) return;
+
+    const prevLiked = video.likedByMe === true;
+    const nextLiked = !prevLiked;
+    const prevCountRaw = video.likeCount;
+    const prevCount = typeof prevCountRaw === "number" ? prevCountRaw : Number(prevCountRaw);
+    const baseCount = Number.isFinite(prevCount) && prevCount >= 0 ? Math.floor(prevCount) : 0;
+    const nextCount = Math.max(0, baseCount + (nextLiked ? 1 : -1));
+
+    setLikeBusy(true);
+    setVideo((prev) => (prev ? { ...prev, likedByMe: nextLiked, likeCount: nextCount } : prev));
+
+    try {
+      const res = await fetch(apiPath(`/v1/me/likes/${encodeURIComponent(videoId)}`), {
+        method: nextLiked ? "PUT" : "DELETE",
+        headers: { accept: "application/json", Authorization: authHeader },
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        throw new Error("UNAUTHORIZED");
+      }
+
+      if (res.status === 404) throw new Error("NOT_FOUND");
+      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+      toast({
+        variant: nextLiked ? "success" : "info",
+        title: nextLiked ? "Liked." : "Unliked.",
+      });
+    } catch (e) {
+      setVideo((prev) =>
+        prev ? { ...prev, likedByMe: prevLiked, likeCount: baseCount } : prev,
+      );
+      toast({
+        variant: "error",
+        title:
+          (e as Error).message === "UNAUTHORIZED" ? "Session expired." : "Like failed.",
+        description:
+          (e as Error).message === "NOT_FOUND" ? "This video isn’t available." : undefined,
+      });
+    } finally {
+      setLikeBusy(false);
+    }
+  }, [authHeader, likeBusy, router, toast, video, videoId, watchPath]);
+
   const toggleDownload = useCallback(() => {
     if (!video) return;
     if (downloaded) {
@@ -2749,6 +2815,7 @@ export default function WatchClient({
   const creatorDisplayName = (video.creatorDisplayName ?? "").trim();
   const creatorName = creatorDisplayName || (creatorUserId ? shortId(creatorUserId) : null);
   const viewCountLabel = `${formatViewCount(video.viewCount) ?? "—"} views`;
+  const likeCountLabel = `${formatViewCount(video.likeCount) ?? "—"} likes`;
   const tags = videoTags;
   const ambientBackdropUrl = (video.thumbnailUrl ?? "").trim() || null;
 
@@ -2771,6 +2838,9 @@ export default function WatchClient({
               </span>
               <span className="rounded-full border border-border bg-surface px-2 py-1 text-[10px] font-medium text-muted-foreground">
                 {viewCountLabel}
+              </span>
+              <span className="rounded-full border border-border bg-surface px-2 py-1 text-[10px] font-medium text-muted-foreground">
+                {likeCountLabel}
               </span>
             </div>
 
@@ -2970,6 +3040,14 @@ export default function WatchClient({
                     className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
                   >
                     {watchLater === true ? "★ Saved" : "☆ Watch later"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleLike()}
+                    disabled={likeBusy}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  >
+                    {likeBusy ? "Saving…" : video.likedByMe === true ? "♥ Liked" : "♡ Like"}
                   </button>
                   <button
                     type="button"
