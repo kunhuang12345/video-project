@@ -337,6 +337,19 @@ export async function migrate(pool: pg.Pool): Promise<void> {
     );
   `);
 
+  // Iter-6 (F076/F077/F078): watch history + pause recording flag
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS history_paused boolean NOT NULL DEFAULT false;`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS watch_history_events (
+      id uuid PRIMARY KEY,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      watched_at timestamptz NOT NULL DEFAULT now(),
+      position_seconds integer NULL,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS video_uploads_video_id_idx ON video_uploads(video_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_at_idx ON videos(created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_status_idx ON videos(status);`);
@@ -372,6 +385,12 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   );
   await pool.query(
     `CREATE INDEX IF NOT EXISTS user_follows_follower_created_idx ON user_follows(follower_user_id, created_at DESC, followed_user_id);`
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS watch_history_events_user_watched_idx ON watch_history_events(user_id, watched_at DESC, id DESC);`
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS watch_history_events_user_video_watched_idx ON watch_history_events(user_id, video_id, watched_at DESC, id DESC);`
   );
 }
 
