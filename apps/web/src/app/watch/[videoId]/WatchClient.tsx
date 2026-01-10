@@ -12,6 +12,7 @@ import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import { extractGroupItems, type GroupListItem, type GroupVisibility } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
+import { makeQrMatrix, qrMatrixToPath } from "@/lib/qrCode";
 import {
   bearerToken,
   clearStoredAuthToken,
@@ -87,6 +88,10 @@ const CAPTION_STYLE_BG_OPACITY_STORAGE_KEY = "vedio.watch.cc.style.bgOpacity.v1"
 const WATCH_ACTIONS_STORAGE_KEY = "vedio.watch.actions.v1";
 const WATCH_RAIL_STORAGE_KEY = "vedio.watch.rail.v1";
 
+const SAVE_RECENTS_STORAGE_KEY = "vedio.watch.saveRecents.v1";
+const SAVE_RECENTS_VERSION = 1 as const;
+const SAVE_RECENTS_MAX = 8;
+
 const MAX_SHARE_ITEMS = 50;
 const MAX_SHARE_URL_LENGTH = 1800;
 const MAX_PINNED_ACTIONS = 5;
@@ -105,6 +110,48 @@ type WatchAction = {
   rightLabel?: string | null;
   disabled?: boolean;
 };
+
+type SaveRecentsStateV1 = {
+  version: typeof SAVE_RECENTS_VERSION;
+  ids: string[];
+};
+
+function readSaveRecents(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(SAVE_RECENTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return [];
+    const obj = parsed as Partial<SaveRecentsStateV1> & Record<string, unknown>;
+    if (obj.version !== SAVE_RECENTS_VERSION) return [];
+    const ids = Array.isArray(obj.ids) ? obj.ids : [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const it of ids) {
+      if (typeof it !== "string") continue;
+      const id = it.trim();
+      if (!id) continue;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= SAVE_RECENTS_MAX) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function writeSaveRecents(ids: string[]): void {
+  if (typeof window === "undefined") return;
+  const next: SaveRecentsStateV1 = { version: SAVE_RECENTS_VERSION, ids };
+  try {
+    window.localStorage.setItem(SAVE_RECENTS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage failures
+  }
+}
 
 function sanitizeUrl(raw: string | null | undefined): string | null {
   const input = (raw ?? "").trim();
@@ -805,9 +852,12 @@ export default function WatchClient({
   const actionsItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const shareButtonRef = useRef<HTMLButtonElement | null>(null);
-  const [clipOpen, setClipOpen] = useState(false);
   const [clipStartSeconds, setClipStartSeconds] = useState<number | null>(null);
   const [clipEndSeconds, setClipEndSeconds] = useState<number | null>(null);
+  const shareUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const [shareVariant, setShareVariant] = useState<"plain" | "time" | "clip">("plain");
+  const [shareTimeSeconds, setShareTimeSeconds] = useState(0);
+  const [shareIncludeContext, setShareIncludeContext] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportBundleText, setReportBundleText] = useState<string | null>(null);
   const reportTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -997,8 +1047,10 @@ export default function WatchClient({
   const [videoGroupsForbidden, setVideoGroupsForbidden] = useState(false);
 
   const [groupBusyById, setGroupBusyById] = useState<Record<string, boolean>>({});
+  const [groupErrorById, setGroupErrorById] = useState<Record<string, string>>({});
   const [groupEditBlocked, setGroupEditBlocked] = useState(false);
   const [groupsQuery, setGroupsQuery] = useState("");
+  const [saveRecentIds, setSaveRecentIds] = useState<string[]>(() => readSaveRecents());
   const [createGroupName, setCreateGroupName] = useState("");
   const [createGroupVisibility, setCreateGroupVisibility] = useState<GroupVisibility>("private");
   const [createGroupBusy, setCreateGroupBusy] = useState(false);
@@ -1327,7 +1379,6 @@ export default function WatchClient({
 
   useEffect(() => {
     setPipActive(false);
-    setClipOpen(false);
     setClipStartSeconds(null);
     setClipEndSeconds(null);
 
@@ -1369,6 +1420,29 @@ export default function WatchClient({
     if (!q) return myGroups;
     return myGroups.filter((g) => g.name.toLowerCase().includes(q));
   }, [groupsQuery, myGroups]);
+
+  const recentGroups = useMemo(() => {
+    if (saveRecentIds.length === 0) return [];
+    const byId = new Map<string, GroupListItem>();
+    for (const g of myGroups) byId.set(g.groupId, g);
+    const out: GroupListItem[] = [];
+    const seen = new Set<string>();
+    for (const id of saveRecentIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const g = byId.get(id);
+      if (!g) continue;
+      out.push(g);
+      if (out.length >= SAVE_RECENTS_MAX) break;
+    }
+    return out;
+  }, [myGroups, saveRecentIds]);
+
+  const filteredGroupsWithoutRecents = useMemo(() => {
+    if (recentGroups.length === 0) return filteredGroups;
+    const recentSet = new Set(recentGroups.map((g) => g.groupId));
+    return filteredGroups.filter((g) => !recentSet.has(g.groupId));
+  }, [filteredGroups, recentGroups]);
 
   const canEditGroups = useMemo(
     () => Boolean(authHeader && !videoGroupsForbidden && !groupEditBlocked),
@@ -2487,9 +2561,21 @@ export default function WatchClient({
       setCreateGroupName("");
       setCreateGroupVisibility("private");
 
+      setSaveRecentIds((prev) => {
+        const next = [groupId, ...prev.filter((id) => id !== groupId)].slice(0, SAVE_RECENTS_MAX);
+        queueMicrotask(() => writeSaveRecents(next));
+        return next;
+      });
+
       const prevIds = videoGroupIds;
       setVideoGroupIds((prev) => (prev.includes(groupId) ? prev : [...prev, groupId]));
       setGroupBusyById((prev) => ({ ...prev, [groupId]: true }));
+      setGroupErrorById((prev) => {
+        if (!prev[groupId]) return prev;
+        const next = { ...prev };
+        delete next[groupId];
+        return next;
+      });
 
       try {
         const addRes = await fetch(
@@ -2528,6 +2614,10 @@ export default function WatchClient({
         toast({ variant: "success", title: "Saved to playlist." });
       } catch (e) {
         setVideoGroupIds(prevIds);
+        setGroupErrorById((prev) => ({
+          ...prev,
+          [groupId]: (e as Error).message || "Request failed",
+        }));
         toast({
           variant: "error",
           title: "Save failed.",
@@ -2557,6 +2647,13 @@ export default function WatchClient({
       if (videoGroupsForbidden) return;
       if (groupEditBlocked) return;
       if (groupBusyById[groupId]) return;
+
+      setGroupErrorById((prev) => {
+        if (!prev[groupId]) return prev;
+        const next = { ...prev };
+        delete next[groupId];
+        return next;
+      });
 
       const prevIds = videoGroupIds;
       const nextIds = checked
@@ -2589,16 +2686,16 @@ export default function WatchClient({
         if (res.status === 403) {
           setGroupEditBlocked(true);
           setVideoGroupIds(prevIds);
-            toast({
-              variant: "error",
-              title: "Group update blocked.",
-              description:
+          toast({
+            variant: "error",
+            title: "Group update blocked.",
+            description:
               video?.status === "published"
                 ? "Saving this video to playlists isn’t available yet."
                 : "You can only edit group membership for videos you uploaded.",
-            });
-            return;
-          }
+          });
+          return;
+        }
 
         if (!res.ok) throw new Error(`Request failed: ${res.status}`);
 
@@ -2606,8 +2703,18 @@ export default function WatchClient({
           variant: checked ? "success" : "info",
           title: checked ? "Saved to playlist." : "Removed from playlist.",
         });
+
+        setSaveRecentIds((prev) => {
+          const next = [groupId, ...prev.filter((id) => id !== groupId)].slice(0, SAVE_RECENTS_MAX);
+          queueMicrotask(() => writeSaveRecents(next));
+          return next;
+        });
       } catch (e) {
         setVideoGroupIds(prevIds);
+        setGroupErrorById((prev) => ({
+          ...prev,
+          [groupId]: (e as Error).message || "Action failed",
+        }));
         toast({
           variant: "error",
           title: "Playlist update failed.",
@@ -2761,47 +2868,82 @@ export default function WatchClient({
     toast({ variant: "success", title: "Will play next." });
   }, [toast, video, videoId]);
 
-  const onCopyWatchLink = useCallback(async () => {
-    const url =
-      typeof window !== "undefined"
-        ? `${window.location.origin}${watchPath}`
-        : watchPath;
+  const shareHref = useMemo(() => {
+    const params = new URLSearchParams();
+    if (shareIncludeContext && normalizedGroupId) params.set("groupId", normalizedGroupId);
 
+    if (shareVariant === "time") {
+      params.set("t", String(Math.max(0, Math.floor(shareTimeSeconds))));
+    } else if (shareVariant === "clip") {
+      const start = Math.max(0, Math.floor(clipStartSeconds ?? 0));
+      const end =
+        clipEndSeconds != null && Number.isFinite(clipEndSeconds) ? Math.floor(clipEndSeconds) : null;
+      params.set("t", String(start));
+      if (end !== null && end > start) params.set("end", String(end));
+    }
+
+    const qs = params.toString();
+    return qs ? `/watch/${encodeURIComponent(videoId)}?${qs}` : `/watch/${encodeURIComponent(videoId)}`;
+  }, [
+    clipEndSeconds,
+    clipStartSeconds,
+    normalizedGroupId,
+    shareIncludeContext,
+    shareTimeSeconds,
+    shareVariant,
+    videoId,
+  ]);
+
+  const shareUrl = useMemo(
+    () => (typeof window !== "undefined" ? `${window.location.origin}${shareHref}` : shareHref),
+    [shareHref],
+  );
+
+  const onCopyShareLink = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(shareUrl);
       toast({ variant: "success", title: "Link copied." });
     } catch {
+      shareUrlInputRef.current?.focus();
+      shareUrlInputRef.current?.select();
       toast({
         variant: "error",
         title: "Clipboard blocked.",
-        description: "Copy the link from the address bar instead.",
+        description: "Copy the link from the text box.",
       });
     }
-  }, [toast, watchPath]);
+  }, [shareUrl, toast]);
 
-  const onCopyTimestampLink = useCallback(async () => {
-    const seconds = Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0));
-    const params = new URLSearchParams();
-    if (normalizedGroupId) params.set("groupId", normalizedGroupId);
-    params.set("t", String(seconds));
-
-    const href = `/watch/${encodeURIComponent(videoId)}?${params.toString()}`;
-    const url =
+  const embedUrl = useMemo(
+    () =>
       typeof window !== "undefined"
-        ? `${window.location.origin}${href}`
-        : href;
+        ? `${window.location.origin}/embed/${encodeURIComponent(videoId)}`
+        : `/embed/${encodeURIComponent(videoId)}`,
+    [videoId],
+  );
 
+  const embedSnippet = useMemo(
+    () => `<iframe src="${embedUrl}" width="560" height="315" frameborder="0" allowfullscreen></iframe>`,
+    [embedUrl],
+  );
+
+  const onCopyEmbedSnippet = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(url);
-      toast({ variant: "success", title: "Timestamp link copied." });
+      await navigator.clipboard.writeText(embedSnippet);
+      toast({ variant: "success", title: "Embed code copied." });
     } catch {
-      toast({
-        variant: "error",
-        title: "Clipboard blocked.",
-        description: url,
-      });
+      toast({ variant: "error", title: "Clipboard blocked.", description: embedSnippet });
     }
-  }, [normalizedGroupId, toast, videoId, videoRef]);
+  }, [embedSnippet, toast]);
+
+  const shareQr = useMemo(() => {
+    if (!shareSheetOpen) return null;
+    if (!shareUrl) return null;
+    if (shareUrl.length > 600) return null;
+    return makeQrMatrix(shareUrl);
+  }, [shareSheetOpen, shareUrl]);
+
+  const shareQrSvg = useMemo(() => (shareQr ? qrMatrixToPath(shareQr, 4) : null), [shareQr]);
 
   const onCopyChapterLink = useCallback(
     async (seconds: number) => {
@@ -2856,28 +2998,6 @@ export default function WatchClient({
       toast({ variant: "error", title: "Clipboard blocked.", description: url });
     }
   }, [queueItems, toast]);
-
-  const onCopyClipLink = useCallback(async () => {
-    const start =
-      clipStartSeconds ?? Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0));
-    const endRaw = clipEndSeconds;
-    const end = endRaw !== null && Number.isFinite(endRaw) ? Math.floor(endRaw) : null;
-
-    const params = new URLSearchParams();
-    if (normalizedGroupId) params.set("groupId", normalizedGroupId);
-    params.set("t", String(Math.max(0, start)));
-    if (end !== null && end > start) params.set("end", String(end));
-
-    const href = `/watch/${encodeURIComponent(videoId)}?${params.toString()}`;
-    const url = typeof window !== "undefined" ? `${window.location.origin}${href}` : href;
-
-    try {
-      await navigator.clipboard.writeText(url);
-      toast({ variant: "success", title: "Clip link copied." });
-    } catch {
-      toast({ variant: "error", title: "Clipboard blocked.", description: url });
-    }
-  }, [clipEndSeconds, clipStartSeconds, normalizedGroupId, toast, videoId, videoRef]);
 
   const onDownload = useCallback(async () => {
     if (downloadBusy) return;
@@ -3153,8 +3273,15 @@ export default function WatchClient({
       returnFocusRef.current = document.activeElement as HTMLElement | null;
     }
     setActionsOpen(false);
+    setSaveOpen(false);
+    const currentTime = Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0));
+    setShareTimeSeconds(currentTime);
+    setClipStartSeconds(currentTime);
+    setClipEndSeconds(null);
+    setShareVariant("plain");
+    setShareIncludeContext(false);
     setShareSheetOpen(true);
-  }, []);
+  }, [videoRef]);
 
   const openSaveDialog = useCallback(() => {
     if (typeof document !== "undefined") {
@@ -3162,13 +3289,15 @@ export default function WatchClient({
     }
     setActionsOpen(false);
     setShareSheetOpen(false);
+    setSaveRecentIds(readSaveRecents());
+    const stored = token ?? getStoredAuthToken();
+    if (!stored) {
+      router.push(loginHref(watchPath));
+      return;
+    }
+    setToken(stored);
     setSaveOpen(true);
-  }, []);
-
-  const openClipDialog = useCallback(() => {
-    setShareSheetOpen(false);
-    setClipOpen(true);
-  }, []);
+  }, [router, token, watchPath]);
 
   const openShortcutsDialog = useCallback(() => {
     if (typeof document !== "undefined") {
@@ -3188,11 +3317,6 @@ export default function WatchClient({
     setSaveOpen(false);
     restoreLastFocus();
   }, [restoreLastFocus]);
-
-  const closeClipDialog = useCallback(() => {
-    setClipOpen(false);
-    queueMicrotask(() => shareButtonRef.current?.focus());
-  }, []);
 
   const closeSleepTimerDialog = useCallback(() => {
     setSleepTimerOpen(false);
@@ -3218,7 +3342,6 @@ export default function WatchClient({
   useEffect(() => {
     if (
       !saveOpen &&
-      !clipOpen &&
       !sleepTimerOpen &&
       !abRepeatOpen &&
       !captionStyleOpen &&
@@ -3236,11 +3359,6 @@ export default function WatchClient({
 
       if (saveOpen) {
         closeSaveDialog();
-        return;
-      }
-
-      if (clipOpen) {
-        closeClipDialog();
         return;
       }
 
@@ -3286,11 +3404,9 @@ export default function WatchClient({
     abRepeatOpen,
     actionsOpen,
     captionStyleOpen,
-    clipOpen,
     closeAbRepeatDialog,
     closeActionsSheet,
     closeCaptionStyleDialog,
-    closeClipDialog,
     closeReportDialog,
     closeSaveDialog,
     closeShareSheet,
@@ -3302,6 +3418,14 @@ export default function WatchClient({
     restoreLastFocus,
     sleepTimerOpen,
   ]);
+
+  useEffect(() => {
+    if (!shareSheetOpen) return;
+    queueMicrotask(() => {
+      shareUrlInputRef.current?.focus();
+      shareUrlInputRef.current?.select();
+    });
+  }, [shareSheetOpen, shareUrl]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -3320,7 +3444,6 @@ export default function WatchClient({
 
       if (
         saveOpen ||
-        clipOpen ||
         sleepTimerOpen ||
         abRepeatOpen ||
         captionStyleOpen ||
@@ -3339,7 +3462,6 @@ export default function WatchClient({
   }, [
     abRepeatOpen,
     captionStyleOpen,
-    clipOpen,
     openShortcutsDialog,
     reportOpen,
     saveOpen,
@@ -3963,7 +4085,6 @@ export default function WatchClient({
     saveOpen ||
     shareSheetOpen ||
     actionsOpen ||
-    clipOpen ||
     sleepTimerOpen ||
     abRepeatOpen ||
     captionStyleOpen ||
@@ -5096,52 +5217,259 @@ export default function WatchClient({
       ) : null}
 
       {shareSheetOpen ? (
-        <div className="fixed inset-0 z-50 bg-black/40 p-4" role="presentation" onClick={closeShareSheet}>
+        <div
+          className="fixed inset-0 z-50 bg-black/40 p-4"
+          role="presentation"
+          onClick={closeShareSheet}
+        >
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Share"
-            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            className="mx-auto w-full max-w-3xl overflow-hidden rounded-2xl border border-border bg-surface shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-semibold">Share</div>
-              <button
-                type="button"
-                onClick={closeShareSheet}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-              >
-                Close
-              </button>
-            </div>
+            <div className="max-h-[85vh] overflow-y-auto overscroll-contain p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold">Share</div>
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    Copy a link variant, show a QR code, or copy an embed snippet.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeShareSheet}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  Close
+                </button>
+              </div>
 
-            <div className="mt-3 space-y-1">
-              <button
-                type="button"
-                className={cx(ui.button.base, ui.button.secondary, ui.button.md, "w-full")}
-                onClick={() => void onCopyWatchLink()}
-              >
-                Copy link
-              </button>
-              <button
-                type="button"
-                className={cx(ui.button.base, ui.button.secondary, ui.button.md, "w-full")}
-                onClick={() => void onCopyTimestampLink()}
-              >
-                Copy link at time
-              </button>
-              <button
-                type="button"
-                className={cx(ui.button.base, ui.button.secondary, ui.button.md, "w-full")}
-                onClick={openClipDialog}
-              >
-                Clip link…
-              </button>
-            </div>
+              <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_240px]">
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-muted-foreground">Link</div>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <input
+                        ref={shareUrlInputRef}
+                        value={shareUrl}
+                        readOnly
+                        onFocus={(e) => e.currentTarget.select()}
+                        className={cx(
+                          "h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        )}
+                        aria-label="Share link"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void onCopyShareLink()}
+                        className={cx(ui.button.base, ui.button.primary, ui.button.sm, "shrink-0")}
+                      >
+                        Copy link
+                      </button>
+                    </div>
+                  </div>
 
-            <div className="mt-3 text-xs text-muted-foreground">
-              Links use <span className="text-foreground">t</span> and{" "}
-              <span className="text-foreground">end</span> query params when applicable.
+                  <div className="rounded-2xl border border-border bg-surface-2 p-4">
+                    <div className="text-xs font-semibold text-muted-foreground">Link variant</div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {(["plain", "time", "clip"] as const).map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => {
+                            const currentTime = Math.max(
+                              0,
+                              Math.floor(videoRef.current?.currentTime ?? 0),
+                            );
+                            if (v === "time") setShareTimeSeconds(currentTime);
+                            if (v === "clip") {
+                              setClipStartSeconds(currentTime);
+                              setClipEndSeconds(null);
+                            }
+                            setShareVariant(v);
+                          }}
+                          className={cx(
+                            ui.button.base,
+                            shareVariant === v ? ui.button.primary : ui.button.secondary,
+                            ui.button.xs,
+                          )}
+                        >
+                          {v === "plain" ? "Plain" : v === "time" ? "At time" : "Clip"}
+                        </button>
+                      ))}
+                    </div>
+
+                    {shareVariant === "time" ? (
+                      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <div className="text-xs text-muted-foreground">
+                          Time:{" "}
+                          <span className="text-foreground">
+                            {formatIsoFromSeconds(shareTimeSeconds)}
+                          </span>
+                        </div>
+                        <div className="flex flex-1 gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            step={1}
+                            value={String(Math.max(0, Math.floor(shareTimeSeconds)))}
+                            onChange={(e) => {
+                              const n = Number(e.target.value);
+                              if (Number.isFinite(n) && n >= 0) setShareTimeSeconds(Math.floor(n));
+                            }}
+                            className={cx(ui.control.base, "h-10 w-full")}
+                            aria-label="Start time seconds"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShareTimeSeconds(
+                                Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
+                              )
+                            }
+                            className={cx(
+                              ui.button.base,
+                              ui.button.secondary,
+                              ui.button.sm,
+                              "shrink-0",
+                            )}
+                          >
+                            Use current
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {shareVariant === "clip" ? (
+                      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-semibold text-muted-foreground">Start</div>
+                          <div className="flex gap-2">
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              value={String(Math.max(0, Math.floor(clipStartSeconds ?? 0)))}
+                              onChange={(e) => {
+                                const n = Number(e.target.value);
+                                if (Number.isFinite(n) && n >= 0) setClipStartSeconds(Math.floor(n));
+                              }}
+                              className={cx(ui.control.base, "h-10 w-full")}
+                              aria-label="Clip start seconds"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClipStartSeconds(
+                                  Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
+                                )
+                              }
+                              className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
+                            >
+                              Now
+                            </button>
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-semibold text-muted-foreground">End (optional)</div>
+                          <div className="flex gap-2">
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              value={
+                                clipEndSeconds == null
+                                  ? ""
+                                  : String(Math.max(0, Math.floor(clipEndSeconds)))
+                              }
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                if (!raw.trim()) {
+                                  setClipEndSeconds(null);
+                                  return;
+                                }
+                                const n = Number(raw);
+                                if (Number.isFinite(n) && n >= 0) setClipEndSeconds(Math.floor(n));
+                              }}
+                              className={cx(ui.control.base, "h-10 w-full")}
+                              aria-label="Clip end seconds"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClipEndSeconds(Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)))
+                              }
+                              className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
+                            >
+                              Now
+                            </button>
+                          </div>
+                        </div>
+                        <div className="sm:col-span-2 text-xs text-muted-foreground">
+                          Clip uses query params <span className="text-foreground">t</span> and{" "}
+                          <span className="text-foreground">end</span>.
+                        </div>
+                      </div>
+                    ) : null}
+
+                    <label className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={shareIncludeContext}
+                        disabled={!normalizedGroupId}
+                        className={ui.control.checkbox}
+                        onChange={(e) => setShareIncludeContext(e.target.checked)}
+                      />
+                      Include playlist context (groupId)
+                    </label>
+                  </div>
+
+                  <div className="rounded-2xl border border-border bg-surface-2 p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-muted-foreground">Embed</div>
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          Uses the dedicated embed page.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void onCopyEmbedSnippet()}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                      >
+                        Copy embed code
+                      </button>
+                    </div>
+                    <pre className="mt-2 overflow-x-auto rounded-xl border border-border bg-surface px-3 py-2 text-[11px] text-foreground">
+                      <code>{embedSnippet}</code>
+                    </pre>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-border bg-surface-2 p-4">
+                  <div className="text-xs font-semibold text-muted-foreground">QR code</div>
+                  <div className="mt-3 flex items-center justify-center">
+                    {shareQrSvg ? (
+                      <svg
+                        viewBox={`0 0 ${shareQrSvg.size} ${shareQrSvg.size}`}
+                        className="h-44 w-44 rounded-xl bg-white p-2"
+                        role="img"
+                        aria-label="QR code for share link"
+                      >
+                        <path d={shareQrSvg.path} fill="black" />
+                      </svg>
+                    ) : (
+                      <div className="text-xs text-muted-foreground">QR unavailable for this link.</div>
+                    )}
+                  </div>
+                  <div className="mt-3 text-xs text-muted-foreground">
+                    QR encodes the current link variant.
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -5357,17 +5685,65 @@ export default function WatchClient({
                   </div>
                 ) : null}
 
+                {recentGroups.length > 0 ? (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-muted-foreground">Recent</div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {recentGroups.map((g) => {
+                        const checked = selectedGroupIds.has(g.groupId);
+                        const busy = Boolean(groupBusyById[g.groupId]);
+                        const disabled = !canEditGroups || busy;
+                        const errorMsg = groupErrorById[g.groupId];
+                        return (
+                          <label
+                            key={g.groupId}
+                            className={cx(
+                              "flex items-start gap-3 rounded-xl border border-border bg-surface-2 p-3",
+                              disabled ? "opacity-70" : "hover:border-muted-foreground/40",
+                            )}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={disabled}
+                              className={ui.control.checkbox}
+                              onChange={(e) => void toggleGroupMembership(g.groupId, e.target.checked)}
+                            />
+                            <span className="min-w-0">
+                              <span className="flex items-center gap-2">
+                                <span className="block truncate text-sm font-medium">{g.name}</span>
+                                {busy ? (
+                                  <span className="shrink-0 text-[11px] text-muted-foreground">Saving…</span>
+                                ) : null}
+                              </span>
+                              {typeof g.videoCount === "number" ? (
+                                <span className="block text-xs text-muted-foreground">
+                                  {g.videoCount} videos
+                                </span>
+                              ) : null}
+                              {errorMsg ? (
+                                <span className="mt-1 block text-xs text-red-500">{errorMsg}</span>
+                              ) : null}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {filteredGroups.length === 0 ? (
+                  {filteredGroupsWithoutRecents.length === 0 ? (
                     <div className="sm:col-span-2 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
                       No playlists match “{groupsQuery.trim()}”.
                     </div>
                   ) : null}
 
-                  {filteredGroups.map((g) => {
+                  {filteredGroupsWithoutRecents.map((g) => {
                     const checked = selectedGroupIds.has(g.groupId);
                     const busy = Boolean(groupBusyById[g.groupId]);
                     const disabled = !canEditGroups || busy;
+                    const errorMsg = groupErrorById[g.groupId];
                     return (
                       <label
                         key={g.groupId}
@@ -5381,16 +5757,22 @@ export default function WatchClient({
                           checked={checked}
                           disabled={disabled}
                           className={ui.control.checkbox}
-                          onChange={(e) =>
-                            void toggleGroupMembership(g.groupId, e.target.checked)
-                          }
+                          onChange={(e) => void toggleGroupMembership(g.groupId, e.target.checked)}
                         />
                         <span className="min-w-0">
-                          <span className="block truncate text-sm font-medium">{g.name}</span>
+                          <span className="flex items-center gap-2">
+                            <span className="block truncate text-sm font-medium">{g.name}</span>
+                            {busy ? (
+                              <span className="shrink-0 text-[11px] text-muted-foreground">Saving…</span>
+                            ) : null}
+                          </span>
                           {typeof g.videoCount === "number" ? (
                             <span className="block text-xs text-muted-foreground">
                               {g.videoCount} videos
                             </span>
+                          ) : null}
+                          {errorMsg ? (
+                            <span className="mt-1 block text-xs text-red-500">{errorMsg}</span>
                           ) : null}
                         </span>
                       </label>
@@ -5547,91 +5929,6 @@ export default function WatchClient({
 
             <div className="mt-3 text-xs text-muted-foreground">
               Persists per device for this video.
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {clipOpen ? (
-        <div
-          className="fixed inset-0 z-40 bg-black/40 p-4"
-          role="presentation"
-          onClick={closeClipDialog}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Clip link"
-            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-semibold">Clip link</div>
-              <button
-                type="button"
-                onClick={closeClipDialog}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-              >
-                Close
-              </button>
-            </div>
-
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              <div className="rounded-xl border border-border bg-surface-2 p-2">
-                <div className="text-[11px] font-semibold text-muted-foreground">Start</div>
-                <div className="mt-1 flex items-center justify-between gap-2">
-                  <div className="text-foreground">
-                    {formatSeconds(
-                      clipStartSeconds ?? Math.floor(videoRef.current?.currentTime ?? 0),
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setClipStartSeconds(
-                        Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
-                      )
-                    }
-                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-                  >
-                    Use current
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-border bg-surface-2 p-2">
-                <div className="text-[11px] font-semibold text-muted-foreground">End</div>
-                <div className="mt-1 flex items-center justify-between gap-2">
-                  <div className="text-foreground">
-                    {clipEndSeconds == null ? "—" : formatSeconds(clipEndSeconds)}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setClipEndSeconds(
-                        Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
-                      )
-                    }
-                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-                  >
-                    Use current
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <div>
-                Uses query params <span className="text-foreground">t</span> and{" "}
-                <span className="text-foreground">end</span>.
-              </div>
-              <button
-                type="button"
-                onClick={() => void onCopyClipLink()}
-                className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
-              >
-                Copy clip link
-              </button>
             </div>
           </div>
         </div>

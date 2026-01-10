@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
@@ -86,6 +86,17 @@ export default function SearchClient({
   const [createGroupBusy, setCreateGroupBusy] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkSummary, setBulkSummary] = useState<{
+    added: number;
+    skipped: number;
+    failed: number;
+    canceled: boolean;
+  } | null>(null);
+  const bulkAbortRef = useRef<AbortController | null>(null);
+
+  const [selectedGroupVideoIds, setSelectedGroupVideoIds] = useState<string[]>([]);
+  const [selectedGroupVideosLoading, setSelectedGroupVideosLoading] = useState(false);
+  const [selectedGroupVideosError, setSelectedGroupVideosError] = useState<string | null>(null);
 
   const openSaveAll = useCallback(() => {
     const stored = token ?? getStoredAuthToken();
@@ -106,6 +117,9 @@ export default function SearchClient({
     setCreateGroupName("");
     setCreateGroupVisibility("private");
     setBulkProgress(null);
+    setBulkSummary(null);
+    setSelectedGroupVideoIds([]);
+    setSelectedGroupVideosError(null);
   }, [bulkBusy, createGroupBusy]);
 
   useEffect(() => {
@@ -149,6 +163,59 @@ export default function SearchClient({
 
     return () => ac.abort();
   }, [authHeader, currentHref, router, saveAllOpen]);
+
+  useEffect(() => {
+    if (!saveAllOpen) return;
+    if (!authHeader) return;
+    if (!selectedGroupId) {
+      setSelectedGroupVideoIds([]);
+      setSelectedGroupVideosError(null);
+      setSelectedGroupVideosLoading(false);
+      return;
+    }
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setSelectedGroupVideosLoading(true);
+        setSelectedGroupVideosError(null);
+        setSelectedGroupVideoIds([]);
+
+        const res = await fetch(
+          apiPath(`/v1/me/groups/${encodeURIComponent(selectedGroupId)}/videos?limit=100`),
+          {
+            signal: ac.signal,
+            headers: { accept: "application/json", Authorization: authHeader },
+          },
+        );
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          setSaveAllOpen(false);
+          router.push(loginHref(currentHref));
+          return;
+        }
+
+        if (res.status === 404) {
+          setSelectedGroupVideosError("Playlist contents aren’t available yet.");
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Load playlist failed: ${res.status}`);
+
+        const data = (await res.json()) as unknown;
+        setSelectedGroupVideoIds(extractVideoItems(data).map((v) => v.videoId));
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        setSelectedGroupVideosError((e as Error).message || "Failed to load playlist");
+      } finally {
+        setSelectedGroupVideosLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, currentHref, router, saveAllOpen, selectedGroupId]);
 
   useEffect(() => {
     if (!q) {
@@ -390,6 +457,45 @@ export default function SearchClient({
     [items],
   );
 
+  const selectedGroupVideoIdSet = useMemo(
+    () => new Set(selectedGroupVideoIds),
+    [selectedGroupVideoIds],
+  );
+
+  const bulkUniqueCandidates = useMemo(() => {
+    const seen = new Set<string>();
+    const out: VideoListItem[] = [];
+    for (const it of bulkCandidates) {
+      const id = it.videoId;
+      if (!id) continue;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(it);
+    }
+    return out;
+  }, [bulkCandidates]);
+
+  const bulkDuplicatesCount = useMemo(
+    () => Math.max(0, bulkCandidates.length - bulkUniqueCandidates.length),
+    [bulkCandidates.length, bulkUniqueCandidates.length],
+  );
+
+  const bulkAlreadyInPlaylistCount = useMemo(() => {
+    if (!selectedGroupId) return 0;
+    if (bulkUniqueCandidates.length === 0) return 0;
+    let n = 0;
+    for (const it of bulkUniqueCandidates) {
+      if (selectedGroupVideoIdSet.has(it.videoId)) n += 1;
+    }
+    return n;
+  }, [bulkUniqueCandidates, selectedGroupId, selectedGroupVideoIdSet]);
+
+  const bulkToAddCandidates = useMemo(() => {
+    if (!selectedGroupId) return bulkUniqueCandidates;
+    if (selectedGroupVideoIdSet.size === 0) return bulkUniqueCandidates;
+    return bulkUniqueCandidates.filter((it) => !selectedGroupVideoIdSet.has(it.videoId));
+  }, [bulkUniqueCandidates, selectedGroupId, selectedGroupVideoIdSet]);
+
   const onCreateGroup = useCallback(async () => {
     if (!authHeader) return;
 
@@ -461,14 +567,18 @@ export default function SearchClient({
     }
     if (bulkBusy) return;
 
-    const candidates: VideoListItem[] = bulkCandidates;
+    const candidates: VideoListItem[] = bulkToAddCandidates;
     if (candidates.length === 0) {
       toast({ variant: "error", title: "No results to save." });
       return;
     }
 
     setBulkBusy(true);
+    setBulkSummary(null);
     setBulkProgress({ done: 0, total: candidates.length });
+
+    const abortController = new AbortController();
+    bulkAbortRef.current = abortController;
 
     const queue = [...candidates];
     let added = 0;
@@ -476,6 +586,7 @@ export default function SearchClient({
     let failed = 0;
     let unauthorized = false;
     let blockedReason: string | null = null;
+    let canceled = false;
 
     try {
       const workers = Array.from({ length: Math.min(BULK_SAVE_CONCURRENCY, queue.length) }).map(
@@ -485,6 +596,10 @@ export default function SearchClient({
             if (!next) return;
 
             if (unauthorized || blockedReason) return;
+            if (abortController.signal.aborted) {
+              canceled = true;
+              return;
+            }
 
             try {
               const res = await fetch(
@@ -494,6 +609,7 @@ export default function SearchClient({
                 {
                   method: "PUT",
                   headers: { accept: "application/json", Authorization: authHeader },
+                  signal: abortController.signal,
                 },
               );
 
@@ -515,6 +631,10 @@ export default function SearchClient({
                 added += 1;
               }
             } catch {
+              if (abortController.signal.aborted) {
+                canceled = true;
+                return;
+              }
               failed += 1;
             } finally {
               setBulkProgress((prev) => {
@@ -530,6 +650,7 @@ export default function SearchClient({
       await Promise.all(workers);
     } finally {
       setBulkBusy(false);
+      bulkAbortRef.current = null;
     }
 
     if (unauthorized) {
@@ -546,19 +667,29 @@ export default function SearchClient({
       return;
     }
 
+    setBulkProgress(null);
+
     const summaryParts = [
       added ? `${added} added` : null,
       skipped ? `${skipped} skipped` : null,
       failed ? `${failed} failed` : null,
     ].filter(Boolean);
 
-    const savedCount = Math.min(BULK_SAVE_LIMIT, items.length);
+    setBulkSummary({ added, skipped, failed, canceled });
+
+    const savedCount = Math.min(BULK_SAVE_LIMIT, bulkCandidates.length);
     toast({
       variant: failed > 0 ? "info" : "success",
-      title: `Saved ${savedCount} result${savedCount === 1 ? "" : "s"}.`,
+      title: canceled ? "Bulk save canceled." : `Saved ${savedCount} result${savedCount === 1 ? "" : "s"}.`,
       description: summaryParts.length > 0 ? summaryParts.join(" · ") : undefined,
     });
-  }, [authHeader, bulkBusy, bulkCandidates, currentHref, items.length, router, selectedGroupId, toast]);
+  }, [authHeader, bulkBusy, bulkCandidates.length, bulkToAddCandidates, currentHref, router, selectedGroupId, toast]);
+
+  const onCancelBulk = useCallback(() => {
+    const ac = bulkAbortRef.current;
+    if (!ac) return;
+    ac.abort();
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -787,15 +918,37 @@ export default function SearchClient({
                   </div>
                 ) : null}
 
+                {!bulkBusy && bulkSummary ? (
+                  <div className="text-xs text-muted-foreground">
+                    Summary: {bulkSummary.added} added · {bulkSummary.skipped} skipped · {bulkSummary.failed} failed{bulkSummary.canceled ? " · canceled" : ""}
+                  </div>
+                ) : null}
+
                 <div className="flex justify-end gap-2">
+                  {bulkBusy ? (
+                    <button
+                      type="button"
+                      onClick={onCancelBulk}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    >
+                      Cancel
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => void onSaveAllToPlaylist()}
-                    disabled={!selectedGroupId || bulkBusy || createGroupBusy || bulkCandidates.length === 0}
+                    disabled={!selectedGroupId || bulkBusy || createGroupBusy || bulkToAddCandidates.length === 0}
                     className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
                   >
                     {bulkBusy ? "Saving…" : "Save"}
                   </button>
+                </div>
+
+                <div className="text-xs text-muted-foreground">
+                  Preview: {bulkToAddCandidates.length} to add{bulkDuplicatesCount ? ` · ${bulkDuplicatesCount} duplicate${bulkDuplicatesCount === 1 ? "" : "s"} removed` : ""}
+                  {bulkAlreadyInPlaylistCount ? ` · ${bulkAlreadyInPlaylistCount} already in playlist` : ""}
+                  {selectedGroupVideosLoading ? " · checking playlist…" : ""}
+                  {selectedGroupVideosError ? ` · ${selectedGroupVideosError}` : ""}
                 </div>
               </div>
             )}

@@ -20,8 +20,11 @@ import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 const PAGE_SIZE_DEFAULT = 24;
 const PAGE_SIZE_OPTIONS = [24, 50, 100] as const;
 const MAX_LIMIT = 100;
+const BULK_MODERATION_LIMIT = 50;
+const BULK_MODERATION_CONCURRENCY = 5;
 
 type StatusFilter = "" | "uploading" | "ready" | "published" | "failed" | "deleted" | "all";
+type ModerationFilter = "all" | "hidden";
 
 type AdminMode = "videos" | "groups";
 
@@ -99,6 +102,7 @@ export default function AdminPage() {
   const [mode, setMode] = useState<AdminMode>("videos");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<StatusFilter>("");
+  const [moderation, setModeration] = useState<ModerationFilter>("all");
   const [ownerEmail, setOwnerEmail] = useState("");
 
   const [pageSize, setPageSize] = useState<(typeof PAGE_SIZE_OPTIONS)[number]>(
@@ -192,7 +196,7 @@ export default function AdminPage() {
     setSelectedById({});
     setError(null);
     setNotice(null);
-  }, [mode, ownerEmail, pageSize, query, status]);
+  }, [mode, moderation, ownerEmail, pageSize, query, status]);
 
   useEffect(() => {
     if (!authHeader) return;
@@ -217,6 +221,7 @@ export default function AdminPage() {
         if (isCursor && videoCursor) params.set("cursor", videoCursor);
         if (query.trim()) params.set("q", query.trim());
         if (status) params.set("status", status);
+        if (moderation !== "all") params.set("moderation", moderation);
 
         const res = await fetch(apiPath(`/v1/admin/videos?${params.toString()}`), {
           signal: ac.signal,
@@ -271,6 +276,7 @@ export default function AdminPage() {
     authHeader,
     limit,
     mode,
+    moderation,
     page,
     pageSize,
     query,
@@ -529,6 +535,88 @@ export default function AdminPage() {
 	      } finally {
         setBulkBusy(false);
       }
+    },
+    [authHeader, bulkBusy, router, selectedVideoIds, setBusy],
+  );
+
+  const runBulkModerationAction = useCallback(
+    async (action: "hide" | "unhide") => {
+      if (!authHeader) return;
+      if (bulkBusy) return;
+      if (selectedVideoIds.length === 0) return;
+
+      if (selectedVideoIds.length > BULK_MODERATION_LIMIT) {
+        setError(`Bulk moderation limited to ${BULK_MODERATION_LIMIT} videos at a time.`);
+        return;
+      }
+
+      const reason =
+        action === "hide" ? (prompt("Hide reason (optional):") ?? "").trim() : "";
+
+      setBulkBusy(true);
+      setError(null);
+      setNotice(null);
+
+      const queue = [...selectedVideoIds];
+      let okCount = 0;
+      let failCount = 0;
+
+      try {
+        const workers = Array.from({
+          length: Math.min(BULK_MODERATION_CONCURRENCY, queue.length),
+        }).map(async () => {
+          while (queue.length > 0) {
+            const videoId = queue.shift();
+            if (!videoId) return;
+
+            setBusy(videoId, true);
+            try {
+              const endpoint = `/v1/admin/videos/${encodeURIComponent(videoId)}/${action}`;
+              const res = await fetch(apiPath(endpoint), {
+                method: "POST",
+                headers: {
+                  accept: "application/json",
+                  ...(action === "hide" && reason ? { "content-type": "application/json" } : {}),
+                  Authorization: authHeader,
+                },
+                ...(action === "hide" && reason ? { body: JSON.stringify({ reason }) } : {}),
+              });
+
+              if (res.status === 401) {
+                clearStoredAuthToken();
+                router.replace(loginHref("/admin"));
+                return;
+              }
+              if (res.status === 403) {
+                setForbidden(true);
+                return;
+              }
+              if (!res.ok) throw new Error(`${action} failed: ${res.status}`);
+
+              okCount += 1;
+              setHiddenByVideoId((prev) => ({ ...prev, [videoId]: action === "hide" }));
+            } catch {
+              failCount += 1;
+            } finally {
+              setBusy(videoId, false);
+            }
+          }
+        });
+
+        await Promise.all(workers);
+      } catch (e) {
+        setError((e as Error).message || "Bulk moderation failed");
+      } finally {
+        setBulkBusy(false);
+      }
+
+      setNotice(`Bulk ${action === "hide" ? "hide" : "restore"}: ${okCount} ok, ${failCount} failed.`);
+      setSelectedById({});
+      setPage(1);
+      setVideoCursor(null);
+      setVideoNextCursor(null);
+      setVideoCursorSupported(null);
+      setReloadNonce((n) => n + 1);
     },
     [authHeader, bulkBusy, router, selectedVideoIds, setBusy],
   );
@@ -1309,6 +1397,22 @@ export default function AdminPage() {
 	            <button
 	              type="button"
 	              disabled={!canBulk}
+	              onClick={() => void runBulkModerationAction("hide")}
+	              className={cx(ui.button.base, ui.button.destructive, ui.button.xs)}
+	            >
+	              Bulk hide
+	            </button>
+	            <button
+	              type="button"
+	              disabled={!canBulk}
+	              onClick={() => void runBulkModerationAction("unhide")}
+	              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	            >
+	              Bulk restore
+	            </button>
+	            <button
+	              type="button"
+	              disabled={!canBulk}
 	              onClick={() => runBulkVideoAction("unpublish")}
 	              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
 	            >
@@ -1512,6 +1616,7 @@ export default function AdminPage() {
     mode,
     publishAllInGroup,
     runGroupModerationAction,
+    runBulkModerationAction,
     runBulkVideoAction,
     runVideoAction,
     runVideoModerationAction,
@@ -1793,7 +1898,7 @@ export default function AdminPage() {
           </label>
         </div>
 
-        <div className="mt-4 grid gap-4 sm:grid-cols-3">
+        <div className="mt-4 grid gap-4 sm:grid-cols-4">
           <label className="grid gap-2 sm:col-span-2">
             <span className="text-sm font-medium">
               {mode === "groups" ? "Search groups" : "Search videos"}
@@ -1809,7 +1914,7 @@ export default function AdminPage() {
           </label>
 
           {mode === "groups" ? (
-            <label className="grid gap-2">
+            <label className="grid gap-2 sm:col-span-2">
               <span className="text-sm font-medium">Owner email</span>
 	              <input
 	                value={ownerEmail}
@@ -1819,22 +1924,36 @@ export default function AdminPage() {
 	              />
             </label>
           ) : (
-            <label className="grid gap-2">
-              <span className="text-sm font-medium">Status</span>
+            <>
+              <label className="grid gap-2">
+                <span className="text-sm font-medium">Status</span>
 	              <select
 	                value={status}
 	                onChange={(e) => setStatus(e.target.value as StatusFilter)}
 	                className={ui.control.base}
 	              >
-                <option value="">All active</option>
-                <option value="all">All (incl. deleted)</option>
-                <option value="uploading">Uploading</option>
-                <option value="ready">Ready (Unlisted)</option>
-                <option value="published">Published</option>
-                <option value="failed">Failed</option>
-                <option value="deleted">Deleted</option>
-              </select>
-            </label>
+                  <option value="">All active</option>
+                  <option value="all">All (incl. deleted)</option>
+                  <option value="uploading">Uploading</option>
+                  <option value="ready">Ready (Unlisted)</option>
+                  <option value="published">Published</option>
+                  <option value="failed">Failed</option>
+                  <option value="deleted">Deleted</option>
+                </select>
+              </label>
+
+              <label className="grid gap-2">
+                <span className="text-sm font-medium">Moderation</span>
+                <select
+                  value={moderation}
+                  onChange={(e) => setModeration(e.target.value as ModerationFilter)}
+                  className={ui.control.base}
+                >
+                  <option value="all">All</option>
+                  <option value="hidden">Hidden only</option>
+                </select>
+              </label>
+            </>
           )}
         </div>
       </div>
