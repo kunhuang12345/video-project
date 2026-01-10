@@ -29,6 +29,7 @@ export type AuthHooks = {
     req: { headers: Record<string, unknown> },
     reply: { code: (c: number) => any; send: (p: any) => any }
   ) => Promise<AuthUser | null>;
+  authenticate?: (req: { headers: Record<string, unknown> }) => Promise<AuthUser | null>;
 };
 
 function badCursor(reply: { code: (c: number) => any; send: (p: any) => any }): void {
@@ -38,10 +39,40 @@ function badCursor(reply: { code: (c: number) => any; send: (p: any) => any }): 
 const groupIdParamsSchema = z.object({ groupId: z.string().uuid() });
 const groupVideoParamsSchema = z.object({ groupId: z.string().uuid(), videoId: z.string().uuid() });
 const groupVisibilitySchema = z.enum(["private", "unlisted", "public"]);
+const groupDescriptionSchema = z.string().trim().max(2000);
 
 function normalizeQ(raw: string | undefined): string | null {
   const q = raw?.trim();
   return q ? q : null;
+}
+
+async function likeCountsByVideoId(pool: pg.Pool, videoIds: string[]): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  if (!videoIds.length) return map;
+  const { rows } = await pool.query<{ video_id: string; c: number }>(
+    `
+      SELECT video_id, COUNT(*)::int AS c
+      FROM video_likes
+      WHERE video_id = ANY($1::uuid[])
+      GROUP BY video_id
+    `,
+    [videoIds]
+  );
+  for (const r of rows) map.set(r.video_id, r.c);
+  return map;
+}
+
+async function likedSetByVideoId(pool: pg.Pool, userId: string, videoIds: string[]): Promise<Set<string>> {
+  if (!videoIds.length) return new Set();
+  const { rows } = await pool.query<{ video_id: string }>(
+    `
+      SELECT video_id
+      FROM video_likes
+      WHERE user_id = $1 AND video_id = ANY($2::uuid[])
+    `,
+    [userId, videoIds]
+  );
+  return new Set(rows.map((r) => r.video_id));
 }
 
 async function signThumbnailUrl(
@@ -109,24 +140,26 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     }
     params.push(limit + 1);
 
-    const { rows } = await deps.pool.query<{
-      id: string;
-      name: string;
-      visibility: string;
-      created_at: Date;
-      video_count: number;
-      cover_bucket: string | null;
-      cover_object_key: string | null;
+	    const { rows } = await deps.pool.query<{
+	      id: string;
+	      name: string;
+	      description: string;
+	      visibility: string;
+	      created_at: Date;
+	      video_count: number;
+	      cover_bucket: string | null;
+	      cover_object_key: string | null;
       cover_content_type: string | null;
     }>(
       `
-        SELECT
-          g.id,
-          g.name,
-          g.visibility,
-          g.created_at,
-          COALESCE(vc.video_count, 0)::int AS video_count,
-          COALESCE(vt_selected.bucket, vt_fallback.bucket) AS cover_bucket,
+	        SELECT
+	          g.id,
+	          g.name,
+	          g.description,
+	          g.visibility,
+	          g.created_at,
+	          COALESCE(vc.video_count, 0)::int AS video_count,
+	          COALESCE(vt_selected.bucket, vt_fallback.bucket) AS cover_bucket,
           COALESCE(vt_selected.object_key, vt_fallback.object_key) AS cover_object_key,
           COALESCE(vt_selected.content_type, vt_fallback.content_type) AS cover_content_type
         FROM groups g
@@ -159,20 +192,21 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
       params
     );
 
-    const page = rows.slice(0, limit);
-    const last = rows.length > limit ? page[page.length - 1] : null;
-    const nextCursor = last
+	    const page = rows.slice(0, limit);
+	    const last = rows.length > limit ? page[page.length - 1] : null;
+	    const nextCursor = last
       ? encodeCursor({ v: 1, t: "groups_me", createdAt: last.created_at.toISOString(), id: last.id, q: q ?? undefined })
       : null;
 
     const items = await Promise.all(
-      page.map(async (r) => ({
-        groupId: r.id,
-        name: r.name,
-        visibility: r.visibility,
-        videoCount: r.video_count,
-        coverThumbnailUrl: await signThumbnailUrl(
-          deps,
+	      page.map(async (r) => ({
+	        groupId: r.id,
+	        name: r.name,
+	        description: r.description,
+	        visibility: r.visibility,
+	        videoCount: r.video_count,
+	        coverThumbnailUrl: await signThumbnailUrl(
+	          deps,
           r.cover_bucket && r.cover_object_key
             ? { bucket: r.cover_bucket, object_key: r.cover_object_key, content_type: r.cover_content_type }
             : null
@@ -187,37 +221,39 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     const user = await auth.requireUser(req, reply);
     if (!user) return;
 
-    const body = z
-      .object({
-        name: z.string().trim().min(1).max(200),
-        visibility: groupVisibilitySchema.optional()
-      })
-      .parse(req.body ?? {});
-    const groupId = randomUUID();
+	    const body = z
+	      .object({
+	        name: z.string().trim().min(1).max(200),
+	        description: groupDescriptionSchema.optional(),
+	        visibility: groupVisibilitySchema.optional()
+	      })
+	      .parse(req.body ?? {});
+	    const groupId = randomUUID();
 
-    await deps.pool.query(
-      `
-        INSERT INTO groups (id, owner_user_id, name, visibility)
-        VALUES ($1, $2, $3, $4)
-      `,
-      [groupId, user.userId, body.name.trim(), body.visibility ?? "private"]
-    );
+	    await deps.pool.query(
+	      `
+	        INSERT INTO groups (id, owner_user_id, name, description, visibility)
+	        VALUES ($1, $2, $3, $4, $5)
+	      `,
+	      [groupId, user.userId, body.name.trim(), body.description?.trim() ?? "", body.visibility ?? "private"]
+	    );
 
-    return { groupId, name: body.name.trim(), visibility: body.visibility ?? "private" };
-  });
+	    return { groupId, name: body.name.trim(), description: body.description?.trim() ?? "", visibility: body.visibility ?? "private" };
+	  });
 
   app.patch("/v1/me/groups/:groupId", async (req, reply) => {
     const user = await auth.requireUser(req, reply);
     if (!user) return;
 
-    const { groupId } = groupIdParamsSchema.parse(req.params);
-    const body = z
-      .object({
-        name: z.string().trim().min(1).max(200).optional(),
-        visibility: groupVisibilitySchema.optional(),
-        coverVideoId: z.string().uuid().nullable().optional()
-      })
-      .parse(req.body ?? {});
+	    const { groupId } = groupIdParamsSchema.parse(req.params);
+	    const body = z
+	      .object({
+	        name: z.string().trim().min(1).max(200).optional(),
+	        description: groupDescriptionSchema.optional(),
+	        visibility: groupVisibilitySchema.optional(),
+	        coverVideoId: z.string().uuid().nullable().optional()
+	      })
+	      .parse(req.body ?? {});
 
     const { rows } = await deps.pool.query<{ owner_user_id: string }>(`SELECT owner_user_id FROM groups WHERE id = $1 LIMIT 1`, [
       groupId
@@ -226,9 +262,9 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     if (!g) return reply.code(404).send({ error: "NOT_FOUND" });
     if (g.owner_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
 
-    if (body.name === undefined && body.visibility === undefined && body.coverVideoId === undefined) {
-      return reply.code(400).send({ error: "BAD_REQUEST" });
-    }
+	    if (body.name === undefined && body.description === undefined && body.visibility === undefined && body.coverVideoId === undefined) {
+	      return reply.code(400).send({ error: "BAD_REQUEST" });
+	    }
 
     if (body.coverVideoId !== undefined && body.coverVideoId !== null) {
       const { rowCount } = await deps.pool.query(
@@ -244,29 +280,33 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
       params.push(body.name?.trim() ?? null);
       sets.push(`name = $${params.length}::text`);
     }
-    if (body.visibility !== undefined) {
-      params.push(body.visibility);
-      sets.push(`visibility = $${params.length}::text`);
-    }
-    if (body.coverVideoId !== undefined) {
-      params.push(body.coverVideoId);
-      sets.push(`cover_video_id = $${params.length}::uuid`);
-    }
+	    if (body.visibility !== undefined) {
+	      params.push(body.visibility);
+	      sets.push(`visibility = $${params.length}::text`);
+	    }
+	    if (body.description !== undefined) {
+	      params.push(body.description.trim());
+	      sets.push(`description = $${params.length}::text`);
+	    }
+	    if (body.coverVideoId !== undefined) {
+	      params.push(body.coverVideoId);
+	      sets.push(`cover_video_id = $${params.length}::uuid`);
+	    }
 
-    const { rows: updatedRows } = await deps.pool.query<{ name: string; visibility: string }>(
-      `
-        UPDATE groups
-        SET ${sets.join(", ")}
-        WHERE id = $1
-        RETURNING name, visibility
-      `,
-      params
-    );
+	    const { rows: updatedRows } = await deps.pool.query<{ name: string; description: string; visibility: string }>(
+	      `
+	        UPDATE groups
+	        SET ${sets.join(", ")}
+	        WHERE id = $1
+	        RETURNING name, description, visibility
+	      `,
+	      params
+	    );
     const updated = updatedRows[0];
     if (!updated) return reply.code(404).send({ error: "NOT_FOUND" });
 
-    return reply.code(200).send({ ok: true, groupId, name: updated.name, visibility: updated.visibility });
-  });
+	    return reply.code(200).send({ ok: true, groupId, name: updated.name, description: updated.description, visibility: updated.visibility });
+	  });
 
   app.delete("/v1/me/groups/:groupId", async (req, reply) => {
     const user = await auth.requireUser(req, reply);
@@ -446,24 +486,32 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
           id: last.video_id,
           groupId
         })
-      : null;
+	      : null;
 
-    const items = await Promise.all(
-      page.map(async (r) => ({
-        videoId: r.video_id,
-        title: r.title,
-        description: r.description,
-        status: r.status,
-        createdAt: r.created_at,
-        publishedAt: null,
-        thumbnailUrl: await signThumbnailUrl(
-          deps,
-          r.thumb_bucket && r.thumb_object_key
-            ? { bucket: r.thumb_bucket, object_key: r.thumb_object_key, content_type: r.thumb_content_type }
-            : null
-        )
-      }))
-    );
+	    const videoIds = page.map((r) => r.video_id);
+	    const [likeCounts, likedSet] = await Promise.all([
+	      likeCountsByVideoId(deps.pool, videoIds),
+	      likedSetByVideoId(deps.pool, user.userId, videoIds)
+	    ]);
+
+	    const items = await Promise.all(
+	      page.map(async (r) => ({
+	        videoId: r.video_id,
+	        title: r.title,
+	        description: r.description,
+	        status: r.status,
+	        createdAt: r.created_at,
+	        publishedAt: null,
+	        likeCount: likeCounts.get(r.video_id) ?? 0,
+	        likedByMe: likedSet.has(r.video_id),
+	        thumbnailUrl: await signThumbnailUrl(
+	          deps,
+	          r.thumb_bucket && r.thumb_object_key
+	            ? { bucket: r.thumb_bucket, object_key: r.thumb_object_key, content_type: r.thumb_content_type }
+	            : null
+	        )
+	      }))
+	    );
 
     return { items, videos: items, nextCursor, name: g.name };
   });
@@ -656,9 +704,16 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     const { groupId } = groupIdParamsSchema.parse(req.params);
     const query = publicGroupVideosQuerySchema.parse(req.query ?? {});
     const limit = parseLimit(query.limit, 50);
+    const viewer = auth.authenticate ? await auth.authenticate(req) : null;
 
-    const { rows: groupRows } = await deps.pool.query<{ id: string; name: string; visibility: string; hidden_at: Date | null }>(
-      `SELECT id, name, visibility, hidden_at FROM groups WHERE id = $1 LIMIT 1`,
+    const { rows: groupRows } = await deps.pool.query<{
+      id: string;
+      name: string;
+      description: string;
+      visibility: string;
+      hidden_at: Date | null;
+    }>(
+      `SELECT id, name, description, visibility, hidden_at FROM groups WHERE id = $1 LIMIT 1`,
       [groupId]
     );
     const g = groupRows[0];
@@ -759,6 +814,10 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
         })
       : null;
 
+    const videoIds = page.map((r) => r.video_id);
+    const likeCounts = await likeCountsByVideoId(deps.pool, videoIds);
+    const likedSet = viewer ? await likedSetByVideoId(deps.pool, viewer.userId, videoIds) : new Set<string>();
+
     const items = await Promise.all(
       page.map(async (r) => ({
         videoId: r.video_id,
@@ -767,6 +826,8 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
         status: r.status,
         createdAt: r.created_at,
         publishedAt: null,
+        likeCount: likeCounts.get(r.video_id) ?? 0,
+        likedByMe: viewer ? likedSet.has(r.video_id) : undefined,
         thumbnailUrl: await signThumbnailUrl(
           deps,
           r.thumb_bucket && r.thumb_object_key
@@ -776,7 +837,7 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
       }))
     );
 
-    return { items, videos: items, nextCursor, name: g.name };
+    return { items, videos: items, nextCursor, name: g.name, description: g.description };
   });
 
   // -----------------------------

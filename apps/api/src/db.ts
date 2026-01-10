@@ -314,6 +314,29 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   // Iter-4 (F059): featured video on channel
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS featured_video_id uuid NULL;`);
 
+  // Iter-5 (F070): playlist description
+  await pool.query(`ALTER TABLE groups ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '';`);
+
+  // Iter-5 (F061): video likes
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS video_likes (
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, video_id)
+    );
+  `);
+
+  // Iter-5 (F064): user follows
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_follows (
+      follower_user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      followed_user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (follower_user_id, followed_user_id)
+    );
+  `);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS video_uploads_video_id_idx ON video_uploads(video_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_at_idx ON videos(created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_status_idx ON videos(status);`);
@@ -342,6 +365,14 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS groups_visibility_created_idx ON groups(visibility, created_at DESC, id DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS groups_hidden_at_idx ON groups(hidden_at DESC, id DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS tag_bundles_position_idx ON tag_bundles(position ASC, created_at DESC, id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS video_likes_video_created_idx ON video_likes(video_id, created_at DESC, user_id);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS video_likes_user_created_idx ON video_likes(user_id, created_at DESC, video_id);`);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS user_follows_followed_created_idx ON user_follows(followed_user_id, created_at DESC, follower_user_id);`
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS user_follows_follower_created_idx ON user_follows(follower_user_id, created_at DESC, followed_user_id);`
+  );
 }
 
 export async function postgresOk(pool: pg.Pool): Promise<boolean> {

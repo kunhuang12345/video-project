@@ -98,6 +98,13 @@ EXPECT_ITER4_TAG_BUNDLES="${EXPECT_ITER4_TAG_BUNDLES:-0}"
 EXPECT_ITER4_FEATURED_VIDEO="${EXPECT_ITER4_FEATURED_VIDEO:-0}"
 EXPECT_ITER4_MODERATION_HIDE="${EXPECT_ITER4_MODERATION_HIDE:-0}"
 
+# Iteration 5 opt-in gates (disabled by default).
+EXPECT_ITER5_LIKES="${EXPECT_ITER5_LIKES:-0}"
+EXPECT_ITER5_FOLLOWS="${EXPECT_ITER5_FOLLOWS:-0}"
+EXPECT_ITER5_SUBSCRIPTIONS="${EXPECT_ITER5_SUBSCRIPTIONS:-0}"
+EXPECT_ITER5_PLAYLIST_DESCRIPTION="${EXPECT_ITER5_PLAYLIST_DESCRIPTION:-0}"
+EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS="${EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS:-0}"
+
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
@@ -379,6 +386,11 @@ echo "EXPECT_ITER4_NEW_RELEASES=${EXPECT_ITER4_NEW_RELEASES}"
 echo "EXPECT_ITER4_TAG_BUNDLES=${EXPECT_ITER4_TAG_BUNDLES}"
 echo "EXPECT_ITER4_FEATURED_VIDEO=${EXPECT_ITER4_FEATURED_VIDEO}"
 echo "EXPECT_ITER4_MODERATION_HIDE=${EXPECT_ITER4_MODERATION_HIDE}"
+echo "EXPECT_ITER5_LIKES=${EXPECT_ITER5_LIKES}"
+echo "EXPECT_ITER5_FOLLOWS=${EXPECT_ITER5_FOLLOWS}"
+echo "EXPECT_ITER5_SUBSCRIPTIONS=${EXPECT_ITER5_SUBSCRIPTIONS}"
+echo "EXPECT_ITER5_PLAYLIST_DESCRIPTION=${EXPECT_ITER5_PLAYLIST_DESCRIPTION}"
+echo "EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS=${EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS}"
 
 echo "▶ api health"
 curl -fsS "${API_BASE_URL}/healthz" >/dev/null 2>&1 || curl -fsS "${API_BASE_URL}/health" >/dev/null
@@ -2121,6 +2133,216 @@ if [ "${EXPECT_ITER4_MODERATION_HIDE}" = "1" ]; then
   [ "$(http_code "${API_BASE_URL}/v1/groups/${g_id}")" = "200" ] || { echo "❌ iter4 moderation: expected 200 for public GET /v1/groups/:id after unhide" >&2; exit 1; }
 
   curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_id}" -H "${auth_header}" >/dev/null
+fi
+
+########################################
+# Iter-5 opt-in gates (API-stability only)
+########################################
+
+pick_other_user_id_for_iter5() {
+  me="$1"
+  json="$2"
+  printf '%s' "${json}" | tr -d '\n' | awk -v me="${me}" -F'"userId":"' '{
+    for (i = 2; i <= NF; i++) {
+      split($i, a, "\"")
+      if (a[1] != me) { print a[1]; exit }
+    }
+  }'
+}
+
+if [ "${EXPECT_ITER5_LIKES}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER5_LIKES=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-5 likes (opt-in): like/unlike idempotent + me/likes + likeCount/likedByMe + sort=likes cursor binding"
+
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/likes/not-a-uuid")" = "400" ] || exit 1
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/likes/not-a-uuid")" = "400" ] || exit 1
+
+  missing_like_id="00000000-0000-4000-8000-000000000099"
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/likes/${missing_like_id}")" = "404" ] || exit 1
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/likes/${missing_like_id}")" = "404" ] || exit 1
+
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/likes/${video_id}")" = "204" ] || exit 1
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/likes/${video_id}")" = "204" ] || exit 1
+
+  detail_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/videos/${video_id}")"
+  printf '%s' "${detail_json}" | grep -q "\"likeCount\":" || { echo "❌ iter5 likes: expected /v1/videos/:id to include likeCount" >&2; echo "${detail_json}" >&2; exit 1; }
+  printf '%s' "${detail_json}" | grep -q "\"likedByMe\":true" || { echo "❌ iter5 likes: expected /v1/videos/:id to include likedByMe=true after like" >&2; echo "${detail_json}" >&2; exit 1; }
+
+  likes_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/likes?limit=50")"
+  printf '%s' "${likes_json}" | grep -q "\"videoId\":\"${video_id}\"" || { echo "❌ iter5 likes: expected liked video to appear in /v1/me/likes" >&2; echo "${likes_json}" >&2; exit 1; }
+  p7_expect_bad_cursor "iter5 me/likes bad cursor" "${tmpdir}/iter5.likes.badcursor.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/me/likes?limit=2&cursor=${P7_BAD_CURSOR}"
+
+  p7_expect_bad_cursor "iter5 sort=likes bad cursor" "${tmpdir}/iter5.sortlikes.badcursor.json" \
+    "${API_BASE_URL}/v1/videos?sort=likes&limit=1&cursor=${P7_BAD_CURSOR}"
+
+  sort_json="$(curl -fsS "${API_BASE_URL}/v1/videos?sort=likes&limit=1")"
+  cursor_likes="$(extract_json_string nextCursor "${sort_json}")"
+  [ -n "${cursor_likes}" ] || { echo "❌ iter5 sort=likes: expected nextCursor (need >1 published videos)" >&2; echo "${sort_json}" >&2; exit 1; }
+  p7_expect_bad_cursor "iter5 sort=likes cursor mismatch (sort=new)" "${tmpdir}/iter5.sortlikes.mismatch.json" \
+    "${API_BASE_URL}/v1/videos?sort=new&limit=1&cursor=${cursor_likes}"
+
+  # Tag sort=likes: require stable BAD_CURSOR behavior at minimum.
+  p7_expect_bad_cursor "iter5 tag sort=likes bad cursor" "${tmpdir}/iter5.tags.sortlikes.badcursor.json" \
+    "${API_BASE_URL}/v1/tags/travel?sort=likes&limit=1&cursor=${P7_BAD_CURSOR}"
+
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/likes/${video_id}")" = "204" ] || exit 1
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/likes/${video_id}")" = "204" ] || exit 1
+fi
+
+if [ "${EXPECT_ITER5_FOLLOWS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER5_FOLLOWS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-5 follows (opt-in): follow/unfollow idempotent + followerCount/followedByMe + creators directory"
+
+  me_uid="$(me_user_id_for_iter3)" || exit 1
+
+  seed_json="$(curl -fsS "${API_BASE_URL}/v1/videos/${SEED_DEMO_VIDEO_ID}")"
+  target_uid="$(extract_json_string creatorUserId "${seed_json}")"
+  if [ -z "${target_uid}" ] || [ "${target_uid}" = "${me_uid}" ]; then
+    creators_json="$(curl -fsS "${API_BASE_URL}/v1/creators?limit=20")"
+    target_uid="$(pick_other_user_id_for_iter5 "${me_uid}" "${creators_json}")"
+  fi
+  if [ -z "${target_uid}" ] || [ "${target_uid}" = "${me_uid}" ]; then
+    if [ -z "${admin_auth_header}" ]; then
+      echo "❌ iter5 follows: could not pick a non-self follow target userId (and no admin bearer to create a test user)" >&2
+      exit 1
+    fi
+
+    echo "⚠ iter5 follows: creating a new test user to follow (no existing non-self creators found)" >&2
+    invite_code="$(p45_create_invite_code)"
+    follow_email="iter5follow+$(date +%s)@vedio.local"
+    follow_password="iter5_password_123"
+    reg_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/auth/register" \
+      -H 'content-type: application/json' -H 'accept: application/json' \
+      -d "{\"inviteCode\":\"${invite_code}\",\"email\":\"${follow_email}\",\"password\":\"${follow_password}\"}")"
+    target_uid="$(extract_json_string userId "${reg_json}")"
+    if [ -z "${target_uid}" ] || [ "${target_uid}" = "${me_uid}" ]; then
+      echo "❌ iter5 follows: failed to create a non-self follow target via /v1/auth/register" >&2
+      echo "${reg_json}" >&2
+      exit 1
+    fi
+  fi
+
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/following/not-a-uuid")" = "400" ] || exit 1
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/following/${me_uid}")" = "400" ] || exit 1
+
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/following/${target_uid}")" = "204" ] || exit 1
+  [ "$(http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/following/${target_uid}")" = "204" ] || exit 1
+
+  user_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/users/${target_uid}")"
+  printf '%s' "${user_json}" | grep -q "\"followerCount\":" || { echo "❌ iter5 follows: expected /v1/users/:id to include followerCount" >&2; echo "${user_json}" >&2; exit 1; }
+  printf '%s' "${user_json}" | grep -q "\"followedByMe\":true" || { echo "❌ iter5 follows: expected /v1/users/:id to include followedByMe=true after follow" >&2; echo "${user_json}" >&2; exit 1; }
+
+  anon_user_json="$(curl -fsS "${API_BASE_URL}/v1/users/${target_uid}")"
+  if printf '%s' "${anon_user_json}" | grep -q "\"followedByMe\""; then
+    echo "❌ iter5 follows: expected followedByMe to be omitted when anonymous" >&2
+    echo "${anon_user_json}" >&2
+    exit 1
+  fi
+
+  p7_expect_bad_cursor "iter5 creators bad cursor" "${tmpdir}/iter5.creators.badcursor.json" \
+    "${API_BASE_URL}/v1/creators?limit=2&cursor=${P7_BAD_CURSOR}"
+
+  following_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/following?limit=200")"
+  printf '%s' "${following_json}" | grep -q "\"userId\":\"${target_uid}\"" || {
+    echo "❌ iter5 follows: expected followed user to appear in /v1/me/following" >&2
+    echo "${following_json}" >&2
+    exit 1
+  }
+
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/following/${target_uid}")" = "204" ] || exit 1
+  [ "$(http_code -X DELETE -H "${auth_header}" "${API_BASE_URL}/v1/me/following/${target_uid}")" = "204" ] || exit 1
+fi
+
+if [ "${EXPECT_ITER5_SUBSCRIPTIONS}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER5_SUBSCRIPTIONS=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-5 subscriptions (opt-in): /v1/me/subscriptions is published-only + BAD_CURSOR"
+
+  me_uid="$(me_user_id_for_iter3)" || exit 1
+  creators_json="$(curl -fsS "${API_BASE_URL}/v1/creators?limit=20")"
+  target_uid="$(pick_other_user_id_for_iter5 "${me_uid}" "${creators_json}")"
+  if [ -n "${target_uid}" ] && [ "${target_uid}" != "${me_uid}" ]; then
+    http_code -X PUT -H "${auth_header}" "${API_BASE_URL}/v1/me/following/${target_uid}" >/dev/null || true
+  fi
+
+  subs_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/subscriptions?limit=20")"
+  one_line="$(printf '%s' "${subs_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q '"items"' || { echo "❌ iter5 subscriptions: expected response to include items" >&2; echo "${subs_json}" >&2; exit 1; }
+  if printf '%s' "${one_line}" | grep -q '"status":"ready"'; then
+    echo "❌ iter5 subscriptions: expected published-only items (found status=ready)" >&2
+    echo "${subs_json}" >&2
+    exit 1
+  fi
+
+  p7_expect_bad_cursor "iter5 subscriptions bad cursor" "${tmpdir}/iter5.subscriptions.badcursor.json" \
+    -H "${auth_header}" "${API_BASE_URL}/v1/me/subscriptions?limit=2&cursor=${P7_BAD_CURSOR}"
+fi
+
+if [ "${EXPECT_ITER5_PLAYLIST_DESCRIPTION}" = "1" ]; then
+  if [ -z "${auth_header}" ]; then
+    echo "❌ EXPECT_ITER5_PLAYLIST_DESCRIPTION=1 requires a user bearer token (enable auth bootstrap or EXPECT_P45_REGISTER)" >&2
+    exit 1
+  fi
+
+  echo "▶ Iter-5 playlist description (opt-in): create/edit/public shows description + stable 400"
+
+  stamp="$(date +%s)"
+  desc="qa-smoke-iter5-desc-${stamp}"
+  g_json="$(curl -fsS -X POST "${API_BASE_URL}/v1/me/groups" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"name\":\"qa-smoke-iter5-group-${stamp}\",\"visibility\":\"public\",\"description\":\"${desc}\"}")"
+  g_id="$(extract_json_string groupId "${g_json}")"
+  [ -n "${g_id}" ] || { echo "❌ iter5 playlist desc: could not extract groupId" >&2; echo "${g_json}" >&2; exit 1; }
+  printf '%s' "${g_json}" | tr -d '\n' | grep -q "\"description\":\"${desc}\"" || { echo "❌ iter5 playlist desc: expected create response to include description" >&2; echo "${g_json}" >&2; exit 1; }
+
+  desc2="qa-smoke-iter5-desc2-${stamp}"
+  patch_json="$(curl -fsS -X PATCH "${API_BASE_URL}/v1/me/groups/${g_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"description\":\"${desc2}\"}")"
+  printf '%s' "${patch_json}" | tr -d '\n' | grep -q "\"description\":\"${desc2}\"" || { echo "❌ iter5 playlist desc: expected patch response to include updated description" >&2; echo "${patch_json}" >&2; exit 1; }
+
+  long_desc="$(awk 'BEGIN{for(i=0;i<2001;i++)printf "a"}')"
+  [ "$(http_code -X PATCH "${API_BASE_URL}/v1/me/groups/${g_id}" \
+    -H "${auth_header}" -H 'content-type: application/json' -H 'accept: application/json' \
+    -d "{\"description\":\"${long_desc}\"}")" = "400" ] || exit 1
+
+  curl -fsS -X PUT "${API_BASE_URL}/v1/me/groups/${g_id}/videos/${video_id}" -H "${auth_header}" >/dev/null
+  public_json="$(curl -fsS "${API_BASE_URL}/v1/groups/${g_id}?limit=1")"
+  printf '%s' "${public_json}" | tr -d '\n' | grep -q "\"description\":\"${desc2}\"" || {
+    echo "❌ iter5 playlist desc: expected public group GET to include description" >&2
+    echo "${public_json}" >&2
+    exit 1
+  }
+
+  curl -fsS -X DELETE "${API_BASE_URL}/v1/me/groups/${g_id}" -H "${auth_header}" >/dev/null
+fi
+
+if [ "${EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS}" = "1" ]; then
+  echo "▶ Iter-5 admin social diagnostics (opt-in): admin-only + totals/top lists"
+
+  anon_code="$(http_code "${API_BASE_URL}/v1/admin/diagnostics/social")"
+  case "${anon_code}" in
+    401|403) : ;;
+    *) echo "❌ iter5 diagnostics: expected 401/403 when unauthenticated, got ${anon_code}" >&2; exit 1 ;;
+  esac
+
+  diag_json="$(admin_curl "${API_BASE_URL}/v1/admin/diagnostics/social")"
+  one_line="$(printf '%s' "${diag_json}" | tr -d '\n')"
+  printf '%s' "${one_line}" | grep -q '"totals"' || { echo "❌ iter5 diagnostics: expected totals" >&2; echo "${diag_json}" >&2; exit 1; }
+  printf '%s' "${one_line}" | grep -q '"topLikedVideos"' || { echo "❌ iter5 diagnostics: expected topLikedVideos" >&2; echo "${diag_json}" >&2; exit 1; }
+  printf '%s' "${one_line}" | grep -q '"topFollowedCreators"' || { echo "❌ iter5 diagnostics: expected topFollowedCreators" >&2; echo "${diag_json}" >&2; exit 1; }
 fi
 
 if [ "${EXPECT_ITER1_TAGS}" = "1" ]; then

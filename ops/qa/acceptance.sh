@@ -58,6 +58,11 @@ Optional:
   --iter4-tag-bundles Enable Iter-4 tag bundles gate in smoke (GET /v1/tag-bundles + admin CRUD under /v1/admin/tag-bundles).
   --iter4-featured-video Enable Iter-4 channel featured video gate in smoke (PATCH /v1/profile/me featuredVideoId + GET /v1/users/:id includes).
   --iter4-moderation-hide Enable Iter-4 moderation hide/unhide gate in smoke (admin hide/unhide for videos+groups + public 404/exclusion).
+  --iter5-likes   Enable Iter-5 likes gates in smoke (likes endpoints + likeCount/likedByMe + sort=likes cursor binding).
+  --iter5-follows Enable Iter-5 follows gates in smoke (follow/unfollow + followerCount/followedByMe + creators directory).
+  --iter5-subscriptions Enable Iter-5 subscriptions gates in smoke (subscriptions feed cursor + published-only).
+  --iter5-playlist-description Enable Iter-5 playlist description gate in smoke (groups.description create/edit/public).
+  --iter5-admin-social-diagnostics Enable Iter-5 admin social diagnostics gate in smoke (GET /v1/admin/diagnostics/social).
   --no-build     Skip --build on bring-up.
   --no-up        Skip bring-up (assume stack already running; script will not start/modify services).
 
@@ -111,6 +116,11 @@ ITER4_NEW_RELEASES=0
 ITER4_TAG_BUNDLES=0
 ITER4_FEATURED_VIDEO=0
 ITER4_MODERATION_HIDE=0
+ITER5_LIKES=0
+ITER5_FOLLOWS=0
+ITER5_SUBSCRIPTIONS=0
+ITER5_PLAYLIST_DESCRIPTION=0
+ITER5_ADMIN_SOCIAL_DIAGNOSTICS=0
 NO_BUILD=0
 NO_UP=0
 ENV_FILE=""
@@ -176,6 +186,11 @@ while [[ $# -gt 0 ]]; do
     --iter4-tag-bundles) ITER4_TAG_BUNDLES=1; shift ;;
     --iter4-featured-video) ITER4_FEATURED_VIDEO=1; shift ;;
     --iter4-moderation-hide) ITER4_MODERATION_HIDE=1; shift ;;
+    --iter5-likes) ITER5_LIKES=1; shift ;;
+    --iter5-follows) ITER5_FOLLOWS=1; shift ;;
+    --iter5-subscriptions) ITER5_SUBSCRIPTIONS=1; shift ;;
+    --iter5-playlist-description) ITER5_PLAYLIST_DESCRIPTION=1; shift ;;
+    --iter5-admin-social-diagnostics) ITER5_ADMIN_SOCIAL_DIAGNOSTICS=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --no-up) NO_UP=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -374,6 +389,31 @@ if [[ "$ITER2_PUBLISH_REQUESTS" == "1" || "$ITER2_AUDIT_LOG" == "1" ]]; then
   fi
 fi
 
+if [[ "$ITER5_LIKES" == "1" || "$ITER5_FOLLOWS" == "1" || "$ITER5_SUBSCRIPTIONS" == "1" || "$ITER5_PLAYLIST_DESCRIPTION" == "1" ]]; then
+  if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
+    echo "❌ Iter-5 opt-in gates require AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
+    exit 1
+  fi
+fi
+
+if [[ "$ITER5_ADMIN_SOCIAL_DIAGNOSTICS" == "1" ]]; then
+  has_admin_bearer="0"
+  if [[ -n "$ADMIN_BEARER_TOKEN" || ( -n "$ADMIN_LOGIN_EMAIL" && -n "$ADMIN_LOGIN_PASSWORD" ) ]]; then
+    has_admin_bearer="1"
+  fi
+
+  if [[ "$has_admin_bearer" != "1" ]]; then
+    if [[ "$NO_ADMIN_KEY" == "1" ]]; then
+      echo "❌ Iter-5 admin diagnostics gate requires bearer admin auth when --no-admin-key is enabled (set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN)" >&2
+      exit 1
+    fi
+    if [[ -z "$ADMIN_KEY_IN_ENV_FILE" ]]; then
+      echo "❌ Iter-5 admin diagnostics gate requires admin auth: set ADMIN_LOGIN_EMAIL/PASSWORD or ADMIN_BEARER_TOKEN (preferred), or legacy ADMIN_KEY in .env (only when not using --no-admin-key)" >&2
+      exit 1
+    fi
+  fi
+fi
+
 if [[ "$P3_STUDIO" == "1" || "$P3_STUDIO_STATUS_FILTER" == "1" || "$P3_STUDIO_EDIT" == "1" || "$P3_LIBRARY_META" == "1" || "$P3_LIBRARY_CLEAR_WATCH_LATER" == "1" ]]; then
   if [[ -z "$AUTH_BOOTSTRAP_EMAIL" || -z "$AUTH_BOOTSTRAP_PASSWORD" ]]; then
     echo "❌ P3 gates require AUTH_BOOTSTRAP_EMAIL and AUTH_BOOTSTRAP_PASSWORD (set via env or .env)" >&2
@@ -491,6 +531,21 @@ if [[ "$ITER4_FEATURED_VIDEO" == "1" ]]; then
 fi
 if [[ "$ITER4_MODERATION_HIDE" == "1" ]]; then
   smoke_env_args+=(-e "EXPECT_ITER4_MODERATION_HIDE=1")
+fi
+if [[ "$ITER5_LIKES" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER5_LIKES=1")
+fi
+if [[ "$ITER5_FOLLOWS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER5_FOLLOWS=1")
+fi
+if [[ "$ITER5_SUBSCRIPTIONS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER5_SUBSCRIPTIONS=1")
+fi
+if [[ "$ITER5_PLAYLIST_DESCRIPTION" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER5_PLAYLIST_DESCRIPTION=1")
+fi
+if [[ "$ITER5_ADMIN_SOCIAL_DIAGNOSTICS" == "1" ]]; then
+  smoke_env_args+=(-e "EXPECT_ITER5_ADMIN_SOCIAL_DIAGNOSTICS=1")
 fi
 
 if [[ "$NO_ADMIN_KEY" != "1" && ( "$P7_GROUP_COVER" == "1" || "$P7_PAGINATION" == "1" || "$P7_ADMIN" == "1" ) ]]; then
