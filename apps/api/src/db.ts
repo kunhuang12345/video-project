@@ -29,6 +29,10 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_bucket text NULL;`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_object_key text NULL;`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_content_type text NULL;`);
+  // Iter-6 (F082): channel banner storage pointers
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS banner_bucket text NULL;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS banner_object_key text NULL;`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS banner_content_type text NULL;`);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS sessions (
@@ -54,6 +58,19 @@ export async function migrate(pool: pg.Pool): Promise<void> {
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS avatar_uploads (
+      id uuid PRIMARY KEY,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      bucket text NOT NULL,
+      object_key text NOT NULL,
+      content_type text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      completed_at timestamptz NULL
+    );
+  `);
+
+  // Iter-6 (F082): banner uploads (similar to avatar uploads)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS banner_uploads (
       id uuid PRIMARY KEY,
       user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       bucket text NOT NULL,

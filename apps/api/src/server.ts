@@ -261,6 +261,21 @@ export function buildServer(deps: AppDeps) {
     return signed.url;
   }
 
+  async function buildBannerUrl(args: {
+    bucket: string | null;
+    objectKey: string | null;
+    contentType: string | null;
+  }): Promise<string | null> {
+    if (!args.bucket || !args.objectKey) return null;
+    const signed = await presignGet(deps.s3.public, {
+      bucket: args.bucket,
+      key: args.objectKey,
+      responseContentType: args.contentType || "image/jpeg",
+      expiresInSeconds: 60 * 60
+    });
+    return signed.url;
+  }
+
   async function buildVideoListItem(r: VideoListRow): Promise<{
     videoId: string;
     title: string;
@@ -554,6 +569,9 @@ export function buildServer(deps: AppDeps) {
 	      avatar_bucket: string | null;
 	      avatar_object_key: string | null;
 	      avatar_content_type: string | null;
+        banner_bucket: string | null;
+        banner_object_key: string | null;
+        banner_content_type: string | null;
 	      published_video_count: number;
         follower_count: number;
 	    }>(
@@ -566,6 +584,9 @@ export function buildServer(deps: AppDeps) {
 	               u.avatar_bucket,
 	               u.avatar_object_key,
 	               u.avatar_content_type,
+                 u.banner_bucket,
+                 u.banner_object_key,
+                 u.banner_content_type,
 	               (SELECT count(*)::int FROM videos v WHERE v.created_by_user_id = u.id AND v.status = 'published' AND v.hidden_at IS NULL) AS published_video_count,
 	               (SELECT count(*)::int FROM user_follows f WHERE f.followed_user_id = u.id) AS follower_count
 	        FROM users u
@@ -584,6 +605,12 @@ export function buildServer(deps: AppDeps) {
 	      contentType: row.avatar_content_type
 	    });
 
+      const bannerUrl = await buildBannerUrl({
+        bucket: row.banner_bucket,
+        objectKey: row.banner_object_key,
+        contentType: row.banner_content_type
+      });
+
       let followedByMe: boolean | undefined = undefined;
       if (viewer) {
         if (viewer.userId === userId) {
@@ -601,6 +628,7 @@ export function buildServer(deps: AppDeps) {
 	      userId: row.id,
 	      displayName: displayNameOrShortId(row.display_name, row.id),
 	      avatarUrl,
+        bannerUrl,
 	      publishedVideoCount: row.published_video_count,
         followerCount: row.follower_count,
 	      bio: row.bio,
@@ -923,6 +951,82 @@ export function buildServer(deps: AppDeps) {
       await deps.pool.query(`UPDATE avatar_uploads SET completed_at = now() WHERE id = $1 AND completed_at IS NULL`, [body.uploadId]);
       await deps.pool.query(
         `UPDATE users SET avatar_bucket = $1, avatar_object_key = $2, avatar_content_type = $3, updated_at = now() WHERE id = $4`,
+        [row.bucket, row.object_key, row.content_type, user.userId]
+      );
+      await deps.pool.query("COMMIT");
+      return reply.code(200).send({ ok: true });
+    } catch (err) {
+      await deps.pool.query("ROLLBACK");
+      throw err;
+    }
+  });
+
+  // Iter-6 (F082): channel banner upload
+  app.post("/v1/profile/banner-upload-url", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const body = avatarUploadUrlBodySchema.parse(req.body ?? {});
+    const contentType = body.contentType.toLowerCase();
+    if (contentType !== "image/jpeg" && contentType !== "image/webp") {
+      return reply.code(415).send({ error: "UNSUPPORTED_MEDIA_TYPE" });
+    }
+
+    const uploadId = randomUUID();
+    const bucket = deps.config.s3BucketAvatars;
+    const objectKey = `banners/${user.userId}/${uploadId}${avatarExtForContentType(contentType)}`;
+
+    await deps.pool.query(`INSERT INTO banner_uploads (id, user_id, bucket, object_key, content_type) VALUES ($1, $2, $3, $4, $5)`, [
+      uploadId,
+      user.userId,
+      bucket,
+      objectKey,
+      contentType
+    ]);
+
+    const signed = await presignPut(deps.s3.public, {
+      bucket,
+      key: objectKey,
+      contentType,
+      expiresInSeconds: 15 * 60
+    });
+
+    return reply.code(200).send({
+      uploadId,
+      url: signed.url,
+      expiresAt: signed.expiresAt,
+      bucket,
+      objectKey,
+      method: "PUT"
+    });
+  });
+
+  app.post("/v1/profile/banner-upload-complete", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const body = z.object({ uploadId: z.string().uuid() }).parse(req.body ?? {});
+
+    const { rows } = await deps.pool.query<{
+      bucket: string;
+      object_key: string;
+      content_type: string;
+      completed_at: Date | null;
+    }>(
+      `SELECT bucket, object_key, content_type, completed_at FROM banner_uploads WHERE id = $1 AND user_id = $2 LIMIT 1`,
+      [body.uploadId, user.userId]
+    );
+    const row = rows[0];
+    if (!row) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    const exists = await objectExists(deps.s3.internal, row.bucket, row.object_key);
+    if (!exists) return reply.code(409).send({ error: "OBJECT_MISSING" });
+
+    await deps.pool.query("BEGIN");
+    try {
+      await deps.pool.query(`UPDATE banner_uploads SET completed_at = now() WHERE id = $1 AND completed_at IS NULL`, [body.uploadId]);
+      await deps.pool.query(
+        `UPDATE users SET banner_bucket = $1, banner_object_key = $2, banner_content_type = $3, updated_at = now() WHERE id = $4`,
         [row.bucket, row.object_key, row.content_type, user.userId]
       );
       await deps.pool.query("COMMIT");
