@@ -705,6 +705,16 @@ export default function WatchClient({
     setDockTarget,
     setActive,
     clearWatchHandlers,
+    sleepTimer,
+    sleepRemainingMs,
+    setSleepTimerMinutes,
+    setSleepTimerEndOfVideo,
+    clearSleepTimer,
+    abRepeat,
+    setAbRepeatEnabled,
+    setAbRepeatA,
+    setAbRepeatB,
+    clearAbRepeat,
   } = useGlobalMiniPlayer();
   const [autoplay, setAutoplay] = useState<AutoplayState>("idle");
   const [pipActive, setPipActive] = useState(false);
@@ -714,6 +724,84 @@ export default function WatchClient({
   const [reportOpen, setReportOpen] = useState(false);
   const [reportBundleText, setReportBundleText] = useState<string | null>(null);
   const reportTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [sleepTimerOpen, setSleepTimerOpen] = useState(false);
+  const [abRepeatOpen, setAbRepeatOpen] = useState(false);
+
+  const sleepTimerLabel = useMemo(() => {
+    if (sleepTimer.mode === "off") return "Sleep off";
+    if (sleepTimer.mode === "end") return "Sleep end";
+    const seconds = Math.max(0, Math.ceil((sleepRemainingMs ?? 0) / 1000));
+    return `Sleep ${formatSeconds(seconds)}`;
+  }, [sleepRemainingMs, sleepTimer.mode]);
+
+  const abRepeatLabel = useMemo(
+    () => (abRepeat.enabled ? "A–B on" : "A–B off"),
+    [abRepeat.enabled],
+  );
+
+  const onSetAbRepeatA = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const t = Math.max(0, Math.round((Number(el.currentTime) || 0) * 10) / 10);
+    setAbRepeatA(t);
+
+    const b = abRepeat.bSeconds;
+    if (b != null && b <= t) {
+      setAbRepeatB(null);
+      setAbRepeatEnabled(false);
+      toast({
+        variant: "error",
+        title: "A–B repeat cleared.",
+        description: "B must be greater than A.",
+      });
+    }
+  }, [abRepeat.bSeconds, setAbRepeatA, setAbRepeatB, setAbRepeatEnabled, toast, videoRef]);
+
+  const onSetAbRepeatB = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const a = abRepeat.aSeconds;
+    if (a == null) {
+      toast({ variant: "error", title: "Set A first." });
+      return;
+    }
+    const t = Math.max(0, Math.round((Number(el.currentTime) || 0) * 10) / 10);
+    if (t <= a) {
+      setAbRepeatB(null);
+      setAbRepeatEnabled(false);
+      toast({ variant: "error", title: "Invalid B.", description: "B must be greater than A." });
+      return;
+    }
+    setAbRepeatB(t);
+    setAbRepeatEnabled(true);
+  }, [abRepeat.aSeconds, setAbRepeatB, setAbRepeatEnabled, toast, videoRef]);
+
+  const onClearAbRepeat = useCallback(() => {
+    clearAbRepeat();
+    toast({ variant: "info", title: "A–B repeat cleared." });
+  }, [clearAbRepeat, toast]);
+
+  const onToggleAbRepeat = useCallback(
+    (enabled: boolean) => {
+      if (!enabled) {
+        setAbRepeatEnabled(false);
+        return;
+      }
+
+      const a = abRepeat.aSeconds;
+      const b = abRepeat.bSeconds;
+      if (a == null || b == null || b <= a) {
+        toast({
+          variant: "error",
+          title: "Invalid A–B points.",
+          description: "Set A and B (B > A) before enabling loop.",
+        });
+        return;
+      }
+      setAbRepeatEnabled(true);
+    },
+    [abRepeat.aSeconds, abRepeat.bSeconds, setAbRepeatEnabled, toast],
+  );
 
   const [captionTracks, setCaptionTracks] = useState<CaptionTrack[]>([]);
   const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(() => {
@@ -1998,10 +2086,26 @@ export default function WatchClient({
       });
     }
 
+    if (sleepTimer.mode === "end" && sleepTimer.videoId === videoId) {
+      clearSleepTimer();
+      setUpNextVisible(false);
+      setUpNextCountdownSeconds(null);
+      return;
+    }
+
     if (!nextVideo) return;
     setUpNextVisible(true);
     setUpNextCountdownSeconds(autoplayNextEnabled ? 5 : null);
-  }, [autoplayNextEnabled, nextVideo, queueCurrentItem, sendProgress, videoId, videoRef]);
+  }, [
+    autoplayNextEnabled,
+    clearSleepTimer,
+    nextVideo,
+    queueCurrentItem,
+    sendProgress,
+    sleepTimer,
+    videoId,
+    videoRef,
+  ]);
 
   useEffect(() => {
     if (!upNextVisible) return;
@@ -3187,6 +3291,22 @@ export default function WatchClient({
             </button>
             <button
               type="button"
+              onClick={() => setSleepTimerOpen((v) => !v)}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="Sleep timer"
+            >
+              {sleepTimerLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAbRepeatOpen((v) => !v)}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="A–B repeat"
+            >
+              {abRepeatLabel}
+            </button>
+            <button
+              type="button"
               onClick={() => setClipOpen((v) => !v)}
               className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
               title="Create a clip link (start/end)"
@@ -3284,15 +3404,140 @@ export default function WatchClient({
               disabled={playbackRefreshBusy}
               className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
-              {playbackRefreshBusy ? "Refreshing…" : "Refresh link"}
-            </button>
-            </div>
+	              {playbackRefreshBusy ? "Refreshing…" : "Refresh link"}
+	            </button>
+	            </div>
 
-            {clipOpen ? (
-              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-medium text-foreground">Clip link</div>
-                  <button
+	            {sleepTimerOpen ? (
+	              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
+	                <div className="flex flex-wrap items-center justify-between gap-2">
+	                  <div className="font-medium text-foreground">Sleep timer</div>
+	                  <button
+	                    type="button"
+	                    onClick={() => setSleepTimerOpen(false)}
+	                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+	                  >
+	                    Close
+	                  </button>
+	                </div>
+
+	                <div className="mt-2 flex flex-wrap gap-2">
+	                  <button
+	                    type="button"
+	                    onClick={clearSleepTimer}
+	                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                  >
+	                    Off
+	                  </button>
+	                  <button
+	                    type="button"
+	                    onClick={() => setSleepTimerEndOfVideo(videoId)}
+	                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                  >
+	                    End of video
+	                  </button>
+	                  {[5, 10, 15, 30, 60].map((m) => (
+	                    <button
+	                      key={m}
+	                      type="button"
+	                      onClick={() => setSleepTimerMinutes(m)}
+	                      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                    >
+	                      {m}m
+	                    </button>
+	                  ))}
+	                </div>
+
+	                <div className="mt-2 text-[11px] text-muted-foreground">
+	                  {sleepTimer.mode === "off"
+	                    ? "Off."
+	                    : sleepTimer.mode === "end"
+	                      ? "Will stop at the end of this video (autoplay next disabled)."
+	                      : `Will stop in ${formatSeconds(
+	                          Math.max(0, Math.ceil((sleepRemainingMs ?? 0) / 1000)),
+	                        )} (autoplay next disabled).`}
+	                </div>
+	              </div>
+	            ) : null}
+
+	            {abRepeatOpen ? (
+	              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
+	                <div className="flex flex-wrap items-center justify-between gap-2">
+	                  <div className="font-medium text-foreground">A–B repeat</div>
+	                  <button
+	                    type="button"
+	                    onClick={() => setAbRepeatOpen(false)}
+	                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+	                  >
+	                    Close
+	                  </button>
+	                </div>
+
+	                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+	                  <div className="rounded-xl border border-border bg-surface-2 p-2">
+	                    <div className="text-[11px] font-semibold text-muted-foreground">A</div>
+	                    <div className="mt-1 flex items-center justify-between gap-2">
+	                      <div className="text-foreground">
+	                        {abRepeat.aSeconds == null ? "—" : formatSeconds(abRepeat.aSeconds)}
+	                      </div>
+	                      <button
+	                        type="button"
+	                        onClick={onSetAbRepeatA}
+	                        className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+	                      >
+	                        Use current
+	                      </button>
+	                    </div>
+	                  </div>
+
+	                  <div className="rounded-xl border border-border bg-surface-2 p-2">
+	                    <div className="text-[11px] font-semibold text-muted-foreground">B</div>
+	                    <div className="mt-1 flex items-center justify-between gap-2">
+	                      <div className="text-foreground">
+	                        {abRepeat.bSeconds == null ? "—" : formatSeconds(abRepeat.bSeconds)}
+	                      </div>
+	                      <button
+	                        type="button"
+	                        onClick={onSetAbRepeatB}
+	                        className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+	                      >
+	                        Use current
+	                      </button>
+	                    </div>
+	                  </div>
+	                </div>
+
+	                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+	                  <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
+	                    <input
+	                      type="checkbox"
+	                      checked={abRepeat.enabled}
+	                      className={ui.control.checkbox}
+	                      onChange={(e) => onToggleAbRepeat(e.target.checked)}
+	                    />
+	                    Loop A–B
+	                  </label>
+
+	                  <button
+	                    type="button"
+	                    onClick={onClearAbRepeat}
+	                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                  >
+	                    Clear
+	                  </button>
+	                </div>
+
+	                <div className="mt-2 text-[11px] text-muted-foreground">
+	                  Persists per device for this video.
+	                </div>
+	              </div>
+	            ) : null}
+
+	            {clipOpen ? (
+	              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
+	                <div className="flex flex-wrap items-center justify-between gap-2">
+	                  <div className="font-medium text-foreground">Clip link</div>
+	                  <button
                     type="button"
                     onClick={() => setClipOpen(false)}
                     className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
