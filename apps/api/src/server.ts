@@ -414,6 +414,49 @@ export function buildServer(deps: AppDeps) {
     });
   });
 
+  // Iter-6 (F090): session management (list + revoke)
+  app.get("/v1/auth/sessions", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { rows } = await deps.pool.query<{
+      id: string;
+      created_at: Date;
+      expires_at: Date;
+      revoked_at: Date | null;
+    }>(`SELECT id, created_at, expires_at, revoked_at FROM sessions WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT 200`, [
+      user.userId
+    ]);
+
+    const items = rows.map((r) => ({
+      sessionId: r.id,
+      id: r.id,
+      isCurrent: r.id === user.sessionId,
+      createdAt: r.created_at.toISOString(),
+      expiresAt: r.expires_at.toISOString(),
+      revokedAt: r.revoked_at ? r.revoked_at.toISOString() : null
+    }));
+
+    return reply.code(200).send({ items });
+  });
+
+  const sessionIdParamsSchema = z.object({ id: z.string().uuid() });
+
+  app.post("/v1/auth/sessions/:id/revoke", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { id } = sessionIdParamsSchema.parse(req.params);
+
+    const { rowCount } = await deps.pool.query(
+      `UPDATE sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+      [id, user.userId]
+    );
+
+    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+    return reply.code(204).send();
+  });
+
   const authRegisterBodySchema = z.object({
     inviteCode: z.string().trim().min(1).max(200),
     email: z.string().trim().min(1).max(320),
