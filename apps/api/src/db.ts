@@ -29,6 +29,8 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_bucket text NULL;`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_object_key text NULL;`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_content_type text NULL;`);
+  // Iter-7 (F104): featured playlist pinned on channel
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS featured_playlist_id uuid NULL;`);
   // Iter-6 (F082): channel banner storage pointers
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS banner_bucket text NULL;`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS banner_object_key text NULL;`);

@@ -567,11 +567,12 @@ export function buildServer(deps: AppDeps) {
       bio: string | null;
       links_json: unknown | null;
       featured_video_id: string | null;
+      featured_playlist_id: string | null;
       avatar_bucket: string | null;
       avatar_object_key: string | null;
       avatar_content_type: string | null;
     }>(
-      `SELECT email, display_name, bio, links_json, featured_video_id, avatar_bucket, avatar_object_key, avatar_content_type FROM users WHERE id = $1 LIMIT 1`,
+      `SELECT email, display_name, bio, links_json, featured_video_id, featured_playlist_id, avatar_bucket, avatar_object_key, avatar_content_type FROM users WHERE id = $1 LIMIT 1`,
       [user.userId]
     );
     const row = rows[0];
@@ -595,6 +596,7 @@ export function buildServer(deps: AppDeps) {
 	      bio: row.bio,
 	      links: Array.isArray(row.links_json) ? row.links_json : [],
 	      featuredVideoId: row.featured_video_id,
+        featuredPlaylistId: row.featured_playlist_id,
 	      avatarUrl
 	    });
 	  });
@@ -609,6 +611,7 @@ export function buildServer(deps: AppDeps) {
 	      bio: string | null;
 	      links_json: unknown | null;
 	      featured_video_id: string | null;
+        featured_playlist_id: string | null;
 	      avatar_bucket: string | null;
 	      avatar_object_key: string | null;
 	      avatar_content_type: string | null;
@@ -624,6 +627,7 @@ export function buildServer(deps: AppDeps) {
 	               u.bio,
 	               u.links_json,
 	               fv.id AS featured_video_id,
+                 fp.id AS featured_playlist_id,
 	               u.avatar_bucket,
 	               u.avatar_object_key,
 	               u.avatar_content_type,
@@ -634,6 +638,22 @@ export function buildServer(deps: AppDeps) {
 	               (SELECT count(*)::int FROM user_follows f WHERE f.followed_user_id = u.id) AS follower_count
 	        FROM users u
 	        LEFT JOIN videos fv ON fv.id = u.featured_video_id AND fv.status = 'published' AND fv.hidden_at IS NULL
+          LEFT JOIN LATERAL (
+            SELECT g.id
+            FROM groups g
+            WHERE g.id = u.featured_playlist_id
+              AND g.hidden_at IS NULL
+              AND g.visibility IN ('public', 'unlisted')
+              AND EXISTS (
+                SELECT 1
+                FROM group_videos gv
+                JOIN videos v ON v.id = gv.video_id
+                WHERE gv.group_id = g.id
+                  AND v.status = 'published'
+                  AND v.hidden_at IS NULL
+              )
+            LIMIT 1
+          ) fp ON TRUE
 	        WHERE u.id = $1
 	        LIMIT 1
 	      `,
@@ -677,6 +697,7 @@ export function buildServer(deps: AppDeps) {
 	      bio: row.bio,
 	      links: Array.isArray(row.links_json) ? row.links_json : [],
 	      featuredVideoId: row.featured_video_id,
+        featuredPlaylistId: row.featured_playlist_id,
         followedByMe
 	    });
 	  });
@@ -849,7 +870,8 @@ export function buildServer(deps: AppDeps) {
 	    displayName: z.string().trim().max(100).optional(),
 	    bio: z.string().trim().max(2000).optional(),
 	    links: z.array(profileLinkSchema).max(5).optional(),
-	    featuredVideoId: z.string().uuid().nullable().optional()
+	    featuredVideoId: z.string().uuid().nullable().optional(),
+      featuredPlaylistId: z.string().uuid().nullable().optional()
 	  });
 
 	  app.patch("/v1/profile/me", async (req, reply) => {
@@ -861,8 +883,15 @@ export function buildServer(deps: AppDeps) {
 	    const bio = body.bio?.trim();
 	    const links = body.links;
 	    const featuredVideoId = body.featuredVideoId;
+      const featuredPlaylistId = body.featuredPlaylistId;
 
-	    if (displayName === undefined && bio === undefined && links === undefined && featuredVideoId === undefined) {
+	    if (
+        displayName === undefined &&
+        bio === undefined &&
+        links === undefined &&
+        featuredVideoId === undefined &&
+        featuredPlaylistId === undefined
+      ) {
 	      return reply.code(400).send({ error: "BAD_REQUEST" });
 	    }
 
@@ -898,6 +927,47 @@ export function buildServer(deps: AppDeps) {
 	        sets.push(`featured_video_id = $${params.length}::uuid`);
 	      }
 	    }
+      if (featuredPlaylistId !== undefined) {
+        if (featuredPlaylistId === null) {
+          params.push(null);
+          sets.push(`featured_playlist_id = $${params.length}::uuid`);
+        } else {
+          const { rows: gRows } = await deps.pool.query<{
+            owner_user_id: string;
+            visibility: string;
+            hidden_at: Date | null;
+            has_published: boolean;
+          }>(
+            `
+              SELECT
+                g.owner_user_id,
+                g.visibility,
+                g.hidden_at,
+                EXISTS (
+                  SELECT 1
+                  FROM group_videos gv
+                  JOIN videos v ON v.id = gv.video_id
+                  WHERE gv.group_id = g.id
+                    AND v.status = 'published'
+                    AND v.hidden_at IS NULL
+                ) AS has_published
+              FROM groups g
+              WHERE g.id = $1
+              LIMIT 1
+            `,
+            [featuredPlaylistId]
+          );
+          const g = gRows[0];
+          if (!g) return reply.code(404).send({ error: "NOT_FOUND" });
+          if (g.owner_user_id !== user.userId) return reply.code(400).send({ error: "BAD_REQUEST" });
+          if (g.hidden_at) return reply.code(400).send({ error: "BAD_REQUEST" });
+          if (g.visibility !== "public" && g.visibility !== "unlisted") return reply.code(400).send({ error: "BAD_REQUEST" });
+          if (!g.has_published) return reply.code(400).send({ error: "BAD_REQUEST" });
+
+          params.push(featuredPlaylistId);
+          sets.push(`featured_playlist_id = $${params.length}::uuid`);
+        }
+      }
 
 	    await deps.pool.query(`UPDATE users SET ${sets.join(", ")} WHERE id = $1`, params);
 
@@ -4011,9 +4081,11 @@ export function buildServer(deps: AppDeps) {
 	    }
 	    params.push(limit);
 
-	    const { rows } = await deps.pool.query<VideoListRow>(
+	    const { rows } = await deps.pool.query<VideoListRow & { hidden_at: Date | null }>(
 	      `
 	        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+                 COALESCE(lc.like_count, 0)::int AS like_count,
+                 v.hidden_at,
 	               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
 	               COALESCE(vt.tags, '{}') as tags,
                u.id as creator_user_id,
@@ -4060,7 +4132,8 @@ export function buildServer(deps: AppDeps) {
 	        })
 	      : null;
 
-	    const items = await Promise.all(page.map((r) => buildVideoListItem(r)));
+	    const baseItems = await Promise.all(page.map((r) => buildVideoListItem(r)));
+      const items = baseItems.map((it, idx) => ({ ...it, hiddenAt: page[idx].hidden_at ? page[idx].hidden_at.toISOString() : null }));
 
 	    return { items, videos: items, nextCursor };
 	  });
