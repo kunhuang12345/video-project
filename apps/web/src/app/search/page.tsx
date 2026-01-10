@@ -1,4 +1,7 @@
-import { redirect } from "next/navigation";
+import { Suspense } from "react";
+
+import { ui } from "@/app/_components/ui/uiClasses";
+import SearchClient from "./SearchClient";
 
 type SearchPageProps = {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
@@ -12,13 +15,10 @@ function first(value: string | string[] | undefined): string {
 export default async function SearchPage({ searchParams }: SearchPageProps) {
   const resolved = await searchParams;
   const q = first(resolved?.q).trim();
-  const view = first(resolved?.view).trim().toLowerCase();
-  const sort = first(resolved?.sort).trim().toLowerCase();
 
-  const sp = new URLSearchParams();
-  if (q) sp.set("q", q);
-  if (view && view !== "videos") sp.set("view", view);
-  if (sort && sort !== "new") sp.set("sort", sort);
-  const qs = sp.toString();
-  redirect(`/${qs ? `?${qs}` : ""}`);
+  return (
+    <Suspense fallback={<div className={`h-44 ${ui.skeleton}`} />}>
+      <SearchClient initialQuery={q} />
+    </Suspense>
+  );
 }
