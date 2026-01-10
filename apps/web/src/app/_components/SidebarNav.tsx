@@ -96,6 +96,33 @@ function QueueIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+function HistoryIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M12 8v4l3 2"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M21 12a9 9 0 1 1-3.2-6.9"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M21 4v6h-6"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function TagIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
@@ -193,6 +220,14 @@ export default function SidebarNav({
         requiresAuth: true,
         icon: <LibraryIcon className="size-5" />,
         active: (p) => p === "/library" || p.startsWith("/library/"),
+      },
+      {
+        key: "history",
+        label: "History",
+        href: "/history",
+        requiresAuth: true,
+        icon: <HistoryIcon className="size-5" />,
+        active: (p) => p === "/history" || p.startsWith("/history/"),
       },
       {
         key: "queue",

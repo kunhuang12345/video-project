@@ -137,6 +137,15 @@ export function clearWatchHistory(): void {
   writeState(EMPTY_STATE);
 }
 
+export function removeWatchHistory(videoId: string): void {
+  const id = normalizeString(videoId);
+  if (!id) return;
+
+  const prev = getWatchHistoryItems();
+  if (!prev.some((it) => it.videoId === id)) return;
+  writeState({ version: VERSION, items: prev.filter((it) => it.videoId !== id) });
+}
+
 export function recordWatchHistory(videoId: string, watchedAt: string = new Date().toISOString()): void {
   const id = normalizeString(videoId);
   if (!id) return;
@@ -148,4 +157,3 @@ export function recordWatchHistory(videoId: string, watchedAt: string = new Date
   );
   writeState({ version: VERSION, items: next });
 }
-

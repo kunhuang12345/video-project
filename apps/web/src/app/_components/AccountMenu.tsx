@@ -249,6 +249,14 @@ export default function AccountMenu({
               Library
             </Link>
             <Link
+              href="/history"
+              className={itemClass}
+              onClick={closeMenu}
+              role="menuitem"
+            >
+              History
+            </Link>
+            <Link
               href="/subscriptions"
               className={itemClass}
               onClick={closeMenu}

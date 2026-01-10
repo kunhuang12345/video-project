@@ -9,7 +9,8 @@ import SidebarNav from "./SidebarNav";
 import AccountMenu from "./AccountMenu";
 import ThemeToggle from "./ThemeToggle";
 import { GlobalMiniPlayerProvider } from "./GlobalMiniPlayer";
-import { getStoredAuthToken } from "@/lib/uploadAuth";
+import { apiPath } from "@/lib/apiBasePath";
+import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import { recordWatchHistory } from "@/lib/history";
 
 function IconButton({
@@ -118,11 +119,35 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const parts = pathname.split("/").filter(Boolean);
     if (parts[0] !== "watch" || !parts[1]) return;
+
+    let videoId = parts[1];
     try {
-      recordWatchHistory(decodeURIComponent(parts[1]));
+      videoId = decodeURIComponent(parts[1]);
+      recordWatchHistory(videoId);
     } catch {
-      recordWatchHistory(parts[1]);
+      recordWatchHistory(videoId);
     }
+
+    const stored = getStoredAuthToken();
+    if (!stored) return;
+
+    fetch(apiPath(`/v1/me/history/${encodeURIComponent(videoId)}`), {
+      method: "PUT",
+      headers: {
+        accept: "application/json",
+        Authorization: bearerToken(stored),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ watchedAt: new Date().toISOString() }),
+    })
+      .then((res) => {
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
   }, [pathname]);
 
   const uploadHref = token ? "/upload" : `/login?next=${encodeURIComponent("/upload")}`;

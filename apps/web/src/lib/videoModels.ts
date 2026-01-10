@@ -14,6 +14,7 @@ export type VideoListItem = {
   viewCount?: number | null;
   likeCount?: number | null;
   likedByMe?: boolean;
+  watchedByMe?: boolean;
   tags?: string[] | null;
 };
 

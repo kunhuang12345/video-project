@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatWhen } from "@/lib/formatWhen";
+import { recordWatchHistory, removeWatchHistory, useWatchHistory } from "@/lib/history";
 import { formatViewCount, shortId } from "@/lib/p5Discoverability";
 import { apiPath } from "@/lib/apiBasePath";
 import { extractGroupItems, type GroupListItem, type GroupVisibility } from "@/lib/groupModels";
@@ -77,11 +78,17 @@ export default function VideoCard({
   );
   const [likeBusy, setLikeBusy] = useState(false);
 
+  const [watchedByMe, setWatchedByMe] = useState<boolean | null>(() =>
+    typeof video.watchedByMe === "boolean" ? video.watchedByMe : null,
+  );
+  const [watchBusy, setWatchBusy] = useState(false);
+
   useEffect(() => {
     const n = typeof video.likeCount === "number" ? video.likeCount : Number(video.likeCount);
     setLikeCount(Number.isFinite(n) && n >= 0 ? Math.floor(n) : null);
     setLikedByMe(typeof video.likedByMe === "boolean" ? video.likedByMe : null);
-  }, [video.likeCount, video.likedByMe, video.videoId]);
+    setWatchedByMe(typeof video.watchedByMe === "boolean" ? video.watchedByMe : null);
+  }, [video.likeCount, video.likedByMe, video.videoId, video.watchedByMe]);
 
   const statsLabel = useMemo(() => {
     const likes = likeCount === null ? null : `${formatViewCount(likeCount) ?? likeCount} likes`;
@@ -99,7 +106,7 @@ export default function VideoCard({
   const [open, setOpen] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
 
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(() => getStoredAuthToken());
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
 
   const [myGroups, setMyGroups] = useState<GroupListItem[]>([]);
@@ -121,6 +128,23 @@ export default function VideoCard({
   const closeMenu = useCallback(() => {
     const el = detailsRef.current;
     if (el) el.open = false;
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const refresh = () => queueMicrotask(() => setToken(getStoredAuthToken()));
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null) return;
+      if (e.key === "vedio.authToken.v1") refresh();
+    };
+
+    window.addEventListener("vedio:auth-token-changed", refresh);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("vedio:auth-token-changed", refresh);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
   useEffect(() => {
@@ -235,6 +259,80 @@ export default function VideoCard({
       setLikeBusy(false);
     }
   }, [closeMenu, likeBusy, likeCount, likedByMe, toast, token, video.videoId]);
+
+  const history = useWatchHistory();
+  const watchedFromHistory = useMemo(
+    () => history.some((it) => it.videoId === video.videoId),
+    [history, video.videoId],
+  );
+  const watched = useMemo(() => {
+    if (!token) return false;
+    if (watchedByMe !== null) return watchedByMe;
+    return watchedFromHistory;
+  }, [token, watchedByMe, watchedFromHistory]);
+
+  const onToggleWatched = useCallback(async () => {
+    closeMenu();
+
+    if (watchBusy) return;
+
+    const stored = token ?? getStoredAuthToken();
+    if (!stored) {
+      toast({ variant: "info", title: "Log in to mark watched." });
+      return;
+    }
+
+    setToken(stored);
+    const auth = bearerToken(stored);
+
+    const prevWatched = watched;
+    const nextWatched = !prevWatched;
+    const prevLocal = prevWatched;
+
+    setWatchedByMe(nextWatched);
+    if (nextWatched) recordWatchHistory(video.videoId);
+    else removeWatchHistory(video.videoId);
+
+    setWatchBusy(true);
+    try {
+      const res = await fetch(apiPath(`/v1/me/history/${encodeURIComponent(video.videoId)}`), {
+        method: nextWatched ? "PUT" : "DELETE",
+        headers: {
+          accept: "application/json",
+          Authorization: auth,
+          ...(nextWatched ? { "content-type": "application/json" } : null),
+        },
+        body: nextWatched ? JSON.stringify({ watchedAt: new Date().toISOString() }) : undefined,
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        throw new Error("UNAUTHORIZED");
+      }
+
+      if (res.status === 404) throw new Error("NOT_AVAILABLE");
+      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+      toast({
+        variant: nextWatched ? "success" : "info",
+        title: nextWatched ? "Marked watched." : "Marked unwatched.",
+      });
+    } catch (e) {
+      const msg = (e as Error).message;
+      setWatchedByMe(prevWatched);
+      if (prevLocal) recordWatchHistory(video.videoId);
+      else removeWatchHistory(video.videoId);
+
+      toast({
+        variant: "error",
+        title: msg === "UNAUTHORIZED" ? "Session expired." : "Update failed.",
+        description: msg === "NOT_AVAILABLE" ? "History isn’t available yet." : undefined,
+      });
+    } finally {
+      setWatchBusy(false);
+    }
+  }, [closeMenu, toast, token, video.videoId, watchBusy, watched]);
 
   const onOpenSave = useCallback(() => {
     closeMenu();
@@ -547,6 +645,7 @@ export default function VideoCard({
           status={video.status}
           showStatus={showStatus}
           progressPercent={progressPercent}
+          watched={watched}
         />
       </Link>
 
@@ -631,6 +730,15 @@ export default function VideoCard({
             role="menuitem"
           >
             {likeBusy ? "Saving…" : likedByMe === true ? "Unlike" : "Like"}
+          </button>
+          <button
+            type="button"
+            className={menuItemClass}
+            onClick={() => void onToggleWatched()}
+            disabled={watchBusy}
+            role="menuitem"
+          >
+            {watchBusy ? "Saving…" : watched ? "Mark unwatched" : "Mark watched"}
           </button>
           <button
             type="button"
