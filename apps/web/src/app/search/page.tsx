@@ -15,10 +15,11 @@ function first(value: string | string[] | undefined): string {
 export default async function SearchPage({ searchParams }: SearchPageProps) {
   const resolved = await searchParams;
   const q = first(resolved?.q).trim();
+  const unwatched = first(resolved?.unwatched) === "1";
 
   return (
     <Suspense fallback={<div className={`h-44 ${ui.skeleton}`} />}>
-      <SearchClient initialQuery={q} />
+      <SearchClient initialQuery={q} initialUnwatched={unwatched} />
     </Suspense>
   );
 }

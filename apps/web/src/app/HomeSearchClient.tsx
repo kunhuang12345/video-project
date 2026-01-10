@@ -17,6 +17,7 @@ import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
+import { clearWatchHistory, removeWatchHistory, useWatchHistory } from "@/lib/history";
 import { useHybridList } from "@/lib/hybridList";
 import { parseVideoSort, sortToParam, type VideoSort } from "@/lib/p5Discoverability";
 import { replaceQueue } from "@/lib/queue";
@@ -30,6 +31,62 @@ type UploadedFilter = "" | "today" | "week" | "month" | "year";
 const PAGE_SIZE = 24;
 const MAX_LIMIT = 100;
 const PLAY_ALL_LIMIT = 25;
+const QUICK_HISTORY_LIMIT = 10;
+const SUBSCRIPTIONS_SEEN_KEY = "vedio.subscriptionsShelfSeen.v1";
+const SUBSCRIPTIONS_SEEN_EVENT = "vedio:subscriptions-shelf-seen-changed";
+const SUBSCRIPTIONS_SEEN_VERSION = 1 as const;
+const SUBSCRIPTIONS_SEEN_MAX = 500;
+
+type SubscriptionsSeenStateV1 = {
+  version: typeof SUBSCRIPTIONS_SEEN_VERSION;
+  ids: string[];
+};
+
+function safeParseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function readSubscriptionsSeenIds(): string[] {
+  if (typeof window === "undefined") return [];
+  const raw = window.localStorage.getItem(SUBSCRIPTIONS_SEEN_KEY);
+  if (!raw) return [];
+  const parsed = safeParseJson(raw);
+  if (!parsed || typeof parsed !== "object") return [];
+  const obj = parsed as Partial<SubscriptionsSeenStateV1> & Record<string, unknown>;
+  if (obj.version !== SUBSCRIPTIONS_SEEN_VERSION) return [];
+  const idsRaw = Array.isArray(obj.ids) ? obj.ids : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const it of idsRaw) {
+    if (typeof it !== "string") continue;
+    const id = it.trim();
+    if (!id) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= SUBSCRIPTIONS_SEEN_MAX) break;
+  }
+  return out;
+}
+
+function writeSubscriptionsSeenIds(ids: string[]): void {
+  if (typeof window === "undefined") return;
+  const next: SubscriptionsSeenStateV1 = { version: SUBSCRIPTIONS_SEEN_VERSION, ids };
+  try {
+    window.localStorage.setItem(SUBSCRIPTIONS_SEEN_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  try {
+    window.dispatchEvent(new Event(SUBSCRIPTIONS_SEEN_EVENT));
+  } catch {
+    // ignore
+  }
+}
 
 type ContinueWatchingItem = VideoListItem & {
   positionSeconds: number;
@@ -104,6 +161,12 @@ function buildQueryString(params: Record<string, string | null | undefined>) {
   return qs ? `?${qs}` : "";
 }
 
+function loginHref(next: string): string {
+  const params = new URLSearchParams();
+  params.set("next", next);
+  return `/login?${params.toString()}`;
+}
+
 function parseDurationFilter(raw: string | null): DurationFilter {
   const v = (raw ?? "").trim().toLowerCase();
   return v === "short" || v === "medium" || v === "long" ? v : "";
@@ -126,6 +189,7 @@ export default function HomeSearchClient() {
   const sort: VideoSort = parseVideoSort(searchParams.get("sort"));
   const duration: DurationFilter = parseDurationFilter(searchParams.get("duration"));
   const uploaded: UploadedFilter = parseUploadedFilter(searchParams.get("uploaded"));
+  const unwatched = (searchParams.get("unwatched") ?? "") === "1";
   const play = (searchParams.get("play") ?? "").trim();
   const playRequested = play === "1";
 
@@ -141,6 +205,111 @@ export default function HomeSearchClient() {
   const [featured, setFeatured] = useState<FeaturedData | null>(null);
   const [featuredLoading, setFeaturedLoading] = useState(false);
   const [featuredSupported, setFeaturedSupported] = useState(true);
+
+  const [subscriptionsSeenIds, setSubscriptionsSeenIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const refresh = () => queueMicrotask(() => setSubscriptionsSeenIds(readSubscriptionsSeenIds()));
+    refresh();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== SUBSCRIPTIONS_SEEN_KEY) return;
+      refresh();
+    };
+    window.addEventListener(SUBSCRIPTIONS_SEEN_EVENT, refresh);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(SUBSCRIPTIONS_SEEN_EVENT, refresh);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  const subscriptionsSeenSet = useMemo(
+    () => new Set(subscriptionsSeenIds),
+    [subscriptionsSeenIds],
+  );
+
+  const quickHistory = useWatchHistory();
+  const quickHistoryItems = useMemo(
+    () => quickHistory.slice(0, QUICK_HISTORY_LIMIT),
+    [quickHistory],
+  );
+  const [quickHistoryDetailsById, setQuickHistoryDetailsById] = useState<
+    Record<string, VideoListItem>
+  >({});
+
+  const onRemoveQuickHistory = useCallback((videoId: string) => {
+    removeWatchHistory(videoId);
+    setQuickHistoryDetailsById((prev) => {
+      if (!prev[videoId]) return prev;
+      const next = { ...prev };
+      delete next[videoId];
+      return next;
+    });
+  }, []);
+
+  const onClearQuickHistory = useCallback(() => {
+    if (typeof window !== "undefined") {
+      const ok = window.confirm("Clear local watch history on this device?");
+      if (!ok) return;
+    }
+    clearWatchHistory();
+    setQuickHistoryDetailsById({});
+  }, []);
+
+  useEffect(() => {
+    if (quickHistoryItems.length === 0) return;
+
+    const missing = quickHistoryItems
+      .map((it) => it.videoId)
+      .filter((id) => !quickHistoryDetailsById[id])
+      .slice(0, QUICK_HISTORY_LIMIT);
+    if (missing.length === 0) return;
+
+    const ac = new AbortController();
+    (async () => {
+      const queue = [...missing];
+      const workers = Array.from({ length: Math.min(3, queue.length) }).map(async () => {
+        while (queue.length > 0) {
+          const nextId = queue.shift();
+          if (!nextId) return;
+          try {
+            const res = await fetch(apiPath(`/v1/videos/${encodeURIComponent(nextId)}`), {
+              signal: ac.signal,
+              headers: { accept: "application/json" },
+            });
+            if (!res.ok) continue;
+            const data = (await res.json()) as unknown;
+            if (!data || typeof data !== "object") continue;
+            const raw = data as Record<string, unknown>;
+            if (typeof raw.videoId !== "string") continue;
+            setQuickHistoryDetailsById((prev) => ({
+              ...prev,
+              [raw.videoId as string]: {
+                videoId: raw.videoId as string,
+                title: typeof raw.title === "string" ? raw.title : "Untitled",
+                description: typeof raw.description === "string" ? raw.description : "",
+                status: typeof raw.status === "string" ? raw.status : "unknown",
+                createdAt: typeof raw.createdAt === "string" ? raw.createdAt : null,
+                publishedAt: typeof raw.publishedAt === "string" ? raw.publishedAt : null,
+                thumbnailUrl: typeof raw.thumbnailUrl === "string" ? raw.thumbnailUrl : null,
+                creatorUserId: typeof raw.creatorUserId === "string" ? raw.creatorUserId : null,
+                creatorDisplayName:
+                  typeof raw.creatorDisplayName === "string" ? raw.creatorDisplayName : null,
+                creatorAvatarUrl:
+                  typeof raw.creatorAvatarUrl === "string" ? raw.creatorAvatarUrl : null,
+              },
+            }));
+          } catch (e) {
+            if ((e as Error).name === "AbortError") return;
+          }
+        }
+      });
+
+      await Promise.all(workers);
+    })();
+
+    return () => ac.abort();
+  }, [quickHistoryDetailsById, quickHistoryItems]);
 
   useEffect(() => {
     if (q) {
@@ -191,6 +360,7 @@ export default function HomeSearchClient() {
       sort: VideoSort;
       duration: DurationFilter;
       uploaded: UploadedFilter;
+      unwatched: boolean;
     }) => {
       router.push(
         `/${buildQueryString({
@@ -199,6 +369,7 @@ export default function HomeSearchClient() {
           sort: next.view === "videos" ? sortToParam(next.sort) : null,
           duration: next.view === "videos" && next.duration ? next.duration : null,
           uploaded: next.view === "videos" && next.uploaded ? next.uploaded : null,
+          unwatched: next.view === "videos" && next.unwatched ? "1" : null,
         })}`,
       );
     },
@@ -212,8 +383,9 @@ export default function HomeSearchClient() {
     if (sortParam) params.set("sort", sortParam);
     if (duration) params.set("duration", duration);
     if (uploaded) params.set("uploaded", uploaded);
+    if (unwatched && authHeader) params.set("unwatched", "1");
     return params.toString();
-  }, [duration, q, sort, uploaded]);
+  }, [authHeader, duration, q, sort, uploaded, unwatched]);
 
   const videoListHeaders = useMemo(
     () => (authHeader ? { Authorization: authHeader } : undefined),
@@ -228,7 +400,7 @@ export default function HomeSearchClient() {
 
   const videoList = useHybridList<VideoListItem>({
     enabled: view === "videos",
-    key: `videos:${q}:${sort}:${duration}:${uploaded}:${Boolean(authHeader)}`,
+    key: `videos:${q}:${sort}:${duration}:${uploaded}:${unwatched ? "unwatched" : "all"}:${Boolean(authHeader)}`,
     endpoint: "/v1/videos",
     baseQuery: videoBaseQuery,
     pageSize: PAGE_SIZE,
@@ -282,6 +454,46 @@ export default function HomeSearchClient() {
     notFoundMessage: "Subscriptions aren’t available yet.",
   });
 
+  const subscriptionsUnreadCount = useMemo(() => {
+    if (!subscriptionsEnabled) return 0;
+    const ids = subscriptionsList.items.map((it) => it.videoId);
+    return ids.filter((id) => id && !subscriptionsSeenSet.has(id)).length;
+  }, [subscriptionsEnabled, subscriptionsList.items, subscriptionsSeenSet]);
+
+  const markSubscriptionsSeen = useCallback((videoId: string) => {
+    const id = (videoId ?? "").trim();
+    if (!id) return;
+    if (subscriptionsSeenSet.has(id)) return;
+
+    setSubscriptionsSeenIds((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [id, ...prev].slice(0, SUBSCRIPTIONS_SEEN_MAX);
+      queueMicrotask(() => writeSubscriptionsSeenIds(next));
+      return next;
+    });
+  }, [subscriptionsSeenSet]);
+
+  const markAllSubscriptionsSeen = useCallback(() => {
+    const ids = subscriptionsList.items.map((it) => it.videoId).filter(Boolean);
+    if (ids.length === 0) return;
+
+    setSubscriptionsSeenIds((prev) => {
+      const seen = new Set(prev);
+      let changed = false;
+      const next = [...prev];
+      for (const id of ids) {
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        next.unshift(id);
+        changed = true;
+      }
+      if (!changed) return prev;
+      const trimmed = next.slice(0, SUBSCRIPTIONS_SEEN_MAX);
+      queueMicrotask(() => writeSubscriptionsSeenIds(trimmed));
+      return trimmed;
+    });
+  }, [subscriptionsList.items]);
+
   const groupList = useHybridList<GroupListItem>({
     enabled: view === "groups",
     key: `groups:${q}`,
@@ -329,12 +541,14 @@ export default function HomeSearchClient() {
 
   const helper = useMemo(() => {
     if (view === "videos") {
-      return q
+      const base = q
         ? "Published videos only. Shareable URL via q + view."
         : "Published videos only. Uploads are unlisted until an admin publishes them.";
+      if (unwatched && !authHeader) return `${base} Log in to filter unwatched.`;
+      return base;
     }
     return "Groups are curated collections of published videos.";
-  }, [q, view]);
+  }, [authHeader, q, unwatched, view]);
 
   const playAllPendingRef = useRef(false);
   const playAllRunRef = useRef(false);
@@ -344,7 +558,7 @@ export default function HomeSearchClient() {
     playAllPendingRef.current = false;
     playAllRunRef.current = false;
     playAllLoadMoreIssuedRef.current = false;
-  }, [q, sort, view]);
+  }, [duration, q, sort, uploaded, unwatched, view]);
 
   const executePlayAll = useCallback(() => {
     const candidates = videoItems.slice(0, PLAY_ALL_LIMIT);
@@ -366,17 +580,20 @@ export default function HomeSearchClient() {
     playAllPendingRef.current = false;
     playAllLoadMoreIssuedRef.current = false;
 
-    if (playRequested) {
-      router.replace(
-        `/${buildQueryString({
-          q: q.trim() ? q.trim() : null,
-          view: view !== "videos" ? view : null,
-          sort: view === "videos" ? sortToParam(sort) : null,
-        })}`,
-      );
-    }
-    router.push(`/watch/${encodeURIComponent(candidates[0].videoId)}`);
-  }, [playRequested, q, router, sort, toast, videoItems, view]);
+	    if (playRequested) {
+	      router.replace(
+	        `/${buildQueryString({
+	          q: q.trim() ? q.trim() : null,
+	          view: view !== "videos" ? view : null,
+	          sort: view === "videos" ? sortToParam(sort) : null,
+	          duration: view === "videos" && duration ? duration : null,
+	          uploaded: view === "videos" && uploaded ? uploaded : null,
+	          unwatched: view === "videos" && unwatched ? "1" : null,
+	        })}`,
+	      );
+	    }
+	    router.push(`/watch/${encodeURIComponent(candidates[0].videoId)}`);
+	  }, [duration, playRequested, q, router, sort, toast, uploaded, unwatched, videoItems, view]);
 
   useEffect(() => {
     if (view !== "videos") return;
@@ -532,18 +749,20 @@ export default function HomeSearchClient() {
 
     if (view === "videos") {
       const items = videoList.items;
-      if (!q && items.length === 0) {
-        return (
-          <div className="rounded-2xl border border-border bg-surface p-6">
-            <div className="text-sm font-medium">No published videos yet</div>
-            <div className="mt-1 text-sm text-muted-foreground">
-              Uploads are unlisted by default and won’t appear here until an admin
-              publishes them. You’ll still get a watch link immediately after
-              upload.
-            </div>
-            <div className="mt-5">
-              <Link
-                href="/upload"
+	      if (!q && items.length === 0) {
+	        return (
+	          <div className="rounded-2xl border border-border bg-surface p-6">
+	            <div className="text-sm font-medium">
+	              {unwatched && authHeader ? "No unwatched videos" : "No published videos yet"}
+	            </div>
+	            <div className="mt-1 text-sm text-muted-foreground">
+	              {unwatched && authHeader
+	                ? "Everything here is currently marked as watched."
+	                : "Uploads are unlisted by default and won’t appear here until an admin publishes them. You’ll still get a watch link immediately after upload."}
+	            </div>
+	            <div className="mt-5">
+	              <Link
+	                href="/upload"
                 className="inline-flex items-center rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 Upload an MP4
@@ -552,16 +771,26 @@ export default function HomeSearchClient() {
           </div>
         );
       }
-      if (q && items.length === 0) {
-        return (
-          <div className="rounded-2xl border border-border bg-surface p-6">
-            <div className="text-sm font-medium">No results</div>
-            <div className="mt-1 text-sm text-muted-foreground">
-              No published videos matched <span className="text-foreground">{q}</span>.
-            </div>
-          </div>
-        );
-      }
+	      if (q && items.length === 0) {
+	        return (
+	          <div className="rounded-2xl border border-border bg-surface p-6">
+	            <div className="text-sm font-medium">
+	              {unwatched && authHeader ? "No unwatched results" : "No results"}
+	            </div>
+	            <div className="mt-1 text-sm text-muted-foreground">
+	              {unwatched && authHeader ? (
+	                <>
+	                  No unwatched videos matched <span className="text-foreground">{q}</span>.
+	                </>
+	              ) : (
+	                <>
+	                  No published videos matched <span className="text-foreground">{q}</span>.
+	                </>
+	              )}
+	            </div>
+	          </div>
+	        );
+	      }
       return (
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
@@ -635,7 +864,7 @@ export default function HomeSearchClient() {
         ) : null}
       </div>
     );
-  }, [active, groupList.items, q, videoList.items, view]);
+  }, [active, authHeader, groupList.items, q, unwatched, videoList.items, view]);
 
   return (
     <div className="space-y-6">
@@ -647,13 +876,13 @@ export default function HomeSearchClient() {
               {(["videos", "groups"] as const).map((mode) => {
                 const isActive = view === mode;
                 return (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setUrlState({ q, view: mode, sort, duration, uploaded })}
-                    className={
-                      isActive
-                        ? cx(
+	                  <button
+	                    key={mode}
+	                    type="button"
+	                    onClick={() => setUrlState({ q, view: mode, sort, duration, uploaded, unwatched })}
+	                    className={
+	                      isActive
+	                        ? cx(
                             ui.button.base,
                             ui.button.secondary,
                             ui.button.sm,
@@ -670,31 +899,59 @@ export default function HomeSearchClient() {
             </div>
 
             {view === "videos" ? (
-              <VideoSortToggle
-                sort={sort}
-                onChange={(nextSort) =>
-                  setUrlState({ q, view, sort: nextSort, duration, uploaded })
-                }
-              />
-            ) : null}
+	              <VideoSortToggle
+	                sort={sort}
+	                onChange={(nextSort) =>
+	                  setUrlState({ q, view, sort: nextSort, duration, uploaded, unwatched })
+	                }
+	              />
+	            ) : null}
 
-            {view === "videos" ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span className="sr-only">Duration</span>
-                  <select
-                    value={duration}
-                    onChange={(e) =>
-                      setUrlState({
-                        q,
-                        view,
-                        sort,
-                        duration: parseDurationFilter(e.target.value),
-                        uploaded,
-                      })
-                    }
-                    className={cx(ui.control.base, "h-9 py-2 text-sm")}
-                    aria-label="Duration filter"
+	            {view === "videos" ? (
+	              <div className="flex flex-wrap items-center gap-2">
+	                <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+	                  <input
+	                    type="checkbox"
+	                    checked={unwatched}
+	                    onChange={(e) => {
+	                      if (e.target.checked && !authHeader) {
+	                        router.push(
+	                          loginHref(
+	                            `/${buildQueryString({
+	                              q: q.trim() ? q.trim() : null,
+	                              view: view !== "videos" ? view : null,
+	                              sort: view === "videos" ? sortToParam(sort) : null,
+	                              duration: view === "videos" && duration ? duration : null,
+	                              uploaded: view === "videos" && uploaded ? uploaded : null,
+	                              unwatched: "1",
+	                            })}`,
+	                          ),
+	                        );
+	                        return;
+	                      }
+	                      setUrlState({ q, view, sort, duration, uploaded, unwatched: e.target.checked });
+	                    }}
+	                    className={ui.control.checkbox}
+	                  />
+	                  Unwatched only
+	                </label>
+
+	                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+	                  <span className="sr-only">Duration</span>
+	                  <select
+	                    value={duration}
+	                    onChange={(e) =>
+	                      setUrlState({
+	                        q,
+	                        view,
+	                        sort,
+	                        duration: parseDurationFilter(e.target.value),
+	                        uploaded,
+	                        unwatched,
+	                      })
+	                    }
+	                    className={cx(ui.control.base, "h-9 py-2 text-sm")}
+	                    aria-label="Duration filter"
                   >
                     <option value="">Any duration</option>
                     <option value="short">Short</option>
@@ -705,19 +962,20 @@ export default function HomeSearchClient() {
 
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
                   <span className="sr-only">Upload time</span>
-                  <select
-                    value={uploaded}
-                    onChange={(e) =>
-                      setUrlState({
-                        q,
-                        view,
-                        sort,
-                        duration,
-                        uploaded: parseUploadedFilter(e.target.value),
-                      })
-                    }
-                    className={cx(ui.control.base, "h-9 py-2 text-sm")}
-                    aria-label="Upload time filter"
+	                  <select
+	                    value={uploaded}
+	                    onChange={(e) =>
+	                      setUrlState({
+	                        q,
+	                        view,
+	                        sort,
+	                        duration,
+	                        uploaded: parseUploadedFilter(e.target.value),
+	                        unwatched,
+	                      })
+	                    }
+	                    className={cx(ui.control.base, "h-9 py-2 text-sm")}
+	                    aria-label="Upload time filter"
                   >
                     <option value="">Any time</option>
                     <option value="today">Today</option>
@@ -727,15 +985,15 @@ export default function HomeSearchClient() {
                   </select>
                 </label>
 
-                {duration || uploaded ? (
-                  <button
-                    type="button"
-                    onClick={() => setUrlState({ q, view, sort, duration: "", uploaded: "" })}
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-                  >
-                    Clear filters
-                  </button>
-                ) : null}
+	                {duration || uploaded || unwatched ? (
+	                  <button
+	                    type="button"
+	                    onClick={() => setUrlState({ q, view, sort, duration: "", uploaded: "", unwatched: false })}
+	                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+	                  >
+	                    Clear filters
+	                  </button>
+	                ) : null}
               </div>
             ) : null}
           </div>
@@ -773,6 +1031,66 @@ export default function HomeSearchClient() {
           </div>
         ) : null}
       </div>
+
+      {!q && view === "videos" && quickHistoryItems.length > 0 ? (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">History (this device)</h2>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                href="/library?tab=history"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                View all
+              </Link>
+              <button
+                type="button"
+                onClick={onClearQuickHistory}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Clear local history
+              </button>
+            </div>
+          </div>
+
+          <div className="flex gap-4 overflow-x-auto pb-2">
+            {quickHistoryItems.map((it) => {
+              const details = quickHistoryDetailsById[it.videoId];
+              const href = `/watch/${encodeURIComponent(it.videoId)}`;
+              return (
+                <div key={it.videoId} className="w-72 shrink-0 space-y-2">
+                  {details ? (
+                    <VideoCard video={details} href={href} showStatus={false} />
+                  ) : (
+                    <Link
+                      href={href}
+                      className={cx(
+                        "block h-40 rounded-2xl border border-border bg-surface transition hover:bg-surface-2",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      )}
+                      aria-label="Watch video"
+                    >
+                      <div className={cx("h-full", ui.skeleton)} />
+                    </Link>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs text-muted-foreground">
+                      Watched {new Date(it.watchedAt).toLocaleDateString()}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveQuickHistory(it.videoId)}
+                      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       {railsEnabled && (railsLoading || railsError || (continueRail && continueRail.length > 0) || (watchLaterRail && watchLaterRail.length > 0)) ? (
         <div className="space-y-6">
@@ -914,8 +1232,23 @@ export default function HomeSearchClient() {
       (subscriptionsList.loading || subscriptionsList.error || subscriptionsList.items.length > 0) ? (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold">Subscriptions</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-semibold">Subscriptions</h2>
+              {subscriptionsUnreadCount > 0 ? (
+                <span className="rounded-full border border-border bg-surface px-2 py-1 text-xs font-medium text-foreground">
+                  {subscriptionsUnreadCount} new
+                </span>
+              ) : null}
+            </div>
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={markAllSubscriptionsSeen}
+                disabled={subscriptionsList.items.length === 0 || subscriptionsUnreadCount === 0}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Mark all seen
+              </button>
               <Link
                 href="/subscriptions"
                 className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
@@ -948,15 +1281,24 @@ export default function HomeSearchClient() {
             </div>
           ) : (
             <div className="flex gap-4 overflow-x-auto pb-2">
-              {subscriptionsList.items.map((item) => (
-                <div key={item.videoId} className="w-72 shrink-0">
+              {subscriptionsList.items.map((item) => {
+                const unseen = !subscriptionsSeenSet.has(item.videoId);
+                return (
+                <div
+                  key={item.videoId}
+                  className="relative w-72 shrink-0"
+                  onClickCapture={() => markSubscriptionsSeen(item.videoId)}
+                >
+                  {unseen ? (
+                    <div className="pointer-events-none absolute left-3 top-3 z-30 size-2 rounded-full bg-accent" />
+                  ) : null}
                   <VideoCard
                     video={item}
                     href={`/watch/${encodeURIComponent(item.videoId)}`}
                     showStatus={false}
                   />
                 </div>
-              ))}
+              )})}
             </div>
           )}
         </section>

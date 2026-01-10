@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
+import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
 import {
@@ -13,16 +14,47 @@ import {
   saveSearch,
   useSavedSearches,
 } from "@/lib/savedSearches";
+import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import { extractVideoItems } from "@/lib/videoModels";
 
 const PAGE_SIZE = 24;
 const MAX_LIMIT = 100;
 
-export default function SearchClient({ initialQuery }: { initialQuery: string }) {
+function loginHref(next: string): string {
+  const params = new URLSearchParams();
+  params.set("next", next);
+  return `/login?${params.toString()}`;
+}
+
+function buildSearchHref(params: { q: string; unwatched: boolean }): string {
+  const sp = new URLSearchParams();
+  if (params.q.trim()) sp.set("q", params.q.trim());
+  if (params.unwatched) sp.set("unwatched", "1");
+  const qs = sp.toString();
+  return qs ? `/search?${qs}` : "/search";
+}
+
+export default function SearchClient({
+  initialQuery,
+  initialUnwatched,
+}: {
+  initialQuery: string;
+  initialUnwatched: boolean;
+}) {
   const router = useRouter();
   const { toast } = useToast();
 
   const q = initialQuery.trim();
+  const unwatched = initialUnwatched;
+
+  const [token, setToken] = useState<string | null>(null);
+  const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setToken(getStoredAuthToken());
+    });
+  }, []);
 
   const [input, setInput] = useState(q);
   const [page, setPage] = useState(1);
@@ -35,7 +67,7 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
   const [items, setItems] = useState<ReturnType<typeof extractVideoItems>>([]);
 
   const savedSearches = useSavedSearches();
-  const currentHref = useMemo(() => (q ? `/search?q=${encodeURIComponent(q)}` : "/search"), [q]);
+  const currentHref = useMemo(() => buildSearchHref({ q, unwatched }), [q, unwatched]);
   const currentSaved = useMemo(
     () => savedSearches.some((it) => it.href === currentHref),
     [currentHref, savedSearches],
@@ -44,10 +76,18 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
   useEffect(() => {
     setInput(q);
     setPage(1);
-  }, [q]);
+  }, [q, unwatched]);
 
   useEffect(() => {
     if (!q) {
+      setItems([]);
+      setError(null);
+      setLoading(false);
+      setLoadingMore(false);
+      return;
+    }
+
+    if (unwatched && !authHeader) {
       setItems([]);
       setError(null);
       setLoading(false);
@@ -64,20 +104,26 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
           setLoadingMore(true);
         }
         setError(null);
-        const url = apiPath(
-          `/v1/videos?q=${encodeURIComponent(q)}&limit=${encodeURIComponent(
-            String(limit),
-          )}`,
-        );
+        const params = new URLSearchParams();
+        params.set("q", q);
+        params.set("limit", String(limit));
+        if (unwatched) params.set("unwatched", "1");
+        const url = apiPath(`/v1/videos?${params.toString()}`);
         const res = await fetch(url, {
           signal: ac.signal,
-          headers: { accept: "application/json" },
+          headers: { accept: "application/json", ...(authHeader ? { Authorization: authHeader } : {}) },
         });
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          throw new Error("UNAUTHORIZED");
+        }
         if (!res.ok) throw new Error(`Search failed: ${res.status}`);
         setItems(extractVideoItems((await res.json()) as unknown));
       } catch (e) {
         if ((e as Error).name !== "AbortError") {
-          setError((e as Error).message || "Search failed");
+          const msg = (e as Error).message || "Search failed";
+          setError(msg === "UNAUTHORIZED" ? "Log in to filter unwatched videos." : msg);
         }
       } finally {
         setLoading(false);
@@ -86,7 +132,7 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
     })();
 
     return () => ac.abort();
-  }, [limit, page, q]);
+  }, [authHeader, limit, page, q, unwatched]);
 
   const onSubmit = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
@@ -97,9 +143,9 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
         router.push("/search");
         return;
       }
-      router.push(`/search?q=${encodeURIComponent(nextQ)}`);
+      router.push(buildSearchHref({ q: nextQ, unwatched }));
     },
-    [input, router],
+    [input, router, unwatched],
   );
 
   const content = useMemo(() => {
@@ -109,6 +155,32 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
           <div className="text-sm font-medium">Search videos</div>
           <div className="mt-1 text-sm text-muted-foreground">
             Enter a keyword to search published videos by title or description.
+          </div>
+        </div>
+      );
+    }
+
+    if (unwatched && !authHeader) {
+      return (
+        <div className="rounded-2xl border border-border bg-surface p-6">
+          <div className="text-sm font-medium">Log in to filter unwatched</div>
+          <div className="mt-1 text-sm text-muted-foreground">
+            Unwatched-only search requires an account.
+          </div>
+          <div className="mt-5 flex flex-wrap gap-2">
+            <Link
+              href={loginHref(currentHref)}
+              className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+            >
+              Log in
+            </Link>
+            <button
+              type="button"
+              onClick={() => router.push(buildSearchHref({ q, unwatched: false }))}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Show all
+            </button>
           </div>
         </div>
       );
@@ -154,9 +226,17 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
     if (items.length === 0) {
       return (
         <div className="rounded-2xl border border-border bg-surface p-6">
-          <div className="text-sm font-medium">No results</div>
+          <div className="text-sm font-medium">{unwatched ? "No unwatched results" : "No results"}</div>
           <div className="mt-1 text-sm text-muted-foreground">
-            No published videos matched <span className="text-foreground">{q}</span>.
+            {unwatched ? (
+              <>
+                No unwatched videos matched <span className="text-foreground">{q}</span>.
+              </>
+            ) : (
+              <>
+                No published videos matched <span className="text-foreground">{q}</span>.
+              </>
+            )}
           </div>
           <div className="mt-5 flex flex-wrap gap-2">
             <Link
@@ -179,6 +259,24 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
 
     return (
       <div className="space-y-6">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={unwatched}
+              onChange={(e) => {
+                if (e.target.checked && !authHeader) {
+                  router.push(loginHref(buildSearchHref({ q, unwatched: true })));
+                  return;
+                }
+                router.push(buildSearchHref({ q, unwatched: e.target.checked }));
+              }}
+              className={ui.control.checkbox}
+            />
+            <span className="text-muted-foreground">Unwatched only</span>
+          </label>
+        </div>
+
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {items.map((v) => (
             <VideoCard
@@ -204,7 +302,7 @@ export default function SearchClient({ initialQuery }: { initialQuery: string })
         ) : null}
       </div>
     );
-  }, [error, items, limit, loading, loadingMore, q, router]);
+  }, [authHeader, currentHref, error, items, limit, loading, loadingMore, q, router, unwatched]);
 
   return (
     <div className="space-y-6">
