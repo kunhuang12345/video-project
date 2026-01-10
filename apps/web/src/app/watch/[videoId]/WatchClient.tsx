@@ -1847,7 +1847,7 @@ export default function WatchClient({
     if (!nextVideo) return;
     setUpNextVisible(true);
     setUpNextCountdownSeconds(autoplayNextEnabled ? 5 : null);
-  }, [autoplayNextEnabled, nextVideo, queueCurrentItem, sendProgress, videoId]);
+  }, [autoplayNextEnabled, nextVideo, queueCurrentItem, sendProgress, videoId, videoRef]);
 
   useEffect(() => {
     if (!upNextVisible) return;
