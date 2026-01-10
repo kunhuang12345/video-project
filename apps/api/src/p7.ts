@@ -308,6 +308,64 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
 	    return reply.code(200).send({ ok: true, groupId, name: updated.name, description: updated.description, visibility: updated.visibility });
 	  });
 
+  // Iter-6 (F088): duplicate playlist (copy metadata + videos)
+  app.post("/v1/me/groups/:groupId/duplicate", async (req, reply) => {
+    const user = await auth.requireUser(req, reply);
+    if (!user) return;
+
+    const { groupId } = groupIdParamsSchema.parse(req.params);
+
+    await deps.pool.query("BEGIN");
+    try {
+      const { rows } = await deps.pool.query<{
+        name: string;
+        description: string;
+        visibility: string;
+        cover_video_id: string | null;
+        hidden_at: Date | null;
+        hidden_reason: string | null;
+      }>(
+        `
+          SELECT name, description, visibility, cover_video_id, hidden_at, hidden_reason
+          FROM groups
+          WHERE id = $1 AND owner_user_id = $2
+          LIMIT 1
+        `,
+        [groupId, user.userId]
+      );
+      const g = rows[0];
+      if (!g) {
+        await deps.pool.query("ROLLBACK");
+        return reply.code(404).send({ error: "NOT_FOUND" });
+      }
+
+      const newGroupId = randomUUID();
+      await deps.pool.query(
+        `
+          INSERT INTO groups (id, owner_user_id, name, description, visibility, cover_video_id, hidden_at, hidden_reason)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `,
+        [newGroupId, user.userId, g.name, g.description, g.visibility, g.cover_video_id, g.hidden_at, g.hidden_reason]
+      );
+
+      await deps.pool.query(
+        `
+          INSERT INTO group_videos (group_id, video_id, position)
+          SELECT $1, gv.video_id, gv.position
+          FROM group_videos gv
+          WHERE gv.group_id = $2
+        `,
+        [newGroupId, groupId]
+      );
+
+      await deps.pool.query("COMMIT");
+      return reply.code(200).send({ groupId: newGroupId });
+    } catch (err) {
+      await deps.pool.query("ROLLBACK");
+      throw err;
+    }
+  });
+
   app.delete("/v1/me/groups/:groupId", async (req, reply) => {
     const user = await auth.requireUser(req, reply);
     if (!user) return;
