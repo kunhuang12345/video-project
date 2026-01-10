@@ -19,6 +19,7 @@ export type CursorPayload = {
   likeCount?: number;
   unwatched?: boolean;
   q?: string;
+  lastSeenAt?: string;
   status?: string;
   duration?: "short" | "medium" | "long";
   uploaded?: "today" | "week" | "month" | "year";
@@ -41,6 +42,7 @@ const cursorSchema = z.object({
   likeCount: z.number().int().nonnegative().optional(),
   unwatched: z.boolean().optional(),
   q: z.string().optional(),
+  lastSeenAt: z.string().datetime().optional(),
   status: z.string().optional(),
   duration: z.enum(["short", "medium", "long"]).optional(),
   uploaded: z.enum(["today", "week", "month", "year"]).optional(),

@@ -1517,6 +1517,32 @@ export function buildServer(deps: AppDeps) {
     return reply.code(204).send();
   });
 
+  // Iter-6 (F081): per-creator notify toggle (stores on follow relationship)
+  const followingNotifyBodySchema = z.object({ notifyEnabled: z.boolean() });
+
+  app.patch("/v1/me/following/:userId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { userId } = userIdParamsSchema.parse(req.params);
+    if (userId === user.userId) return reply.code(400).send({ error: "BAD_REQUEST" });
+
+    const body = followingNotifyBodySchema.parse(req.body ?? {});
+
+    const { rowCount } = await deps.pool.query(
+      `
+        UPDATE user_follows
+        SET notify_enabled = $3
+        WHERE follower_user_id = $1
+          AND followed_user_id = $2
+      `,
+      [user.userId, userId, body.notifyEnabled]
+    );
+
+    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+    return reply.code(200).send({ ok: true });
+  });
+
   app.delete("/v1/me/following/:userId", async (req, reply) => {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
     if (!user) return;
@@ -1730,6 +1756,120 @@ export function buildServer(deps: AppDeps) {
     const items = baseItems.map((it) => ({ ...it, likedByMe: set.has(it.videoId) }));
 
     return reply.code(200).send({ items, nextCursor });
+  });
+
+  // Iter-6 (F080/F081): notifications (subscription uploads since last seen)
+  async function notificationsLastSeenAtForUser(userId: string): Promise<Date> {
+    const { rows } = await deps.pool.query<{ notifications_last_seen_at: Date }>(
+      `SELECT notifications_last_seen_at FROM users WHERE id = $1 LIMIT 1`,
+      [userId]
+    );
+    return rows[0]?.notifications_last_seen_at ?? new Date(0);
+  }
+
+  app.get("/v1/me/notifications", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const query = meFollowingQuerySchema.parse(req.query ?? {});
+    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+
+    const lastSeenAt = await notificationsLastSeenAtForUser(user.userId);
+    const lastSeenAtIso = lastSeenAt.toISOString();
+
+    let cursorCreatedAt: string | null = null;
+    let cursorId: string | null = null;
+    if (query.cursor) {
+      const decoded = (() => {
+        try {
+          return decodeCursor(query.cursor);
+        } catch {
+          return null;
+        }
+      })();
+      if (!decoded || decoded.t !== "notifications_me" || decoded.userId !== user.userId || decoded.lastSeenAt !== lastSeenAtIso) {
+        badCursor(reply);
+        return;
+      }
+      cursorCreatedAt = decoded.createdAt;
+      cursorId = decoded.id;
+    }
+
+    const params: Array<string | number> = [user.userId, lastSeenAtIso];
+    let where = `
+      WHERE f.follower_user_id = $1
+        AND f.notify_enabled = true
+        AND v.status = 'published'
+        AND v.hidden_at IS NULL
+        AND v.published_at > $2::timestamptz
+    `;
+    if (cursorCreatedAt && cursorId) {
+      params.push(cursorCreatedAt, cursorId);
+      where += ` AND (v.published_at, v.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+    }
+    params.push(limit);
+
+    const { rows } = await deps.pool.query<VideoListRow>(
+      `
+        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+               COALESCE(lc.like_count, 0)::int AS like_count,
+               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+               COALESCE(vt.tags, '{}') as tags,
+               u.id as creator_user_id,
+               u.display_name as creator_display_name,
+               u.avatar_bucket as creator_avatar_bucket,
+               u.avatar_object_key as creator_avatar_object_key,
+               u.avatar_content_type as creator_avatar_content_type
+        FROM user_follows f
+        JOIN videos v ON v.created_by_user_id = f.followed_user_id
+        LEFT JOIN video_thumbnails t ON t.video_id = v.id
+        LEFT JOIN LATERAL (
+          SELECT array_agg(tag ORDER BY tag) AS tags
+          FROM video_tags vt
+          WHERE vt.video_id = v.id
+        ) vt ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT COUNT(*) AS like_count
+          FROM video_likes vl
+          WHERE vl.video_id = v.id
+        ) lc ON TRUE
+        LEFT JOIN users u ON u.id = v.created_by_user_id
+        ${where}
+        ORDER BY v.published_at DESC NULLS LAST, v.id DESC
+        LIMIT $${params.length} + 1
+      `,
+      params
+    );
+
+    const page = rows.slice(0, limit);
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
+      ? encodeCursor({
+          v: 1,
+          t: "notifications_me",
+          createdAt: (last.published_at ?? last.created_at).toISOString(),
+          id: last.id,
+          userId: user.userId,
+          lastSeenAt: lastSeenAtIso
+        })
+      : null;
+
+    const videos = await Promise.all(page.map((r) => buildVideoListItem(r)));
+    const items = page.map((r, idx) => ({
+      kind: "new_video" as const,
+      video: videos[idx],
+      createdAt: (r.published_at ?? r.created_at).toISOString()
+    }));
+
+    return reply.code(200).send({ items, nextCursor });
+  });
+
+  app.post("/v1/me/notifications/mark-all-seen", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    await deps.pool.query(`UPDATE users SET notifications_last_seen_at = now(), updated_at = now() WHERE id = $1`, [user.userId]);
+    return reply.code(204).send();
   });
 
   const watchProgressBodySchema = z.object({

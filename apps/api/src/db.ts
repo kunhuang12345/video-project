@@ -336,9 +336,13 @@ export async function migrate(pool: pg.Pool): Promise<void> {
       PRIMARY KEY (follower_user_id, followed_user_id)
     );
   `);
+  // Iter-6 (F080/F081): per-follow notification preference
+  await pool.query(`ALTER TABLE user_follows ADD COLUMN IF NOT EXISTS notify_enabled boolean NOT NULL DEFAULT true;`);
 
   // Iter-6 (F076/F077/F078): watch history + pause recording flag
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS history_paused boolean NOT NULL DEFAULT false;`);
+  // Iter-6 (F080/F081): notifications watermark (unseen since)
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS notifications_last_seen_at timestamptz NOT NULL DEFAULT now();`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS watch_history_events (
       id uuid PRIMARY KEY,
