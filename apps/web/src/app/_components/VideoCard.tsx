@@ -5,7 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatWhen } from "@/lib/formatWhen";
 import { formatViewCount, shortId } from "@/lib/p5Discoverability";
+import { apiPath } from "@/lib/apiBasePath";
+import { extractGroupItems, type GroupListItem, type GroupVisibility } from "@/lib/groupModels";
 import { addToQueue, getQueueItems, playNext } from "@/lib/queue";
+import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import type { VideoListItem } from "@/lib/videoModels";
 import UserAvatar from "./UserAvatar";
 import VideoCover from "./VideoCover";
@@ -24,6 +27,20 @@ function MoreIcon(props: React.SVGProps<SVGSVGElement>) {
       />
     </svg>
   );
+}
+
+type VideoGroupsResponse = { items?: Array<{ groupId?: string; name?: string }> };
+
+function extractVideoGroupIds(data: unknown): string[] {
+  if (!data || typeof data !== "object") return [];
+  const raw = data as VideoGroupsResponse;
+  const items = Array.isArray(raw.items) ? raw.items : [];
+  const ids: string[] = [];
+  for (const it of items) {
+    const groupId = typeof it?.groupId === "string" ? it.groupId : null;
+    if (groupId) ids.push(groupId);
+  }
+  return ids;
 }
 
 export default function VideoCard({
@@ -58,6 +75,26 @@ export default function VideoCard({
 
   const detailsRef = useRef<HTMLDetailsElement | null>(null);
   const [open, setOpen] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+
+  const [token, setToken] = useState<string | null>(null);
+  const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
+
+  const [myGroups, setMyGroups] = useState<GroupListItem[]>([]);
+  const [myGroupsLoading, setMyGroupsLoading] = useState(false);
+  const [myGroupsError, setMyGroupsError] = useState<string | null>(null);
+
+  const [videoGroupIds, setVideoGroupIds] = useState<string[]>([]);
+  const [videoGroupsLoading, setVideoGroupsLoading] = useState(false);
+  const [videoGroupsForbidden, setVideoGroupsForbidden] = useState(false);
+
+  const [groupsQuery, setGroupsQuery] = useState("");
+  const [groupBusyById, setGroupBusyById] = useState<Record<string, boolean>>({});
+  const [groupEditBlocked, setGroupEditBlocked] = useState(false);
+
+  const [createGroupName, setCreateGroupName] = useState("");
+  const [createGroupVisibility, setCreateGroupVisibility] = useState<GroupVisibility>("private");
+  const [createGroupBusy, setCreateGroupBusy] = useState(false);
 
   const closeMenu = useCallback(() => {
     const el = detailsRef.current;
@@ -122,6 +159,289 @@ export default function VideoCard({
     );
     toast({ variant: "success", title: "Queued as next." });
   }, [closeMenu, currentVideoId, toast, video.thumbnailUrl, video.title, video.videoId]);
+
+  const onOpenSave = useCallback(() => {
+    closeMenu();
+    setSaveOpen(true);
+  }, [closeMenu]);
+
+  const onCloseSave = useCallback(() => {
+    if (createGroupBusy) return;
+    setSaveOpen(false);
+    setGroupsQuery("");
+    setGroupEditBlocked(false);
+    setVideoGroupsForbidden(false);
+  }, [createGroupBusy]);
+
+  useEffect(() => {
+    if (!saveOpen) return;
+    setToken(getStoredAuthToken());
+  }, [saveOpen]);
+
+  useEffect(() => {
+    if (!saveOpen) return;
+    if (!authHeader) return;
+
+    setMyGroups([]);
+    setMyGroupsError(null);
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setMyGroupsLoading(true);
+        const res = await fetch(apiPath("/v1/me/groups?limit=100"), {
+          signal: ac.signal,
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Load failed: ${res.status}`);
+        const data = (await res.json()) as unknown;
+        setMyGroups(extractGroupItems(data));
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        setMyGroupsError((e as Error).message || "Failed to load playlists");
+      } finally {
+        setMyGroupsLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, saveOpen]);
+
+  useEffect(() => {
+    if (!saveOpen) return;
+    if (!authHeader) return;
+
+    setVideoGroupIds([]);
+    setVideoGroupsForbidden(false);
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setVideoGroupsLoading(true);
+        const res = await fetch(
+          apiPath(`/v1/me/videos/${encodeURIComponent(video.videoId)}/groups`),
+          {
+            signal: ac.signal,
+            headers: { accept: "application/json", Authorization: authHeader },
+          },
+        );
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          return;
+        }
+
+        if (res.status === 404) {
+          setVideoGroupsForbidden(true);
+          return;
+        }
+
+        if (!res.ok) return;
+        const data = (await res.json()) as unknown;
+        setVideoGroupIds(extractVideoGroupIds(data));
+      } catch {
+        // ignore
+      } finally {
+        setVideoGroupsLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, saveOpen, video.videoId]);
+
+  const selectedGroupIds = useMemo(() => new Set(videoGroupIds), [videoGroupIds]);
+
+  const filteredGroups = useMemo(() => {
+    const q = groupsQuery.trim().toLowerCase();
+    if (!q) return myGroups;
+    return myGroups.filter((g) => g.name.toLowerCase().includes(q));
+  }, [groupsQuery, myGroups]);
+
+  const toggleGroupMembership = useCallback(
+    async (groupId: string, checked: boolean) => {
+      if (!authHeader) return;
+      if (videoGroupsForbidden) return;
+      if (groupEditBlocked) return;
+      if (groupBusyById[groupId]) return;
+
+      const prevIds = videoGroupIds;
+      const nextIds = checked
+        ? prevIds.includes(groupId)
+          ? prevIds
+          : [...prevIds, groupId]
+        : prevIds.filter((id) => id !== groupId);
+
+      setVideoGroupIds(nextIds);
+      setGroupBusyById((prev) => ({ ...prev, [groupId]: true }));
+
+      try {
+        const res = await fetch(
+          apiPath(
+            `/v1/me/groups/${encodeURIComponent(groupId)}/videos/${encodeURIComponent(video.videoId)}`,
+          ),
+          {
+            method: checked ? "PUT" : "DELETE",
+            headers: { accept: "application/json", Authorization: authHeader },
+          },
+        );
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          setVideoGroupIds(prevIds);
+          return;
+        }
+
+        if (res.status === 404) {
+          setGroupEditBlocked(true);
+          setVideoGroupIds(prevIds);
+          toast({
+            variant: "error",
+            title: "Save blocked.",
+            description: "Saving this video to playlists isn’t available yet.",
+          });
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+
+        toast({
+          variant: checked ? "success" : "info",
+          title: checked ? "Saved to playlist." : "Removed from playlist.",
+        });
+      } catch (e) {
+        setVideoGroupIds(prevIds);
+        toast({
+          variant: "error",
+          title: "Playlist update failed.",
+          description: (e as Error).message || "Action failed",
+        });
+      } finally {
+        setGroupBusyById((prev) => {
+          const next = { ...prev };
+          delete next[groupId];
+          return next;
+        });
+      }
+    },
+    [authHeader, groupBusyById, groupEditBlocked, toast, video.videoId, videoGroupIds, videoGroupsForbidden],
+  );
+
+  const onCreateGroup = useCallback(async () => {
+    if (!authHeader) return;
+
+    const name = createGroupName.trim();
+    if (!name) {
+      toast({ variant: "error", title: "Playlist name is required." });
+      return;
+    }
+    if (name.length > 200) {
+      toast({ variant: "error", title: "Playlist name is too long." });
+      return;
+    }
+
+    setCreateGroupBusy(true);
+    try {
+      const res = await fetch(apiPath("/v1/me/groups"), {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({ name, visibility: createGroupVisibility }),
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        return;
+      }
+
+      if (!res.ok) throw new Error(`Create failed: ${res.status}`);
+
+      const created = (await res.json().catch(() => null)) as
+        | { groupId?: unknown; name?: unknown }
+        | null;
+      const groupId =
+        created && typeof created.groupId === "string" ? created.groupId : null;
+      if (!groupId) throw new Error("Create failed: missing groupId");
+
+      const groupName =
+        created && typeof created.name === "string" && created.name.trim()
+          ? created.name.trim()
+          : name;
+
+      setMyGroups((prev) => [
+        { groupId, name: groupName, visibility: createGroupVisibility },
+        ...prev.filter((g) => g.groupId !== groupId),
+      ]);
+      setCreateGroupName("");
+      setCreateGroupVisibility("private");
+
+      setVideoGroupIds((prev) => (prev.includes(groupId) ? prev : [...prev, groupId]));
+      setGroupBusyById((prev) => ({ ...prev, [groupId]: true }));
+
+      try {
+        const addRes = await fetch(
+          apiPath(
+            `/v1/me/groups/${encodeURIComponent(groupId)}/videos/${encodeURIComponent(video.videoId)}`,
+          ),
+          {
+            method: "PUT",
+            headers: { accept: "application/json", Authorization: authHeader },
+          },
+        );
+
+        if (addRes.status === 401 || addRes.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          return;
+        }
+
+        if (addRes.status === 404) {
+          setGroupEditBlocked(true);
+          toast({
+            variant: "error",
+            title: "Save blocked.",
+            description: "Saving this video to playlists isn’t available yet.",
+          });
+          return;
+        }
+
+        if (!addRes.ok) throw new Error(`Save failed: ${addRes.status}`);
+        toast({ variant: "success", title: "Saved to playlist." });
+      } catch (e) {
+        toast({
+          variant: "error",
+          title: "Save failed.",
+          description: (e as Error).message || "Request failed",
+        });
+      } finally {
+        setGroupBusyById((prev) => {
+          const next = { ...prev };
+          delete next[groupId];
+          return next;
+        });
+      }
+    } catch (e) {
+      toast({
+        variant: "error",
+        title: "Create playlist failed.",
+        description: (e as Error).message || "Request failed",
+      });
+    } finally {
+      setCreateGroupBusy(false);
+    }
+  }, [authHeader, createGroupName, createGroupVisibility, toast, video.videoId]);
 
   const creatorUserId = (video.creatorUserId ?? "").trim() || null;
   const creatorName = useMemo(() => {
@@ -227,12 +547,179 @@ export default function VideoCard({
           >
             Play next
           </button>
+          <button
+            type="button"
+            className={menuItemClass}
+            onClick={onOpenSave}
+            role="menuitem"
+          >
+            Save to playlist
+          </button>
           <div className="my-2 h-px bg-border" />
           <Link href="/queue" className={menuItemClass} onClick={closeMenu} role="menuitem">
             Open queue
           </Link>
         </div>
       </details>
+
+      {saveOpen ? (
+        <div className="fixed inset-0 z-40 bg-black/40 p-4" role="presentation" onClick={onCloseSave}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Save to playlist"
+            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold">Save to playlist</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  Add or remove this video from your playlists.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onCloseSave}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            {!authHeader ? (
+              <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
+                <div className="text-sm font-medium">Log in to save to playlists</div>
+                <div className="mt-1 text-sm text-muted-foreground">
+                  This action requires an account.
+                </div>
+                <div className="mt-4 flex justify-end">
+                  <Link href="/login" className={cx(ui.button.base, ui.button.primary, ui.button.sm)}>
+                    Log in
+                  </Link>
+                </div>
+              </div>
+            ) : videoGroupsForbidden ? (
+              <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                Saving this video to playlists isn’t available yet.
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  {myGroups.length > 0 ? (
+                    <input
+                      value={groupsQuery}
+                      onChange={(e) => setGroupsQuery(e.target.value)}
+                      placeholder="Search playlists"
+                      className={cx(ui.control.base, "sm:w-64")}
+                      aria-label="Search playlists"
+                      disabled={createGroupBusy}
+                    />
+                  ) : null}
+
+                  <div className="flex w-full gap-2">
+                    <input
+                      value={createGroupName}
+                      onChange={(e) => setCreateGroupName(e.target.value)}
+                      placeholder="New playlist name"
+                      className={cx(ui.control.base, "flex-1")}
+                      aria-label="New playlist name"
+                      disabled={createGroupBusy}
+                    />
+                    <select
+                      value={createGroupVisibility}
+                      onChange={(e) => setCreateGroupVisibility(e.target.value as GroupVisibility)}
+                      className={cx(ui.control.base, "w-32")}
+                      aria-label="Playlist visibility"
+                      disabled={createGroupBusy}
+                    >
+                      <option value="private">Private</option>
+                      <option value="unlisted">Unlisted</option>
+                      <option value="public">Public</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void onCreateGroup()}
+                      disabled={createGroupBusy}
+                      className={cx(ui.button.base, ui.button.primary, ui.button.sm, "shrink-0")}
+                    >
+                      {createGroupBusy ? "Creating…" : "Create"}
+                    </button>
+                  </div>
+                </div>
+
+                {myGroupsLoading || videoGroupsLoading ? (
+                  <div className="space-y-2">
+                    <div className={cx("h-10", ui.skeleton)} />
+                    <div className={cx("h-10", ui.skeleton)} />
+                    <div className={cx("h-10", ui.skeleton)} />
+                  </div>
+                ) : myGroupsError ? (
+                  <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                    Couldn’t load your playlists. {myGroupsError}
+                  </div>
+                ) : myGroups.length === 0 ? (
+                  <div className="rounded-xl border border-border bg-surface-2 p-4">
+                    <div className="text-sm font-medium">No playlists yet</div>
+                    <div className="mt-1 text-sm text-muted-foreground">
+                      Create a playlist to start saving videos.
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {groupEditBlocked ? (
+                      <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                        Playlist saving is blocked for this video.
+                      </div>
+                    ) : null}
+
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {filteredGroups.length === 0 ? (
+                        <div className="sm:col-span-2 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                          No playlists match “{groupsQuery.trim()}”.
+                        </div>
+                      ) : null}
+
+                      {filteredGroups.map((g) => {
+                        const checked = selectedGroupIds.has(g.groupId);
+                        const busy = Boolean(groupBusyById[g.groupId]);
+                        const disabled = busy || groupEditBlocked;
+                        return (
+                          <label
+                            key={g.groupId}
+                            className={cx(
+                              "flex items-start gap-3 rounded-xl border border-border bg-surface-2 p-3",
+                              disabled ? "opacity-70" : "hover:border-muted-foreground/40",
+                            )}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={disabled}
+                              className={ui.control.checkbox}
+                              onChange={(e) =>
+                                void toggleGroupMembership(g.groupId, e.target.checked)
+                              }
+                            />
+                            <span className="min-w-0">
+                              <span className="block truncate text-sm font-medium">{g.name}</span>
+                              {typeof g.videoCount === "number" ? (
+                                <span className="block text-xs text-muted-foreground">
+                                  {g.videoCount} videos
+                                </span>
+                              ) : null}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

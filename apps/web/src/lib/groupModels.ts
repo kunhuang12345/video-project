@@ -3,6 +3,7 @@ export type GroupVisibility = "private" | "unlisted" | "public";
 export type GroupListItem = {
   groupId: string;
   name: string;
+  description?: string;
   visibility?: GroupVisibility;
   videoCount?: number;
   publishedCount?: number;
@@ -44,6 +45,9 @@ export function extractGroupItems(data: unknown): GroupListItem[] {
       if (!groupId || !name) return null;
 
       const visibility = parseVisibility(raw.visibility);
+
+      const description =
+        typeof raw.description === "string" ? raw.description : undefined;
 
       const videoCount =
         typeof raw.videoCount === "number"
@@ -87,6 +91,7 @@ export function extractGroupItems(data: unknown): GroupListItem[] {
       return {
         groupId,
         name,
+        description,
         visibility,
         videoCount,
         publishedCount,

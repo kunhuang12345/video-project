@@ -114,6 +114,30 @@ function formatSeconds(seconds: number): string {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
+function mulberry32(seed: number): () => number {
+  let t = seed >>> 0;
+  return () => {
+    t += 0x6d2b79f5;
+    let x = t;
+    x = Math.imul(x ^ (x >>> 15), x | 1);
+    x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleWithSeed<T>(items: T[], seed: number): T[] {
+  if (items.length <= 1) return items;
+  const next = items.slice();
+  const rand = mulberry32(seed);
+  for (let i = next.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = next[i];
+    next[i] = next[j];
+    next[j] = tmp;
+  }
+  return next;
+}
+
 type Chapter = { seconds: number; title: string };
 
 function parseChaptersFromDescription(description: string): Chapter[] {
@@ -601,11 +625,39 @@ export default function WatchClient({
     return trimmed ? trimmed : null;
   }, [groupId]);
 
+  const groupContextQuery = useMemo(() => {
+    if (!normalizedGroupId) return null;
+    const params = new URLSearchParams();
+    params.set("groupId", normalizedGroupId);
+
+    const shuffleRaw = (searchParams.get("shuffle") ?? "").trim().toLowerCase();
+    const shuffleEnabled = shuffleRaw === "1" || shuffleRaw === "true" || shuffleRaw === "yes";
+    if (!shuffleEnabled) return params.toString();
+
+    const seedRaw = (searchParams.get("seed") ?? "").trim();
+    const seed = Number(seedRaw);
+    if (!Number.isFinite(seed)) return params.toString();
+
+    params.set("shuffle", "1");
+    params.set("seed", String(Math.floor(seed)));
+    return params.toString();
+  }, [normalizedGroupId, searchParams]);
+
+  const groupShuffleSeed = useMemo(() => {
+    if (!groupContextQuery) return null;
+    const params = new URLSearchParams(groupContextQuery);
+    if (params.get("shuffle") !== "1") return null;
+    const raw = (params.get("seed") ?? "").trim();
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return null;
+    return Math.floor(n);
+  }, [groupContextQuery]);
+
   const watchPath = useMemo(() => {
     const base = `/watch/${encodeURIComponent(videoId)}`;
-    if (!normalizedGroupId) return base;
-    return `${base}?groupId=${encodeURIComponent(normalizedGroupId)}`;
-  }, [normalizedGroupId, videoId]);
+    if (!groupContextQuery) return base;
+    return `${base}?${groupContextQuery}`;
+  }, [groupContextQuery, videoId]);
 
   const startAtSeconds = useMemo(() => {
     const raw = (searchParams.get("t") ?? "").trim();
@@ -1166,19 +1218,19 @@ export default function WatchClient({
     if (!nextVideo) return null;
     const base = `/watch/${encodeURIComponent(nextVideo.videoId)}`;
     if (queueNextItem && nextVideo.videoId === queueNextItem.videoId) return base;
-    if (!normalizedGroupId || !contextNextVideo) return base;
+    if (!groupContextQuery || !contextNextVideo) return base;
     if (nextVideo.videoId !== contextNextVideo.videoId) return base;
-    return `${base}?groupId=${encodeURIComponent(normalizedGroupId)}`;
-  }, [contextNextVideo, nextVideo, normalizedGroupId, queueNextItem]);
+    return `${base}?${groupContextQuery}`;
+  }, [contextNextVideo, groupContextQuery, nextVideo, queueNextItem]);
 
   const prevVideoPath = useMemo(() => {
     if (!prevVideo) return null;
     const base = `/watch/${encodeURIComponent(prevVideo.videoId)}`;
     if (queuePrevItem && prevVideo.videoId === queuePrevItem.videoId) return base;
-    if (!normalizedGroupId || !contextPrevVideo) return base;
+    if (!groupContextQuery || !contextPrevVideo) return base;
     if (prevVideo.videoId !== contextPrevVideo.videoId) return base;
-    return `${base}?groupId=${encodeURIComponent(normalizedGroupId)}`;
-  }, [contextPrevVideo, normalizedGroupId, prevVideo, queuePrevItem]);
+    return `${base}?${groupContextQuery}`;
+  }, [contextPrevVideo, groupContextQuery, prevVideo, queuePrevItem]);
 
   useEffect(() => {
     setUpNextVisible(false);
@@ -1530,7 +1582,8 @@ export default function WatchClient({
             typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : null;
           setContextGroupName(name);
         }
-        setContextVideos(safeVideoItems(data));
+        const items = safeVideoItems(data);
+        setContextVideos(groupShuffleSeed === null ? items : shuffleWithSeed(items, groupShuffleSeed));
       } catch (e) {
         if ((e as Error).name !== "AbortError") {
           setContextError((e as Error).message || "Failed to load group context");
@@ -1541,7 +1594,7 @@ export default function WatchClient({
     })();
 
     return () => ac.abort();
-  }, [authHeader, normalizedGroupId]);
+  }, [authHeader, groupShuffleSeed, normalizedGroupId]);
 
   useEffect(() => {
     try {
@@ -3865,7 +3918,11 @@ export default function WatchClient({
                     <MoreVideoRow
                       key={v.videoId}
                       video={v}
-                      href={`/watch/${encodeURIComponent(v.videoId)}?groupId=${encodeURIComponent(normalizedGroupId)}`}
+                      href={
+                        groupContextQuery
+                          ? `/watch/${encodeURIComponent(v.videoId)}?${groupContextQuery}`
+                          : `/watch/${encodeURIComponent(v.videoId)}`
+                      }
                     />
                   ))}
                 </div>

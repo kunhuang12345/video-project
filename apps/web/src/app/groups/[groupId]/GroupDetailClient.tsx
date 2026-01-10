@@ -119,6 +119,9 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const [renameValue, setRenameValue] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
 
+  const [descriptionValue, setDescriptionValue] = useState("");
+  const [descriptionBusy, setDescriptionBusy] = useState(false);
+
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
@@ -132,6 +135,10 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     null,
   );
   const [coverBusyId, setCoverBusyId] = useState<string | null>(null);
+
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedById, setSelectedById] = useState<Record<string, boolean>>({});
+  const [bulkRemoveBusy, setBulkRemoveBusy] = useState(false);
 
   const ownerListHeaders = useMemo(
     () => (authHeader ? { Authorization: authHeader } : undefined),
@@ -184,6 +191,9 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
           setGroupName(mine.name);
           setRenameValue((prev) => (prev ? prev : mine.name));
         }
+        if (typeof mine?.description === "string") {
+          setDescriptionValue((prev) => (prev ? prev : mine.description ?? ""));
+        }
         if (mine?.visibility === "private" || mine?.visibility === "unlisted" || mine?.visibility === "public") {
           setVisibility(mine.visibility);
         } else {
@@ -201,6 +211,14 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
       setRenameValue(groupName);
     }
   }, [groupName, renameValue]);
+
+  useEffect(() => {
+    if (descriptionValue.trim()) return;
+    const mine = ownerGroup?.description;
+    if (typeof mine === "string" && mine.trim()) {
+      setDescriptionValue(mine);
+    }
+  }, [descriptionValue, ownerGroup?.description]);
 
   const ownerVideos = useHybridList<VideoListItem>({
     enabled: Boolean(authHeader && ownerGroup),
@@ -477,6 +495,98 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     return `${groupWatchBase}/${encodeURIComponent(playAllVideoId)}?${params.toString()}`;
   }, [groupId, groupWatchBase, playAllVideoId]);
 
+  const shuffleSeed = useCallback(() => {
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      return String(buf[0] ?? Date.now());
+    }
+    return String(Date.now());
+  }, []);
+
+  const onShufflePlay = useCallback(() => {
+    if (!playAllVideoId) return;
+    const params = new URLSearchParams();
+    params.set("groupId", groupId);
+    params.set("shuffle", "1");
+    params.set("seed", shuffleSeed());
+    router.push(`${groupWatchBase}/${encodeURIComponent(playAllVideoId)}?${params.toString()}`);
+  }, [groupId, groupWatchBase, playAllVideoId, router, shuffleSeed]);
+
+  const onSaveDescription = useCallback(async () => {
+    if (!authHeader) {
+      router.push(loginHref(groupPath));
+      return;
+    }
+    if (descriptionBusy) return;
+
+    const nextDescription = descriptionValue.trim();
+    if (nextDescription.length > 2000) {
+      toast({ variant: "error", title: "Description is too long." });
+      return;
+    }
+
+    setDescriptionBusy(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const res = await fetch(apiPath(`/v1/me/groups/${encodeURIComponent(groupId)}`), {
+        method: "PATCH",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({ description: nextDescription }),
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref(groupPath));
+        return;
+      }
+
+      if (!res.ok) throw new Error(`Save failed: ${res.status}`);
+
+      setOwnerGroup((prev) => (prev ? { ...prev, description: nextDescription } : prev));
+      toast({ variant: "success", title: "Description saved." });
+    } catch (e) {
+      toast({
+        variant: "error",
+        title: "Save failed.",
+        description: (e as Error).message || "Request failed",
+      });
+    } finally {
+      setDescriptionBusy(false);
+    }
+  }, [authHeader, descriptionBusy, descriptionValue, groupId, groupPath, router, toast]);
+
+  const selectedIds = useMemo(
+    () => Object.entries(selectedById).filter(([, v]) => v).map(([k]) => k),
+    [selectedById],
+  );
+
+  useEffect(() => {
+    if (!selectMode) return;
+    const allowed = new Set(ownerBaselineIds);
+    setSelectedById((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!v) continue;
+        if (!allowed.has(k)) continue;
+        next[k] = true;
+      }
+      return next;
+    });
+  }, [ownerBaselineIds, selectMode]);
+
+  useEffect(() => {
+    if (selectMode) return;
+    setSelectedById({});
+  }, [selectMode]);
+
   const onCopyVideoLink = useCallback(
     async (videoId: string) => {
       if (typeof window === "undefined") return;
@@ -585,6 +695,70 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     },
     [authHeader, groupId, groupPath, removeBusyId, router],
   );
+
+  const onBulkRemoveSelected = useCallback(async () => {
+    if (!authHeader) {
+      router.push(loginHref(groupPath));
+      return;
+    }
+    if (bulkRemoveBusy) return;
+    if (selectedIds.length === 0) return;
+
+    if (!confirm(`Remove ${selectedIds.length} video(s) from this playlist?`)) return;
+
+    setBulkRemoveBusy(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const results = await Promise.allSettled(
+        selectedIds.map(async (videoId) => {
+          const res = await fetch(
+            apiPath(
+              `/v1/me/groups/${encodeURIComponent(groupId)}/videos/${encodeURIComponent(videoId)}`,
+            ),
+            {
+              method: "DELETE",
+              headers: { accept: "application/json", Authorization: authHeader },
+            },
+          );
+
+          if (res.status === 401 || res.status === 403) {
+            throw new Error("UNAUTHORIZED");
+          }
+
+          if (!res.ok) throw new Error(`Remove failed: ${res.status}`);
+        }),
+      );
+
+      const unauthorized = results.some(
+        (r) => r.status === "rejected" && (r.reason as Error).message === "UNAUTHORIZED",
+      );
+      if (unauthorized) {
+        clearStoredAuthToken();
+        setToken(null);
+        router.replace(loginHref(groupPath));
+        return;
+      }
+
+      const failures = results.filter((r) => r.status === "rejected");
+      if (failures.length > 0) {
+        toast({
+          variant: "error",
+          title: "Some removals failed.",
+          description: `${selectedIds.length - failures.length} removed, ${failures.length} failed.`,
+        });
+      } else {
+        toast({ variant: "success", title: "Removed selected videos." });
+      }
+
+      setSelectedById({});
+      setOrderTouched(false);
+      setReloadNonce((n) => n + 1);
+    } finally {
+      setBulkRemoveBusy(false);
+    }
+  }, [authHeader, bulkRemoveBusy, groupId, groupPath, router, selectedIds, toast]);
 
   const onRename = useCallback(
     async (e: FormEvent<HTMLFormElement>) => {
@@ -732,6 +906,15 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
               Play all
             </Link>
           ) : null}
+          {playAllVideoId ? (
+            <button
+              type="button"
+              onClick={onShufflePlay}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Shuffle play
+            </button>
+          ) : null}
           <Link
             href="/groups"
             className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
@@ -783,6 +966,41 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
               Unlisted playlists do not appear in Browse groups; share the public link.
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {ownerGroup && canShare ? (
+        <div className="rounded-2xl border border-border bg-surface p-5">
+          <div className="text-sm font-semibold">Share preview</div>
+          <div className="mt-1 text-sm text-muted-foreground">
+            This is what people see when you share the public playlist link.
+          </div>
+          <div className="mt-4 grid gap-4 sm:grid-cols-[220px,1fr]">
+            <VideoCover thumbnailUrl={coverThumbnailOverride ?? ownerGroup.coverThumbnailUrl ?? null} />
+            <div className="min-w-0 space-y-2">
+              <div className="text-base font-semibold">{groupName ?? ownerGroup.name}</div>
+              <div className="text-sm text-muted-foreground">
+                {(ownerGroup.description ?? "").trim() || "No description yet."}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onCopyPublicLink()}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  Copy public link
+                </button>
+                {publicHref ? (
+                  <Link
+                    href={publicHref}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  >
+                    View public page
+                  </Link>
+                ) : null}
+              </div>
+            </div>
+          </div>
         </div>
       ) : null}
 
@@ -873,6 +1091,32 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
                 {renameBusy ? "Saving…" : "Save name"}
               </button>
             </form>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="text-sm font-medium">Playlist description</div>
+                <div className="text-xs text-muted-foreground">
+                  {descriptionValue.trim().length}/2000
+                </div>
+              </div>
+              <textarea
+                value={descriptionValue}
+                onChange={(e) => setDescriptionValue(e.target.value)}
+                placeholder="What’s this playlist about? (shown on the public page)"
+                className={cx(ui.control.base, "min-h-24")}
+                disabled={descriptionBusy || deleteBusy}
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void onSaveDescription()}
+                  disabled={descriptionBusy || deleteBusy}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                >
+                  {descriptionBusy ? "Saving…" : "Save description"}
+                </button>
+              </div>
+            </div>
 
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div className="text-sm text-muted-foreground">
@@ -1096,34 +1340,125 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-                {ownerOrderedVideos.map((v) => (
-                  <div key={v.videoId} className="space-y-2">
-                    <VideoCard
-                      video={v}
-                      href={`${groupWatchBase}/${encodeURIComponent(v.videoId)}?groupId=${encodeURIComponent(groupId)}`}
-                      showStatus
-                    />
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void onCopyVideoLink(v.videoId)}
-                        disabled={copyBusyId === v.videoId}
-                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs, "flex-1")}
-                      >
-                        {copyBusyId === v.videoId ? "Copying…" : "Copy link"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onRemove(v.videoId)}
-                        disabled={removeBusyId === v.videoId}
-                        className={cx(ui.button.base, ui.button.destructive, ui.button.xs, "flex-1")}
-                      >
-                        {removeBusyId === v.videoId ? "Removing…" : "Remove"}
-                      </button>
-                    </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="text-sm font-semibold">Playlist videos</div>
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    {selectMode ? `${selectedIds.length} selected` : "Click a video to play it in context."}
                   </div>
-                ))}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectMode((v) => !v)}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    disabled={bulkRemoveBusy}
+                  >
+                    {selectMode ? "Done" : "Select"}
+                  </button>
+                  {selectMode ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedById(
+                            ownerOrderedVideos.reduce<Record<string, boolean>>((acc, v) => {
+                              acc[v.videoId] = true;
+                              return acc;
+                            }, {}),
+                          )
+                        }
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                        disabled={bulkRemoveBusy || ownerOrderedVideos.length === 0}
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedById({})}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                        disabled={bulkRemoveBusy || selectedIds.length === 0}
+                      >
+                        Clear
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onBulkRemoveSelected()}
+                        className={cx(ui.button.base, ui.button.destructive, ui.button.sm)}
+                        disabled={bulkRemoveBusy || selectedIds.length === 0}
+                      >
+                        {bulkRemoveBusy ? "Removing…" : "Remove selected"}
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                {ownerOrderedVideos.map((v) => {
+                  const checked = Boolean(selectedById[v.videoId]);
+                  const watchHref = `${groupWatchBase}/${encodeURIComponent(v.videoId)}?groupId=${encodeURIComponent(groupId)}`;
+                  return (
+                    <div key={v.videoId} className="space-y-2">
+                      <div className="relative">
+                        <VideoCard video={v} href={watchHref} showStatus />
+                        {selectMode ? (
+                          <label
+                            className={cx(
+                              "absolute left-3 top-3 z-30 inline-flex items-center gap-2 rounded-full border border-border bg-surface px-2 py-1 text-xs",
+                              bulkRemoveBusy ? "opacity-70" : "cursor-pointer",
+                            )}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={bulkRemoveBusy}
+                              className={ui.control.checkbox}
+                              onChange={(e) =>
+                                setSelectedById((prev) => ({
+                                  ...prev,
+                                  [v.videoId]: e.target.checked,
+                                }))
+                              }
+                              aria-label={`Select ${v.title || v.videoId}`}
+                            />
+                            <span className="text-muted-foreground">
+                              {checked ? "Selected" : "Select"}
+                            </span>
+                          </label>
+                        ) : null}
+                      </div>
+
+                      {!selectMode ? (
+                        <div className="flex flex-wrap gap-2">
+                          <Link
+                            href={watchHref}
+                            className={cx(ui.button.base, ui.button.secondary, ui.button.xs, "flex-1")}
+                          >
+                            Play all from here
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => void onCopyVideoLink(v.videoId)}
+                            disabled={copyBusyId === v.videoId}
+                            className={cx(ui.button.base, ui.button.secondary, ui.button.xs, "flex-1")}
+                          >
+                            {copyBusyId === v.videoId ? "Copying…" : "Copy link"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemove(v.videoId)}
+                            disabled={removeBusyId === v.videoId}
+                            className={cx(ui.button.base, ui.button.destructive, ui.button.xs, "flex-1")}
+                          >
+                            {removeBusyId === v.videoId ? "Removing…" : "Remove"}
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
 
               {ownerVideos.hasMore ? (
