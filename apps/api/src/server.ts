@@ -389,11 +389,13 @@ export function buildServer(deps: AppDeps) {
   app.get("/v1/auth/me", async (req, reply) => {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
     if (!user) return;
+    const historyPaused = await historyPausedForUser(user.userId);
     return reply.code(200).send({
       userId: user.userId,
       email: user.email,
       isAdmin: user.isAdmin,
-      user: { userId: user.userId, email: user.email, isAdmin: user.isAdmin }
+      historyPaused,
+      user: { userId: user.userId, email: user.email, isAdmin: user.isAdmin, historyPaused }
     });
   });
 
@@ -1163,6 +1165,194 @@ export function buildServer(deps: AppDeps) {
       })
     );
     return reply.code(200).send({ items });
+  });
+
+  // Iter-6 (F076/F077/F078): history list + controls + watched state actions
+  const meHistoryQuerySchema = z
+    .object({
+      limit: z.coerce.number().int().positive().optional(),
+      cursor: z.string().min(1).optional(),
+      q: z.string().trim().min(1).max(200).optional()
+    })
+    .passthrough();
+
+  const historyWriteBodySchema = z
+    .object({
+      watchedAt: z.string().datetime().optional(),
+      positionSeconds: z.coerce.number().int().nonnegative().optional()
+    })
+    .passthrough();
+
+  async function historyPausedForUser(userId: string): Promise<boolean> {
+    const { rows } = await deps.pool.query<{ history_paused: boolean }>(
+      `SELECT history_paused FROM users WHERE id = $1 LIMIT 1`,
+      [userId]
+    );
+    return Boolean(rows[0]?.history_paused);
+  }
+
+  app.get("/v1/me/history", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const query = meHistoryQuerySchema.parse(req.query ?? {});
+    const q = query.q?.trim();
+    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+
+    let cursorCreatedAt: string | null = null;
+    let cursorId: string | null = null;
+    if (query.cursor) {
+      const decoded = (() => {
+        try {
+          return decodeCursor(query.cursor);
+        } catch {
+          return null;
+        }
+      })();
+      if (!decoded || decoded.t !== "history_me" || decoded.userId !== user.userId || decoded.q !== (q ?? undefined)) {
+        badCursor(reply);
+        return;
+      }
+      cursorCreatedAt = decoded.createdAt;
+      cursorId = decoded.id;
+    }
+
+    const params: Array<string | number> = [user.userId];
+    let innerWhere = `WHERE h.user_id = $1`;
+    if (q) {
+      params.push(`%${q}%`);
+      innerWhere += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+    }
+
+    let outerWhere = "";
+    if (cursorCreatedAt && cursorId) {
+      params.push(cursorCreatedAt, cursorId);
+      outerWhere = `WHERE (watched_at, id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+    }
+    params.push(limit);
+
+    const { rows } = await deps.pool.query<VideoListRow & { watched_at: Date; position_seconds: number | null }>(
+      `
+        WITH latest AS (
+          SELECT DISTINCT ON (h.video_id)
+                 v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+                 COALESCE(lc.like_count, 0)::int AS like_count,
+                 h.watched_at,
+                 h.position_seconds,
+                 t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+                 COALESCE(vt.tags, '{}') as tags,
+                 u.id as creator_user_id,
+                 u.display_name as creator_display_name,
+                 u.avatar_bucket as creator_avatar_bucket,
+                 u.avatar_object_key as creator_avatar_object_key,
+                 u.avatar_content_type as creator_avatar_content_type
+          FROM watch_history_events h
+          JOIN videos v ON v.id = h.video_id AND v.status = 'published' AND v.hidden_at IS NULL
+          LEFT JOIN video_thumbnails t ON t.video_id = v.id
+          LEFT JOIN LATERAL (
+            SELECT array_agg(tag ORDER BY tag) AS tags
+            FROM video_tags vt
+            WHERE vt.video_id = v.id
+          ) vt ON TRUE
+          LEFT JOIN LATERAL (
+            SELECT COUNT(*) AS like_count
+            FROM video_likes vl
+            WHERE vl.video_id = v.id
+          ) lc ON TRUE
+          LEFT JOIN users u ON u.id = v.created_by_user_id
+          ${innerWhere}
+          ORDER BY h.video_id, h.watched_at DESC, h.id DESC
+        )
+        SELECT *
+        FROM latest
+        ${outerWhere}
+        ORDER BY watched_at DESC, id DESC
+        LIMIT $${params.length} + 1
+      `,
+      params
+    );
+
+    const page = rows.slice(0, limit);
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
+      ? encodeCursor({
+          v: 1,
+          t: "history_me",
+          createdAt: last.watched_at.toISOString(),
+          id: last.id,
+          q: q ?? undefined,
+          userId: user.userId
+        })
+      : null;
+
+    const items = await Promise.all(
+      page.map(async (r) => ({
+        video: await buildVideoListItem(r),
+        watchedAt: r.watched_at.toISOString(),
+        positionSeconds: r.position_seconds ?? undefined
+      }))
+    );
+
+    return reply.code(200).send({ items, nextCursor });
+  });
+
+  app.put("/v1/me/history/pause", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    await deps.pool.query(`UPDATE users SET history_paused = true, updated_at = now() WHERE id = $1`, [user.userId]);
+    return reply.code(204).send();
+  });
+
+  app.delete("/v1/me/history/pause", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    await deps.pool.query(`UPDATE users SET history_paused = false, updated_at = now() WHERE id = $1`, [user.userId]);
+    return reply.code(204).send();
+  });
+
+  app.put("/v1/me/history/:videoId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { videoId } = videoIdParamsSchema.parse(req.params);
+    const body = historyWriteBodySchema.parse(req.body ?? {});
+
+    const { rowCount: exists } = await deps.pool.query(
+      `SELECT 1 FROM videos WHERE id = $1 AND status = 'published' AND hidden_at IS NULL LIMIT 1`,
+      [videoId]
+    );
+    if (!exists) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    if (await historyPausedForUser(user.userId)) return reply.code(204).send();
+
+    await deps.pool.query(
+      `
+        INSERT INTO watch_history_events (id, user_id, video_id, watched_at, position_seconds)
+        VALUES ($1, $2, $3, $4::timestamptz, $5)
+      `,
+      [randomUUID(), user.userId, videoId, body.watchedAt ?? new Date().toISOString(), body.positionSeconds ?? null]
+    );
+
+    return reply.code(204).send();
+  });
+
+  app.delete("/v1/me/history/:videoId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    const { videoId } = videoIdParamsSchema.parse(req.params);
+    await deps.pool.query(`DELETE FROM watch_history_events WHERE user_id = $1 AND video_id = $2`, [user.userId, videoId]);
+    return reply.code(204).send();
+  });
+
+  app.delete("/v1/me/history", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+
+    await deps.pool.query(`DELETE FROM watch_history_events WHERE user_id = $1`, [user.userId]);
+    return reply.code(204).send();
   });
 
   // Iter-5 (F061/F063): likes (video like/unlike + liked list)
