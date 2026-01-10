@@ -2783,8 +2783,7 @@ if [ "${EXPECT_ITER8_UPDATES_SEED}" = "1" ]; then
   sleep 2
 
   notifs_before_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/notifications?limit=5")"
-  notifs_before_compact="$(printf '%s' "${notifs_before_json}" | tr -d '\n\r\t ')"
-  if ! printf '%s' "${notifs_before_compact}" | grep -q '"items":\\[\\]'; then
+  if ! printf '%s' "${notifs_before_json}" | grep -Eq '"items"[[:space:]]*:[[:space:]]*\\[\\]'; then
     echo "❌ iter8 updates seed: expected notifications list to be empty after mark-all-seen" >&2
     echo "${notifs_before_json}" >&2
     exit 1
@@ -2795,8 +2794,7 @@ if [ "${EXPECT_ITER8_UPDATES_SEED}" = "1" ]; then
   tries=0
   while true; do
     notifs_after_json="$(curl -fsS -H "${auth_header}" "${API_BASE_URL}/v1/me/notifications?limit=5")"
-    notifs_after_compact="$(printf '%s' "${notifs_after_json}" | tr -d '\n\r\t ')"
-    if ! printf '%s' "${notifs_after_compact}" | grep -q '"items":\\[\\]'; then
+    if ! printf '%s' "${notifs_after_json}" | grep -Eq '"items"[[:space:]]*:[[:space:]]*\\[\\]'; then
       break
     fi
     tries=$((tries + 1))
