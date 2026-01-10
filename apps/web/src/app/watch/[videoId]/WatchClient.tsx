@@ -3221,6 +3221,7 @@ export default function WatchClient({
                 <div
                   className={[
                     "absolute right-0 top-[calc(100%+0.5rem)] z-30 w-64 overflow-hidden rounded-2xl border border-border bg-surface shadow-lg",
+                    "max-h-[70vh] overflow-y-auto overscroll-contain",
                     "p-2",
                   ].join(" ")}
                   role="menu"
@@ -3273,6 +3274,7 @@ export default function WatchClient({
                 <div
                   className={[
                     "absolute right-0 top-[calc(100%+0.5rem)] z-30 w-72 overflow-hidden rounded-2xl border border-border bg-surface shadow-lg",
+                    "max-h-[70vh] overflow-y-auto overscroll-contain",
                     "p-2",
                   ].join(" ")}
                   role="menu"
