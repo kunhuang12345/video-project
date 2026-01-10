@@ -1966,13 +1966,16 @@ export function buildServer(deps: AppDeps) {
     }
     params.push(limit);
 
-    const { rows } = await deps.pool.query<VideoListRow>(
-      `
-        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-               COALESCE(lc.like_count, 0)::int AS like_count,
-               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-               COALESCE(vt.tags, '{}') as tags,
-               u.id as creator_user_id,
+	    const { rows } = await deps.pool.query<
+	      VideoListRow & { publish_request_status: string; publish_requested_at: Date | null }
+	    >(
+	      `
+				        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+				               v.publish_request_status, v.publish_requested_at,
+				               COALESCE(lc.like_count, 0)::int AS like_count,
+				               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+				               COALESCE(vt.tags, '{}') as tags,
+				               u.id as creator_user_id,
                u.display_name as creator_display_name,
                u.avatar_bucket as creator_avatar_bucket,
                u.avatar_object_key as creator_avatar_object_key,
@@ -2071,13 +2074,16 @@ export function buildServer(deps: AppDeps) {
     }
     params.push(limit);
 
-    const { rows } = await deps.pool.query<VideoListRow>(
-      `
-        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-               COALESCE(lc.like_count, 0)::int AS like_count,
-               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-               COALESCE(vt.tags, '{}') as tags,
-               u.id as creator_user_id,
+	    const { rows } = await deps.pool.query<
+	      VideoListRow & { publish_request_status: string; publish_requested_at: Date | null }
+	    >(
+	      `
+				        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+				               v.publish_request_status, v.publish_requested_at,
+				               COALESCE(lc.like_count, 0)::int AS like_count,
+				               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+				               COALESCE(vt.tags, '{}') as tags,
+				               u.id as creator_user_id,
                u.display_name as creator_display_name,
                u.avatar_bucket as creator_avatar_bucket,
                u.avatar_object_key as creator_avatar_object_key,
@@ -2458,13 +2464,16 @@ export function buildServer(deps: AppDeps) {
 	    }
 	    params.push(limit);
 
-    const { rows } = await deps.pool.query<VideoListRow>(
-      `
-			        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-			               COALESCE(lc.like_count, 0)::int AS like_count,
-			               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-			               COALESCE(vt.tags, '{}') as tags,
-			               u.id as creator_user_id,
+	    const { rows } = await deps.pool.query<
+	      VideoListRow & { publish_request_status: string; publish_requested_at: Date | null }
+	    >(
+	      `
+				        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+				               v.publish_request_status, v.publish_requested_at,
+				               COALESCE(lc.like_count, 0)::int AS like_count,
+				               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+				               COALESCE(vt.tags, '{}') as tags,
+				               u.id as creator_user_id,
 			               u.display_name as creator_display_name,
 			               u.avatar_bucket as creator_avatar_bucket,
 			               u.avatar_object_key as creator_avatar_object_key,
@@ -2524,12 +2533,17 @@ export function buildServer(deps: AppDeps) {
 	        tagsByVideoId.set(row.video_id, Array.isArray(row.tags) ? row.tags : []);
 	      }
 	    }
-
-	    const baseItems = await Promise.all(page.map((r) => buildVideoListItem(r)));
-	    const items = baseItems.map((it) => ({ ...it, tags: tagsByVideoId.get(it.videoId) ?? [] }));
-
-	    return { items, videos: items, nextCursor };
-	  });
+	
+		    const baseItems = await Promise.all(page.map((r) => buildVideoListItem(r)));
+		    const items = baseItems.map((it, idx) => ({
+		      ...it,
+		      tags: tagsByVideoId.get(it.videoId) ?? [],
+		      publishRequestStatus: page[idx].publish_request_status,
+		      publishRequestedAt: page[idx].publish_requested_at
+		    }));
+	
+		    return { items, videos: items, nextCursor };
+		  });
 
   // P2 (Watch): reverse-lookup group memberships for a video (owner-only; admin override optional).
 	  app.get("/v1/me/videos/:videoId/groups", async (req, reply) => {
@@ -4350,13 +4364,16 @@ export function buildServer(deps: AppDeps) {
 	    }
 	    params.push(limit);
 
-	    const { rows } = await deps.pool.query<VideoListRow & { hidden_at: Date | null }>(
-	      `
-	        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
-                 COALESCE(lc.like_count, 0)::int AS like_count,
-                 v.hidden_at,
-	               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
-	               COALESCE(vt.tags, '{}') as tags,
+		    const { rows } = await deps.pool.query<
+		      VideoListRow & { hidden_at: Date | null; publish_request_status: string; publish_requested_at: Date | null }
+		    >(
+		      `
+		        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+	                 v.publish_request_status, v.publish_requested_at,
+	                 COALESCE(lc.like_count, 0)::int AS like_count,
+	                 v.hidden_at,
+		               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+		               COALESCE(vt.tags, '{}') as tags,
                u.id as creator_user_id,
 	               u.display_name as creator_display_name,
 	               u.avatar_bucket as creator_avatar_bucket,
@@ -4402,11 +4419,16 @@ export function buildServer(deps: AppDeps) {
 	        })
 	      : null;
 
-	    const baseItems = await Promise.all(page.map((r) => buildVideoListItem(r)));
-      const items = baseItems.map((it, idx) => ({ ...it, hiddenAt: page[idx].hidden_at ? page[idx].hidden_at.toISOString() : null }));
-
-	    return { items, videos: items, nextCursor };
-	  });
+		    const baseItems = await Promise.all(page.map((r) => buildVideoListItem(r)));
+	      const items = baseItems.map((it, idx) => ({
+	        ...it,
+	        hiddenAt: page[idx].hidden_at ? page[idx].hidden_at.toISOString() : null,
+	        publishRequestStatus: page[idx].publish_request_status,
+	        publishRequestedAt: page[idx].publish_requested_at
+	      }));
+	
+		    return { items, videos: items, nextCursor };
+		  });
 
 		  app.get("/v1/videos/:videoId", async (req, reply) => {
 		    const { videoId } = videoIdParamsSchema.parse(req.params);
