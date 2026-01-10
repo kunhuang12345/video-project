@@ -3998,6 +3998,7 @@ export function buildServer(deps: AppDeps) {
 			      limit: z.coerce.number().int().positive().optional(),
 		      cursor: z.string().min(1).optional(),
 	      status: z.enum(["all", "uploading", "ready", "published"]).optional(),
+        moderation: z.enum(["all", "hidden"]).optional(),
 	      q: z.string().trim().min(1).max(200).optional(),
 	      sort: z.enum(["new", "views"]).optional()
 	    })
@@ -4009,6 +4010,7 @@ export function buildServer(deps: AppDeps) {
 	    const query = adminVideosQuerySchema.parse(req.query ?? {});
 	    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
 	    const status = query.status ?? "all";
+      const moderation = query.moderation ?? "all";
 	    const q = query.q?.trim();
 	    const sort = query.sort ?? "new";
 
@@ -4029,6 +4031,7 @@ export function buildServer(deps: AppDeps) {
 	        !decoded ||
 	        decoded.t !== "videos_admin" ||
 	        decoded.status !== status ||
+          (decoded.moderation ?? "all") !== moderation ||
 	        decoded.q !== (q ?? undefined) ||
 	        (cursorSort ?? "new") !== sort
 	      ) {
@@ -4061,6 +4064,9 @@ export function buildServer(deps: AppDeps) {
       where += where
         ? ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`
         : `WHERE (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+    }
+    if (moderation === "hidden") {
+      where += where ? ` AND v.hidden_at IS NOT NULL` : `WHERE v.hidden_at IS NOT NULL`;
     }
 	    if (cursorCreatedAt && cursorId) {
 	      if (sort === "views") {
@@ -4128,6 +4134,7 @@ export function buildServer(deps: AppDeps) {
 	          sort,
 	          viewCount: sort === "views" ? last.view_count : undefined,
 	          status,
+            moderation: moderation === "all" ? undefined : moderation,
 	          q: q ?? undefined
 	        })
 	      : null;
