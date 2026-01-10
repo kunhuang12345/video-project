@@ -2377,25 +2377,29 @@ export function buildServer(deps: AppDeps) {
 	    })
 	    .passthrough();
 
-	  const meVideosQuerySchema = z
-	    .object({
-	      limit: z.coerce.number().int().positive().optional(),
-	      cursor: z.string().min(1).optional(),
-	      status: z.enum(["all", "uploading", "ready", "published"]).optional(),
-	      q: z.string().trim().min(1).max(200).optional(),
-	      sort: z.enum(["new", "views"]).optional()
-	    })
-	    .passthrough();
+		  const meVideosQuerySchema = z
+		    .object({
+		      limit: z.coerce.number().int().positive().optional(),
+		      cursor: z.string().min(1).optional(),
+		      status: z.enum(["all", "uploading", "ready", "published"]).optional(),
+		      publishRequestStatus: z
+		        .enum(["any", "publish_requested", "unpublish_requested", "rejected"])
+		        .optional(),
+		      q: z.string().trim().min(1).max(200).optional(),
+		      sort: z.enum(["new", "views"]).optional()
+		    })
+		    .passthrough();
 
   app.get("/v1/me/videos", async (req, reply) => {
     const user = await requireUser(req.headers as Record<string, unknown>, reply);
     if (!user) return;
 
 	    const query = meVideosQuerySchema.parse(req.query ?? {});
-	    const q = query.q?.trim();
-	    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
-	    const status = query.status ?? "all";
-	    const sort = query.sort ?? "new";
+		    const q = query.q?.trim();
+		    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+		    const status = query.status ?? "all";
+		    const publishRequestStatus = query.publishRequestStatus ?? null;
+		    const sort = query.sort ?? "new";
 
 	    let cursorCreatedAt: string | null = null;
 	    let cursorId: string | null = null;
@@ -2408,22 +2412,27 @@ export function buildServer(deps: AppDeps) {
 	          return null;
 	        }
 	      })();
-	      const cursorStatus =
-	        decoded && typeof decoded === "object" && "status" in decoded
-	          ? (decoded as { status?: unknown }).status
-	          : undefined;
-	      const cursorSort =
-	        decoded && typeof decoded === "object" && "sort" in decoded ? (decoded as { sort?: unknown }).sort : undefined;
-	      if (
-	        !decoded ||
-	        decoded.t !== "videos_me" ||
-	        (cursorStatus ?? "all") !== status ||
-	        decoded.q !== (q ?? undefined) ||
-	        (cursorSort ?? "new") !== sort
-	      ) {
-	        badCursor(reply);
-	        return;
-	      }
+		      const cursorStatus =
+		        decoded && typeof decoded === "object" && "status" in decoded
+		          ? (decoded as { status?: unknown }).status
+		          : undefined;
+		      const cursorPublishRequestStatus =
+		        decoded && typeof decoded === "object" && "publishRequestStatus" in decoded
+		          ? (decoded as { publishRequestStatus?: unknown }).publishRequestStatus
+		          : undefined;
+		      const cursorSort =
+		        decoded && typeof decoded === "object" && "sort" in decoded ? (decoded as { sort?: unknown }).sort : undefined;
+		      if (
+		        !decoded ||
+		        decoded.t !== "videos_me" ||
+		        (cursorStatus ?? "all") !== status ||
+		        (cursorPublishRequestStatus ?? undefined) !== (publishRequestStatus ?? undefined) ||
+		        decoded.q !== (q ?? undefined) ||
+		        (cursorSort ?? "new") !== sort
+		      ) {
+		        badCursor(reply);
+		        return;
+		      }
 	      cursorCreatedAt = decoded.createdAt;
 	      cursorId = decoded.id;
 	      if (sort === "views") {
@@ -2439,16 +2448,24 @@ export function buildServer(deps: AppDeps) {
 	      }
 	    }
 
-	    const params: Array<string | number> = [user.userId];
-	    let where = `WHERE v.created_by_user_id = $1`;
-    if (status !== "all") {
-      params.push(status);
-      where += ` AND v.status = $${params.length}`;
-    }
-    if (q) {
-      params.push(`%${q}%`);
-      where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
-    }
+		    const params: Array<string | number> = [user.userId];
+		    let where = `WHERE v.created_by_user_id = $1`;
+	    if (status !== "all") {
+	      params.push(status);
+	      where += ` AND v.status = $${params.length}`;
+	    }
+	    if (publishRequestStatus) {
+	      if (publishRequestStatus === "any") {
+	        where += ` AND v.publish_request_status <> 'none'`;
+	      } else {
+	        params.push(publishRequestStatus);
+	        where += ` AND v.publish_request_status = $${params.length}::text`;
+	      }
+	    }
+	    if (q) {
+	      params.push(`%${q}%`);
+	      where += ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+	    }
 	    if (cursorCreatedAt && cursorId) {
 	      if (sort === "views") {
 	        if (cursorViewCount === null) {
@@ -2504,18 +2521,19 @@ export function buildServer(deps: AppDeps) {
 
 	    const page = rows.slice(0, limit);
 	    const last = rows.length > limit ? page[page.length - 1] : null;
-	    const nextCursor = last
-	      ? encodeCursor({
-	          v: 1,
-	          t: "videos_me",
-	          createdAt: last.created_at.toISOString(),
-	          id: last.id,
-	          sort,
-	          viewCount: sort === "views" ? last.view_count : undefined,
-	          status,
-	          q: q ?? undefined
-	        })
-	      : null;
+		    const nextCursor = last
+		      ? encodeCursor({
+		          v: 1,
+		          t: "videos_me",
+		          createdAt: last.created_at.toISOString(),
+		          id: last.id,
+		          sort,
+		          viewCount: sort === "views" ? last.view_count : undefined,
+		          status,
+		          publishRequestStatus: publishRequestStatus ?? undefined,
+		          q: q ?? undefined
+		        })
+		      : null;
 
 	    const videoIds = page.map((r) => r.id);
 	    const tagsByVideoId = new Map<string, string[]>();

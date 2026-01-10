@@ -21,6 +21,7 @@ export type CursorPayload = {
   q?: string;
   lastSeenAt?: string;
   status?: string;
+  publishRequestStatus?: "any" | "publish_requested" | "unpublish_requested" | "rejected";
   moderation?: "all" | "hidden";
   duration?: "short" | "medium" | "long";
   uploaded?: "today" | "week" | "month" | "year";
@@ -45,6 +46,7 @@ const cursorSchema = z.object({
   q: z.string().optional(),
   lastSeenAt: z.string().datetime().optional(),
   status: z.string().optional(),
+  publishRequestStatus: z.enum(["any", "publish_requested", "unpublish_requested", "rejected"]).optional(),
   moderation: z.enum(["all", "hidden"]).optional(),
   duration: z.enum(["short", "medium", "long"]).optional(),
   uploaded: z.enum(["today", "week", "month", "year"]).optional(),
