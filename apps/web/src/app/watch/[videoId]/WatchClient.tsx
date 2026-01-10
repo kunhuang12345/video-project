@@ -5307,7 +5307,7 @@ export default function WatchClient({
                         <div className="text-xs text-muted-foreground">
                           Time:{" "}
                           <span className="text-foreground">
-                            {formatIsoFromSeconds(shareTimeSeconds)}
+                            {formatSeconds(shareTimeSeconds)}
                           </span>
                         </div>
                         <div className="flex flex-1 gap-2">
