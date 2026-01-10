@@ -10,6 +10,7 @@ const KEY_VOLUME = "vedio.player.volume.v1";
 const KEY_MUTED = "vedio.player.muted.v1";
 const KEY_LOOP = "vedio.player.loop.v1";
 const KEY_AUDIO_ONLY = "vedio.player.audioOnly.v1";
+const AUDIO_ONLY_EVENT = "vedio.player.audioOnlyChange";
 
 const UPDATE_THROTTLE_MS = 250;
 const DOUBLE_CLICK_DELAY_MS = 220;
@@ -252,6 +253,10 @@ export default function VideoPlayer(props: VideoPlayerProps) {
   const [audioOnly, setAudioOnly] = useState(() =>
     safeBoolFromStorage(KEY_AUDIO_ONLY, false),
   );
+  const audioOnlyRef = useRef(audioOnly);
+  useEffect(() => {
+    audioOnlyRef.current = audioOnly;
+  }, [audioOnly]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -348,10 +353,39 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     if (typeof window === "undefined") return;
     try {
       localStorage.setItem(KEY_AUDIO_ONLY, audioOnly ? "1" : "0");
+      window.dispatchEvent(
+        new CustomEvent(AUDIO_ONLY_EVENT, { detail: { enabled: audioOnly } }),
+      );
     } catch {
       // ignore
     }
   }, [audioOnly]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const read = () => safeBoolFromStorage(KEY_AUDIO_ONLY, false);
+
+    const apply = () => {
+      const next = read();
+      if (next === audioOnlyRef.current) return;
+      setAudioOnly(next);
+    };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== KEY_AUDIO_ONLY) return;
+      apply();
+    };
+
+    const onAudioOnlyChange = () => apply();
+
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(AUDIO_ONLY_EVENT, onAudioOnlyChange);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(AUDIO_ONLY_EVENT, onAudioOnlyChange);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

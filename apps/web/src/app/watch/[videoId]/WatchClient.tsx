@@ -74,6 +74,8 @@ type AutoplayState = "idle" | "playing" | "muted" | "blocked";
 const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const PLAYBACK_RATE_STORAGE_KEY = "vedio.playbackRate";
 const VIEWER_ID_STORAGE_KEY = "vedio.viewerId";
+const AUDIO_ONLY_STORAGE_KEY = "vedio.player.audioOnly.v1";
+const AUDIO_ONLY_EVENT = "vedio.player.audioOnlyChange";
 const THEATRE_MODE_STORAGE_KEY = "vedio.watch.theatreMode.v1";
 const AMBIENT_MODE_STORAGE_KEY = "vedio.watch.ambientMode.v1";
 const CAPTIONS_ENABLED_STORAGE_KEY = "vedio.watch.cc.enabled.v1";
@@ -544,6 +546,55 @@ export default function WatchClient({
 
   const theatreEnabled = isDesktop && theatreMode;
   const ambientEnabled = isDesktop && ambientMode;
+
+  const [audioOnlyMode, setAudioOnlyMode] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem(AUDIO_ONLY_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const apply = () => {
+      try {
+        setAudioOnlyMode(localStorage.getItem(AUDIO_ONLY_STORAGE_KEY) === "1");
+      } catch {
+        // ignore
+      }
+    };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== AUDIO_ONLY_STORAGE_KEY) return;
+      apply();
+    };
+
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(AUDIO_ONLY_EVENT, apply);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(AUDIO_ONLY_EVENT, apply);
+    };
+  }, []);
+
+  const toggleAudioOnlyMode = useCallback(() => {
+    const next = !audioOnlyMode;
+    setAudioOnlyMode(next);
+    try {
+      localStorage.setItem(AUDIO_ONLY_STORAGE_KEY, next ? "1" : "0");
+      window.dispatchEvent(new CustomEvent(AUDIO_ONLY_EVENT, { detail: { enabled: next } }));
+    } catch {
+      // ignore
+    }
+    toast({
+      variant: "info",
+      title: next ? "Audio-only enabled." : "Audio-only disabled.",
+      description: next ? "Video is hidden but audio continues." : "Video is visible again.",
+      durationMs: 2500,
+    });
+  }, [audioOnlyMode, toast]);
 
   const normalizedGroupId = useMemo(() => {
     const trimmed = (groupId ?? "").trim();
@@ -2993,6 +3044,14 @@ export default function WatchClient({
                 {ambientEnabled ? "Ambient on" : "Ambient off"}
               </button>
             ) : null}
+            <button
+              type="button"
+              onClick={toggleAudioOnlyMode}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="Audio-only"
+            >
+              {audioOnlyMode ? "Audio-only on" : "Audio-only off"}
+            </button>
             <button
               type="button"
               onClick={() => setClipOpen((v) => !v)}
