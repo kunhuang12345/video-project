@@ -21,6 +21,7 @@ import StudioChaptersEditor from "./StudioChaptersEditor";
 
 type StatusFilter = "all" | "uploading" | "ready" | "published";
 type StudioSort = "new" | "views" | "likes";
+type PublishRequestFilter = "all" | "any" | "publish_requested" | "unpublish_requested" | "rejected";
 
 const PAGE_SIZE = 24;
 const MAX_LIMIT = 200;
@@ -60,6 +61,27 @@ function statusBadgeClass(status: string): string {
   if (status === "ready") return "border-border bg-surface-2 text-muted-foreground";
   if (status === "uploading") return "border-sky-500/30 bg-sky-500/10 text-sky-200";
   return "border-border bg-surface-2 text-muted-foreground";
+}
+
+function requestBadgeClass(status: string): string {
+  const raw = status.trim().toLowerCase();
+  if (!raw) return "border-border bg-surface-2 text-muted-foreground";
+  if (raw.includes("reject")) return "border-red-500/30 bg-red-500/10 text-red-200";
+  if (raw.includes("unpublish")) return "border-amber-500/30 bg-amber-500/10 text-amber-200";
+  if (raw.includes("publish")) return "border-accent/40 bg-accent/10 text-foreground";
+  if (raw.includes("approve")) return "border-emerald-500/30 bg-emerald-500/10 text-emerald-200";
+  return "border-border bg-surface-2 text-muted-foreground";
+}
+
+function toRequestLabel(status: string): string {
+  const raw = status.trim().toLowerCase();
+  if (!raw) return "Request: —";
+  if (raw.includes("reject")) return "Request: rejected";
+  if (raw.includes("unpublish")) return "Request: unpublish";
+  if (raw.includes("publish")) return "Request: publish";
+  if (raw.includes("approve")) return "Request: approved";
+  if (raw.includes("pending")) return "Request: pending";
+  return `Request: ${raw}`;
 }
 
 function buildQueryString(params: Record<string, string | null | undefined>) {
@@ -154,6 +176,15 @@ export default function StudioClient() {
   const sort: StudioSort = sortParam === "views" || sortParam === "likes" ? sortParam : "new";
   const apiSort: Exclude<StudioSort, "likes"> = sort === "likes" ? "new" : sort;
 
+  const requestParam = (searchParams.get("publishRequestStatus") ?? "all").trim().toLowerCase();
+  const publishRequestStatus: PublishRequestFilter =
+    requestParam === "any" ||
+    requestParam === "publish_requested" ||
+    requestParam === "unpublish_requested" ||
+    requestParam === "rejected"
+      ? requestParam
+      : "all";
+
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
@@ -207,8 +238,9 @@ export default function StudioClient() {
     if (q) params.set("q", q);
     if (status !== "all") params.set("status", status);
     if (apiSort !== "new") params.set("sort", apiSort);
+    if (publishRequestStatus !== "all") params.set("publishRequestStatus", publishRequestStatus);
     return params.toString();
-  }, [apiSort, q, status]);
+  }, [apiSort, publishRequestStatus, q, status]);
 
   const onUnauthorized = useCallback(() => {
     clearStoredAuthToken();
@@ -285,7 +317,7 @@ export default function StudioClient() {
 
   const list = useHybridList<VideoListItem>({
     enabled: Boolean(authHeader),
-    key: `studio:${reloadNonce}:${q}:${status}:${sort}`,
+    key: `studio:${reloadNonce}:${q}:${status}:${sort}:${publishRequestStatus}`,
     endpoint: "/v1/me/videos",
     baseQuery,
     pageSize: PAGE_SIZE,
@@ -326,15 +358,21 @@ export default function StudioClient() {
     setError(null);
     setTagsOverrideById({});
     setDetailsOverrideById({});
-  }, [q, reloadNonce, sort, status]);
+  }, [publishRequestStatus, q, reloadNonce, sort, status]);
 
   const setUrlState = useCallback(
-    (next: { q: string; status: StatusFilter; sort: StudioSort }) => {
+    (next: {
+      q: string;
+      status: StatusFilter;
+      sort: StudioSort;
+      publishRequestStatus: PublishRequestFilter;
+    }) => {
       router.replace(
         `/studio${buildQueryString({
           q: next.q.trim() ? next.q.trim() : null,
           status: next.status !== "all" ? next.status : null,
           sort: next.sort !== "new" ? next.sort : null,
+          publishRequestStatus: next.publishRequestStatus !== "all" ? next.publishRequestStatus : null,
         })}`,
       );
     },
@@ -782,7 +820,7 @@ export default function StudioClient() {
             e.preventDefault();
             const el = e.currentTarget.querySelector("input");
             const value = el && "value" in el ? String(el.value ?? "") : "";
-            setUrlState({ q: value, status, sort });
+            setUrlState({ q: value, status, sort, publishRequestStatus });
           }}
           className="flex w-full max-w-xl items-center gap-2"
         >
@@ -808,7 +846,7 @@ export default function StudioClient() {
                 <button
                   key={t.key}
                   type="button"
-                  onClick={() => setUrlState({ q, status: t.key, sort })}
+                  onClick={() => setUrlState({ q, status: t.key, sort, publishRequestStatus })}
                   className={
                     active
                       ? cx(
@@ -831,7 +869,7 @@ export default function StudioClient() {
             onChange={(e) => {
               const raw = e.target.value;
               const next: StudioSort = raw === "views" || raw === "likes" ? raw : "new";
-              setUrlState({ q, status, sort: next });
+              setUrlState({ q, status, sort: next, publishRequestStatus });
             }}
             className={cx(ui.control.base, "h-10")}
             aria-label="Sort videos"
@@ -839,6 +877,25 @@ export default function StudioClient() {
             <option value="new">Newest</option>
             <option value="views">Most views</option>
             <option value="likes">Most likes</option>
+          </select>
+          <select
+            value={publishRequestStatus}
+            onChange={(e) => {
+              const raw = e.target.value;
+              const next: PublishRequestFilter =
+                raw === "any" || raw === "publish_requested" || raw === "unpublish_requested" || raw === "rejected"
+                  ? raw
+                  : "all";
+              setUrlState({ q, status, sort, publishRequestStatus: next });
+            }}
+            className={cx(ui.control.base, "h-10")}
+            aria-label="Filter publish requests"
+          >
+            <option value="all">All videos</option>
+            <option value="any">Requests: any</option>
+            <option value="publish_requested">Requests: publish</option>
+            <option value="unpublish_requested">Requests: unpublish</option>
+            <option value="rejected">Requests: rejected</option>
           </select>
         </div>
       </div>
@@ -1052,8 +1109,13 @@ export default function StudioClient() {
                       <span>{when}</span>
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         {showRequestStatus ? (
-                          <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-1 text-[10px] font-semibold text-foreground">
-                            Request: {requestStatusRaw}
+                          <span
+                            className={cx(
+                              "rounded-full border px-2 py-1 text-[10px] font-semibold",
+                              requestBadgeClass(requestStatusRaw),
+                            )}
+                          >
+                            {toRequestLabel(requestStatusRaw)}
                           </span>
                         ) : null}
                         <span
@@ -1066,6 +1128,13 @@ export default function StudioClient() {
                         </span>
                       </div>
                     </div>
+
+                    {showRequestStatus && requestStatusRaw.includes("reject") && v.publishRequestNote ? (
+                      <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-100">
+                        <span className="font-semibold">Rejected:</span>{" "}
+                        <span className="text-red-100/90">{v.publishRequestNote}</span>
+                      </div>
+                    ) : null}
 
                     <div className="flex flex-wrap gap-2 pt-1">
                       <Link
