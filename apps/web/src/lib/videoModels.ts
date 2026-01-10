@@ -7,6 +7,7 @@ export type VideoListItem = {
   createdAt?: string | null;
   publishRequestStatus?: string | null;
   publishRequestedAt?: string | null;
+  publishRequestNote?: string | null;
   thumbnailUrl?: string | null;
   creatorUserId?: string | null;
   creatorDisplayName?: string | null;
