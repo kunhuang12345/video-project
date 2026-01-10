@@ -75,6 +75,7 @@ const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const PLAYBACK_RATE_STORAGE_KEY = "vedio.playbackRate";
 const VIEWER_ID_STORAGE_KEY = "vedio.viewerId";
 const THEATRE_MODE_STORAGE_KEY = "vedio.watch.theatreMode.v1";
+const AMBIENT_MODE_STORAGE_KEY = "vedio.watch.ambientMode.v1";
 const CAPTIONS_ENABLED_STORAGE_KEY = "vedio.watch.cc.enabled.v1";
 const CAPTION_LANG_STORAGE_KEY = "vedio.watch.cc.lang.v1";
 const CAPTION_STYLE_FONT_SCALE_STORAGE_KEY = "vedio.watch.cc.style.fontScale.v1";
@@ -510,7 +511,25 @@ export default function WatchClient({
     }
   }, [theatreMode]);
 
+  const [ambientMode, setAmbientMode] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem(AMBIENT_MODE_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AMBIENT_MODE_STORAGE_KEY, ambientMode ? "1" : "0");
+    } catch {
+      // ignore storage failures
+    }
+  }, [ambientMode]);
+
   const theatreEnabled = isDesktop && theatreMode;
+  const ambientEnabled = isDesktop && ambientMode;
 
   const normalizedGroupId = useMemo(() => {
     const trimmed = (groupId ?? "").trim();
@@ -2517,6 +2536,7 @@ export default function WatchClient({
   const creatorName = creatorDisplayName || (creatorUserId ? shortId(creatorUserId) : null);
   const viewCountLabel = `${formatViewCount(video.viewCount) ?? "—"} views`;
   const tags = videoTags;
+  const ambientBackdropUrl = (video.thumbnailUrl ?? "").trim() || null;
 
   return (
     <div
@@ -2847,6 +2867,16 @@ export default function WatchClient({
                 {theatreEnabled ? "Theatre on" : "Theatre off"}
               </button>
             ) : null}
+            {isDesktop ? (
+              <button
+                type="button"
+                onClick={() => setAmbientMode((v) => !v)}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                title="Ambient mode"
+              >
+                {ambientEnabled ? "Ambient on" : "Ambient off"}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => setClipOpen((v) => !v)}
@@ -3129,8 +3159,28 @@ export default function WatchClient({
           </div>
         ) : null}
 
-        <div className="relative overflow-hidden rounded-2xl border border-border bg-black">
-          <div ref={setDockTarget} className="w-full" />
+        <div className="relative">
+          {ambientEnabled ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-10 z-0 overflow-hidden rounded-[2.5rem]"
+            >
+              {ambientBackdropUrl ? (
+                <>
+                  <div
+                    className="absolute inset-0 scale-110 bg-cover bg-center opacity-60 blur-3xl"
+                    style={{ backgroundImage: `url(${ambientBackdropUrl})` }}
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-surface via-surface/70 to-transparent" />
+                </>
+              ) : (
+                <div className="absolute inset-0 bg-gradient-to-br from-accent/25 via-surface to-transparent blur-3xl opacity-80" />
+              )}
+            </div>
+          ) : null}
+
+          <div className="relative z-10 overflow-hidden rounded-2xl border border-border bg-black">
+            <div ref={setDockTarget} className="w-full" />
 
           {upNextVisible && nextVideo ? (
             <div className="absolute inset-0 flex items-end justify-end bg-black/50 p-4 sm:p-6">
@@ -3213,20 +3263,25 @@ export default function WatchClient({
             </div>
           ) : null}
 
-          {autoplay === "blocked" ? (
-            <div className="absolute inset-0 grid place-items-center bg-black/40 p-6">
-              <button
-                type="button"
-                onClick={() => {
-                  userPausedRef.current = false;
-                  void attemptAutoplay();
-                }}
-                className={cx(ui.button.base, ui.button.primary, "px-5 py-3 text-sm font-semibold shadow-sm")}
-              >
-                Click to play
-              </button>
-            </div>
-          ) : null}
+            {autoplay === "blocked" ? (
+              <div className="absolute inset-0 grid place-items-center bg-black/40 p-6">
+                <button
+                  type="button"
+                  onClick={() => {
+                    userPausedRef.current = false;
+                    void attemptAutoplay();
+                  }}
+                  className={cx(
+                    ui.button.base,
+                    ui.button.primary,
+                    "px-5 py-3 text-sm font-semibold shadow-sm",
+                  )}
+                >
+                  Click to play
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
 
         {autoplay === "muted" ? (
