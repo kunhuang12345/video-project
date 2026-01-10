@@ -8,6 +8,7 @@ import VideoCover from "@/app/_components/VideoCover";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
+import { type GroupVisibility } from "@/lib/groupModels";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import {
   clearQueue,
@@ -75,7 +76,9 @@ function parseGroupId(value: string): string | null {
   try {
     const url = new URL(trimmed);
     const parts = url.pathname.split("/").filter(Boolean);
-    if (parts[0] === "groups" && parts[1]) return decodeURIComponent(parts[1]);
+    if ((parts[0] === "groups" || parts[0] === "playlists") && parts[1]) {
+      return decodeURIComponent(parts[1]);
+    }
   } catch {
     // ignore
   }
@@ -247,6 +250,7 @@ export default function QueueClient() {
 
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
+  const [saveVisibility, setSaveVisibility] = useState<GroupVisibility>("private");
   const [saveBusy, setSaveBusy] = useState(false);
 
   const onOpenSave = useCallback(() => {
@@ -255,6 +259,7 @@ export default function QueueClient() {
       return;
     }
     setSaveName("");
+    setSaveVisibility("private");
     setSaveOpen(true);
   }, [authHeader, router]);
 
@@ -287,7 +292,7 @@ export default function QueueClient() {
           "content-type": "application/json",
           Authorization: authHeader,
         },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, visibility: saveVisibility }),
       });
 
       if (createRes.status === 401 || createRes.status === 403) {
@@ -358,7 +363,7 @@ export default function QueueClient() {
     } finally {
       setSaveBusy(false);
     }
-  }, [authHeader, items, router, saveName, toast]);
+  }, [authHeader, items, router, saveName, saveVisibility, toast]);
 
   const [loadOpen, setLoadOpen] = useState(false);
   const [loadValue, setLoadValue] = useState("");
@@ -760,6 +765,17 @@ export default function QueueClient() {
                 autoFocus
                 disabled={saveBusy}
               />
+              <select
+                value={saveVisibility}
+                onChange={(e) => setSaveVisibility(e.target.value as GroupVisibility)}
+                className={ui.control.base}
+                disabled={saveBusy}
+                aria-label="Group visibility"
+              >
+                <option value="private">Private</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="public">Public</option>
+              </select>
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
@@ -802,7 +818,7 @@ export default function QueueClient() {
                 value={loadValue}
                 onChange={(e) => setLoadValue(e.target.value)}
                 className={ui.control.base}
-                placeholder="Paste /groups/&lt;id&gt; link or groupId…"
+                placeholder="Paste /playlists/&lt;id&gt; link or groupId…"
                 autoFocus
                 disabled={loadBusy}
               />

@@ -6,8 +6,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import VideoCard from "@/app/_components/VideoCard";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
+import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import {
   bearerToken,
   clearStoredAuthToken,
@@ -21,6 +23,7 @@ type ProfileMe = {
   avatarUrl?: string | null;
   bio?: string | null;
   links?: unknown;
+  featuredVideoId?: string | null;
 };
 
 type AuthMe = {
@@ -75,6 +78,23 @@ function loginHref(next: string): string {
   const params = new URLSearchParams();
   params.set("next", next);
   return `/login?${params.toString()}`;
+}
+
+function parseVideoId(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  try {
+    const url = new URL(trimmed);
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (parts[0] === "watch" && parts[1]) {
+      return decodeURIComponent(parts[1]);
+    }
+  } catch {
+    // ignore
+  }
+
+  return trimmed;
 }
 
 async function maybeCompressAvatar(file: File): Promise<{ blob: Blob; contentType: string }> {
@@ -160,6 +180,12 @@ export default function ProfileClient() {
   const [links, setLinks] = useState<ProfileLink[]>([]);
   const [savingProfile, setSavingProfile] = useState(false);
 
+  const [featuredVideoId, setFeaturedVideoId] = useState<string | null>(null);
+  const [featuredDraft, setFeaturedDraft] = useState("");
+  const [featuredSaving, setFeaturedSaving] = useState(false);
+  const [featuredVideo, setFeaturedVideo] = useState<VideoListItem | null>(null);
+  const [featuredVideoError, setFeaturedVideoError] = useState<string | null>(null);
+
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [savingPassword, setSavingPassword] = useState(false);
@@ -210,6 +236,7 @@ export default function ProfileClient() {
         setDisplayName(loadedMe.displayName?.trim() ?? "");
         setBio(typeof loadedMe.bio === "string" ? loadedMe.bio : "");
         setLinks(normalizeLinks(loadedMe.links));
+        setFeaturedVideoId(typeof loadedMe.featuredVideoId === "string" ? loadedMe.featuredVideoId : null);
 
         if (authRes.ok) {
           const auth = (await authRes.json()) as AuthMe;
@@ -230,6 +257,45 @@ export default function ProfileClient() {
     return () => ac.abort();
   }, [authHeader, router]);
 
+  useEffect(() => {
+    setFeaturedVideo(null);
+    setFeaturedVideoError(null);
+
+    if (!featuredVideoId) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(apiPath(`/v1/videos/${encodeURIComponent(featuredVideoId)}`), {
+          signal: ac.signal,
+          headers: { accept: "application/json" },
+        });
+        if (!res.ok) {
+          if (res.status === 404) {
+            setFeaturedVideo(null);
+            setFeaturedVideoError("Featured video not found.");
+            return;
+          }
+          throw new Error(`Featured video failed: ${res.status}`);
+        }
+
+        const data = (await res.json()) as unknown;
+        const first = extractVideoItems({ items: [data] })[0] ?? null;
+        if (!first) {
+          setFeaturedVideoError("Featured video failed: bad response.");
+          return;
+        }
+        setFeaturedVideo(first);
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setFeaturedVideoError((e as Error).message || "Featured video failed");
+        }
+      }
+    })();
+
+    return () => ac.abort();
+  }, [featuredVideoId]);
+
   const logout = useCallback(() => {
     const currentToken = token;
     clearStoredAuthToken();
@@ -245,6 +311,45 @@ export default function ProfileClient() {
       // ignore
     });
   }, [router, token]);
+
+  const saveFeaturedVideo = useCallback(
+    async (nextVideoId: string | null) => {
+      if (!authHeader) return;
+      if (featuredSaving) return;
+
+      setFeaturedSaving(true);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await fetch(apiPath("/v1/profile/me"), {
+          method: "PATCH",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({ featuredVideoId: nextVideoId }),
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          router.replace(loginHref("/profile"));
+          return;
+        }
+        if (!res.ok) throw new Error(`Save failed: ${res.status}`);
+
+        setFeaturedVideoId(nextVideoId);
+        setMe((prev) => (prev ? { ...prev, featuredVideoId: nextVideoId } : prev));
+        setFeaturedDraft("");
+        setNotice("Featured video updated.");
+      } catch (e) {
+        setError((e as Error).message || "Featured video update failed");
+      } finally {
+        setFeaturedSaving(false);
+      }
+    },
+    [authHeader, featuredSaving, router],
+  );
 
   const saveProfile = useCallback(async () => {
     if (!authHeader || savingProfile) return;
@@ -691,6 +796,76 @@ export default function ProfileClient() {
           >
             {savingProfile ? "Saving…" : "Save profile"}
           </button>
+        </div>
+      </section>
+
+      <section className="rounded-2xl border border-border bg-surface p-5">
+        <div className="text-sm font-medium">Featured video</div>
+        <div className="mt-1 text-xs text-muted-foreground">
+          Pin a published video at the top of your channel.
+        </div>
+
+        <div className="mt-4 grid gap-3">
+          {featuredVideoId ? (
+            <div className="rounded-2xl border border-border bg-surface-2 p-4">
+              <div className="text-xs text-muted-foreground">Current</div>
+              <div className="mt-2">
+                {featuredVideo ? (
+                  <VideoCard
+                    video={featuredVideo}
+                    href={`/watch/${encodeURIComponent(featuredVideo.videoId)}`}
+                    showStatus={false}
+                  />
+                ) : (
+                  <div className="text-sm text-muted-foreground">
+                    {featuredVideoError ?? "Loading…"}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+              No featured video set.
+            </div>
+          )}
+
+          <div className="grid gap-2 sm:grid-cols-5">
+            <label className="grid gap-2 sm:col-span-4">
+              <span className="text-xs font-medium text-muted-foreground">Set featured video</span>
+              <input
+                value={featuredDraft}
+                onChange={(e) => setFeaturedDraft(e.target.value)}
+                className={ui.control.base}
+                placeholder="Paste /watch/&lt;id&gt; link or videoId…"
+                disabled={featuredSaving}
+              />
+            </label>
+            <div className="flex gap-2 sm:col-span-1 sm:items-end">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextId = parseVideoId(featuredDraft);
+                  if (!nextId) {
+                    setError("Paste a watch URL or a videoId.");
+                    return;
+                  }
+                  void saveFeaturedVideo(nextId);
+                }}
+                disabled={featuredSaving}
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm, "flex-1")}
+              >
+                {featuredSaving ? "Saving…" : "Set"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveFeaturedVideo(null)}
+                disabled={featuredSaving || !featuredVideoId}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "flex-1")}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 

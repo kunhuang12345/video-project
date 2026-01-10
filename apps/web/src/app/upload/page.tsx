@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
-import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
+import { extractGroupItems, type GroupListItem, type GroupVisibility } from "@/lib/groupModels";
 import { addRecentUpload, readRecentUploads, type RecentUpload } from "@/lib/recentUploads";
 import {
   bearerToken,
@@ -167,6 +167,7 @@ export default function UploadPage() {
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
 
   const [createGroupName, setCreateGroupName] = useState("");
+  const [createGroupVisibility, setCreateGroupVisibility] = useState<GroupVisibility>("private");
   const [createGroupBusy, setCreateGroupBusy] = useState(false);
 
   const [recentUploads, setRecentUploads] = useState<RecentUpload[]>([]);
@@ -312,7 +313,7 @@ export default function UploadPage() {
           "content-type": "application/json",
           Authorization: authHeader,
         },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, visibility: createGroupVisibility }),
       });
       if (res.status === 401 || res.status === 403) {
         clearStoredAuthToken();
@@ -332,6 +333,7 @@ export default function UploadPage() {
       setGroups((prev) => [next, ...prev.filter((g) => g.groupId !== next.groupId)]);
       setSelectedGroupIds((prev) => (prev.includes(next.groupId) ? prev : [...prev, next.groupId]));
       setCreateGroupName("");
+      setCreateGroupVisibility("private");
       toast({ variant: "success", title: "Group created." });
     } catch (e) {
       const message = (e as Error).message || "Failed to create group";
@@ -340,7 +342,7 @@ export default function UploadPage() {
     } finally {
       setCreateGroupBusy(false);
     }
-  }, [authHeader, createGroupName, router, toast]);
+  }, [authHeader, createGroupName, createGroupVisibility, router, toast]);
 
   const canSubmit = useMemo(() => {
     if (busy) return false;
@@ -946,6 +948,17 @@ export default function UploadPage() {
                   disabled={busy || createGroupBusy}
                 />
               </label>
+              <select
+                value={createGroupVisibility}
+                onChange={(e) => setCreateGroupVisibility(e.target.value as GroupVisibility)}
+                className={ui.control.base}
+                disabled={busy || createGroupBusy}
+                aria-label="Group visibility"
+              >
+                <option value="private">Private</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="public">Public</option>
+              </select>
               <button
                 type="button"
                 onClick={() => onCreateGroup().catch(() => {})}

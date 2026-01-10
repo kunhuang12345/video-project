@@ -240,6 +240,17 @@ export default function HomeSearchClient() {
     extractItems: extractVideoItems,
   });
 
+  const newReleasesEnabled = view === "videos" && !q;
+  const newReleasesList = useHybridList<VideoListItem>({
+    enabled: newReleasesEnabled,
+    key: "new-releases-shelf",
+    endpoint: "/v1/videos",
+    baseQuery: "sort=new&publishedWithinDays=7",
+    pageSize: 12,
+    maxLimit: 12,
+    extractItems: extractVideoItems,
+  });
+
   const groupList = useHybridList<GroupListItem>({
     enabled: view === "groups",
     key: `groups:${q}`,
@@ -573,7 +584,7 @@ export default function HomeSearchClient() {
             <GroupCard
               key={g.groupId}
               group={g}
-              href={`/groups/${encodeURIComponent(g.groupId)}`}
+              href={`/playlists/${encodeURIComponent(g.groupId)}`}
               highlightQuery={q || undefined}
             />
           ))}
@@ -858,13 +869,53 @@ export default function HomeSearchClient() {
                   <div key={g.groupId} className="w-72 shrink-0">
                     <GroupCard
                       group={g}
-                      href={`/groups/${encodeURIComponent(g.groupId)}`}
+                      href={`/playlists/${encodeURIComponent(g.groupId)}`}
                     />
                   </div>
                 ))}
               </div>
             </div>
           ) : null}
+        </section>
+      ) : null}
+
+      {newReleasesEnabled &&
+      (newReleasesList.loading || newReleasesList.error || newReleasesList.items.length > 0) ? (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">New releases</h2>
+            <Link
+              href="/new-releases"
+              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+            >
+              See all
+            </Link>
+          </div>
+
+          {newReleasesList.loading ? (
+            <div className="flex gap-4 overflow-x-auto pb-2">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className={cx("h-40 w-72 shrink-0", ui.skeleton)} />
+              ))}
+            </div>
+          ) : newReleasesList.error ? (
+            <div className={cx(ui.banner.base, ui.banner.error)}>
+              <div className="font-medium">New releases unavailable</div>
+              <div className="mt-1 text-muted-foreground">{newReleasesList.error}</div>
+            </div>
+          ) : (
+            <div className="flex gap-4 overflow-x-auto pb-2">
+              {newReleasesList.items.map((item) => (
+                <div key={item.videoId} className="w-72 shrink-0">
+                  <VideoCard
+                    video={item}
+                    href={`/watch/${encodeURIComponent(item.videoId)}`}
+                    showStatus={false}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       ) : null}
 

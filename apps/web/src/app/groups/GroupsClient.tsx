@@ -8,7 +8,7 @@ import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { EmptyState, ErrorState } from "@/app/_components/ui/states";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
-import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
+import { extractGroupItems, type GroupListItem, type GroupVisibility } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import OwnerGroupCard from "./OwnerGroupCard";
@@ -54,6 +54,7 @@ export default function GroupsClient() {
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const [createName, setCreateName] = useState("");
+  const [createVisibility, setCreateVisibility] = useState<GroupVisibility>("private");
   const [createBusy, setCreateBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -134,7 +135,7 @@ export default function GroupsClient() {
             "content-type": "application/json",
             Authorization: authHeader,
           },
-          body: JSON.stringify({ name }),
+          body: JSON.stringify({ name, visibility: createVisibility }),
         });
         if (res.status === 401) {
           clearStoredAuthToken();
@@ -146,6 +147,7 @@ export default function GroupsClient() {
           throw new Error(`Create failed: ${res.status}`);
         }
         setCreateName("");
+        setCreateVisibility("private");
         toast({ variant: "success", title: "Group created." });
         setReloadNonce((n) => n + 1);
       } catch (e2) {
@@ -156,16 +158,25 @@ export default function GroupsClient() {
         setCreateBusy(false);
       }
     },
-    [authHeader, createName, router, toast],
+    [authHeader, createName, createVisibility, router, toast],
   );
 
   const onCopyGroupLink = useCallback(
-    async (groupId: string) => {
-      const url = `${window.location.origin}/groups/${encodeURIComponent(groupId)}`;
+    async (group: GroupListItem) => {
+      if (group.visibility === "private" || !group.visibility) {
+        toast({
+          variant: "info",
+          title: "This group is private.",
+          description: "Set visibility to Unlisted or Public to copy a shareable link.",
+        });
+        return;
+      }
+
+      const url = `${window.location.origin}/playlists/${encodeURIComponent(group.groupId)}`;
       const ok = await copyText(url);
       toast({
         variant: ok ? "success" : "error",
-        title: ok ? "Group link copied." : "Copy failed.",
+        title: ok ? "Playlist link copied." : "Copy failed.",
         description: ok ? url : undefined,
       });
     },
@@ -293,13 +304,13 @@ export default function GroupsClient() {
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">My groups</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Create groups, then add videos from a group page. Public users only
-            see published videos.
-          </p>
-        </div>
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">My groups</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Create playlists (groups), then add videos from a group page. Public users only
+          see published videos. Set visibility to Unlisted or Public to share.
+        </p>
+      </div>
         <Link
           href="/upload"
           className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
@@ -315,6 +326,16 @@ export default function GroupsClient() {
           placeholder="New group name…"
           className={ui.control.base}
         />
+        <select
+          value={createVisibility}
+          onChange={(e) => setCreateVisibility(e.target.value as GroupVisibility)}
+          className={cx(ui.control.base, "sm:w-44")}
+          aria-label="Group visibility"
+        >
+          <option value="private">Private</option>
+          <option value="unlisted">Unlisted</option>
+          <option value="public">Public</option>
+        </select>
         <button
           type="submit"
           disabled={createBusy}
@@ -369,7 +390,7 @@ export default function GroupsClient() {
                     group={displayGroup}
                     href={`/groups/${encodeURIComponent(displayGroup.groupId)}`}
                     busy={busy}
-                    onCopyLink={() => void onCopyGroupLink(displayGroup.groupId)}
+                    onCopyLink={() => void onCopyGroupLink(displayGroup)}
                     onRename={() => onOpenRename(displayGroup)}
                     onDelete={() => void onDelete(displayGroup.groupId)}
                   />

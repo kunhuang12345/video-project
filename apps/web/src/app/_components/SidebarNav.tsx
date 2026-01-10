@@ -157,6 +157,13 @@ export default function SidebarNav({
         active: (p) => p === "/tags" || p.startsWith("/tags/"),
       },
       {
+        key: "tag-bundles",
+        label: "Tag bundles",
+        href: "/tag-bundles",
+        icon: <TagIcon className="size-5" />,
+        active: (p) => p === "/tag-bundles",
+      },
+      {
         key: "my-groups",
         label: "My groups",
         href: "/groups",

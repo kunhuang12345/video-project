@@ -10,7 +10,7 @@ import { useGlobalMiniPlayer } from "@/app/_components/GlobalMiniPlayer";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
-import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
+import { extractGroupItems, type GroupListItem, type GroupVisibility } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
 import {
   bearerToken,
@@ -742,6 +742,7 @@ export default function WatchClient({
   const [groupEditBlocked, setGroupEditBlocked] = useState(false);
   const [groupsQuery, setGroupsQuery] = useState("");
   const [createGroupName, setCreateGroupName] = useState("");
+  const [createGroupVisibility, setCreateGroupVisibility] = useState<GroupVisibility>("private");
   const [createGroupBusy, setCreateGroupBusy] = useState(false);
 
   const [contextGroupName, setContextGroupName] = useState<string | null>(null);
@@ -2048,7 +2049,7 @@ export default function WatchClient({
           "content-type": "application/json",
           Authorization: authHeader,
         },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, visibility: createGroupVisibility }),
       });
 
       if (res.status === 401 || res.status === 403) {
@@ -2073,10 +2074,11 @@ export default function WatchClient({
       if (!groupId) throw new Error("Create failed: missing groupId");
 
       setMyGroups((prev) => [
-        { groupId, name: groupName },
+        { groupId, name: groupName, visibility: createGroupVisibility },
         ...prev.filter((g) => g.groupId !== groupId),
       ]);
       setCreateGroupName("");
+      setCreateGroupVisibility("private");
 
       const prevIds = videoGroupIds;
       setVideoGroupIds((prev) => (prev.includes(groupId) ? prev : [...prev, groupId]));
@@ -2140,7 +2142,7 @@ export default function WatchClient({
     } finally {
       setCreateGroupBusy(false);
     }
-  }, [authHeader, createGroupName, router, toast, video?.status, videoGroupIds, videoId, watchPath]);
+  }, [authHeader, createGroupName, createGroupVisibility, router, toast, video?.status, videoGroupIds, videoId, watchPath]);
 
   const toggleGroupMembership = useCallback(
     async (groupId: string, checked: boolean) => {
@@ -3551,6 +3553,19 @@ export default function WatchClient({
                     )}
                     aria-label="New playlist name"
                   />
+                  <select
+                    value={createGroupVisibility}
+                    onChange={(e) => setCreateGroupVisibility(e.target.value as GroupVisibility)}
+                    className={cx(
+                      "h-10 rounded-xl border border-border bg-surface px-3 text-sm text-foreground",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    )}
+                    aria-label="Playlist visibility"
+                  >
+                    <option value="private">Private</option>
+                    <option value="unlisted">Unlisted</option>
+                    <option value="public">Public</option>
+                  </select>
                   <button
                     type="button"
                     onClick={() => void onCreateGroup()}
@@ -3812,10 +3827,14 @@ export default function WatchClient({
                   Up next{contextGroupName ? ` in ${contextGroupName}` : ""}
                 </div>
                 <Link
-                  href={`/groups/${encodeURIComponent(normalizedGroupId)}`}
+                  href={
+                    authHeader
+                      ? `/groups/${encodeURIComponent(normalizedGroupId)}`
+                      : `/playlists/${encodeURIComponent(normalizedGroupId)}`
+                  }
                   className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
                 >
-                  Open group
+                  Open playlist
                 </Link>
               </div>
 

@@ -26,6 +26,15 @@ export default function OwnerGroupCard({
       ? `${group.videoCount} video${group.videoCount === 1 ? "" : "s"}`
       : "—";
 
+  const visibilityLabel =
+    group.visibility === "public"
+      ? "Public"
+      : group.visibility === "unlisted"
+        ? "Unlisted"
+        : group.visibility === "private"
+          ? "Private"
+          : null;
+
   return (
     <div
       className={[
@@ -40,7 +49,14 @@ export default function OwnerGroupCard({
         <VideoCover thumbnailUrl={group.coverThumbnailUrl} />
         <div className="space-y-2 p-4">
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold">{group.name}</div>
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 truncate text-sm font-semibold">{group.name}</div>
+              {visibilityLabel ? (
+                <span className="shrink-0 rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {visibilityLabel}
+                </span>
+              ) : null}
+            </div>
             <div className="mt-1 text-xs text-muted-foreground">{countLabel}</div>
           </div>
           <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -80,4 +96,3 @@ export default function OwnerGroupCard({
     </div>
   );
 }
-

@@ -21,6 +21,7 @@ type PublicUserResponse = {
   publishedVideoCount?: number | null;
   bio?: string | null;
   links?: unknown;
+  featuredVideoId?: string | null;
 };
 
 type TopTag = { tag: string; publishedVideoCount: number };
@@ -68,6 +69,8 @@ export default function ChannelClient({ userId }: { userId: string }) {
 
   const [profile, setProfile] = useState<PublicUserResponse | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [featuredVideo, setFeaturedVideo] = useState<VideoListItem | null>(null);
+  const [featuredVideoError, setFeaturedVideoError] = useState<string | null>(null);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -95,6 +98,38 @@ export default function ChannelClient({ userId }: { userId: string }) {
 
     return () => ac.abort();
   }, [userId]);
+
+  useEffect(() => {
+    setFeaturedVideo(null);
+    setFeaturedVideoError(null);
+
+    const vid = (profile?.featuredVideoId ?? "").trim();
+    if (!vid) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(apiPath(`/v1/videos/${encodeURIComponent(vid)}`), {
+          signal: ac.signal,
+          headers: { accept: "application/json" },
+        });
+        if (!res.ok) {
+          if (res.status === 404) return;
+          throw new Error(`Featured video failed: ${res.status}`);
+        }
+        const data = (await res.json()) as unknown;
+        const first = extractVideoItems({ items: [data] })[0] ?? null;
+        if (!first) return;
+        setFeaturedVideo(first);
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setFeaturedVideoError((e as Error).message || "Featured video failed");
+        }
+      }
+    })();
+
+    return () => ac.abort();
+  }, [profile?.featuredVideoId]);
 
   const displayName = useMemo(() => {
     const raw = (profile?.displayName ?? "").trim();
@@ -309,6 +344,26 @@ export default function ChannelClient({ userId }: { userId: string }) {
           </Link>
         </div>
       </div>
+
+      {(profile?.featuredVideoId ?? "").trim() ? (
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold">Featured</h2>
+
+          {featuredVideo ? (
+            <div className="max-w-sm">
+              <VideoCard
+                video={featuredVideo}
+                href={`/watch/${encodeURIComponent(featuredVideo.videoId)}`}
+                showStatus={false}
+              />
+            </div>
+          ) : featuredVideoError ? (
+            <div className="text-xs text-muted-foreground">{featuredVideoError}</div>
+          ) : (
+            <div className={cx("h-44 max-w-sm", ui.skeleton)} />
+          )}
+        </section>
+      ) : null}
 
       <form onSubmit={onSubmit} className="flex flex-wrap items-center gap-2">
         <input

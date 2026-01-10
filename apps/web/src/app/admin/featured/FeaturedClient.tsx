@@ -374,7 +374,7 @@ export default function FeaturedClient() {
                     <div className="truncate text-sm font-medium text-foreground">{it.id}</div>
                     <div className="mt-1 text-xs text-muted-foreground">
                       <Link
-                        href={`/groups/${encodeURIComponent(it.id)}`}
+                        href={`/playlists/${encodeURIComponent(it.id)}`}
                         className="underline underline-offset-4 hover:text-foreground"
                       >
                         Open

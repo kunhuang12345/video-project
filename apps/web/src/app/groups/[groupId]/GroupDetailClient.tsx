@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
@@ -9,7 +9,7 @@ import VideoCover from "@/app/_components/VideoCover";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
-import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
+import { extractGroupItems, type GroupListItem, type GroupVisibility } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
 import {
   bearerToken,
@@ -84,22 +84,29 @@ function orderedVideos(items: VideoListItem[], orderIds: string[]): VideoListIte
 
 export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const router = useRouter();
-  const searchParams = useSearchParams();
   const { toast } = useToast();
   const groupPath = `/groups/${encodeURIComponent(groupId)}`;
   const groupWatchBase = `/watch`;
 
-  const isPublicView = (searchParams.get("public") ?? "") === "1";
-
   const [token, setToken] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
 
   useEffect(() => {
     setToken(getStoredAuthToken());
+    setAuthChecked(true);
   }, []);
+
+  useEffect(() => {
+    if (!authChecked) return;
+    if (token) return;
+    router.replace(`/playlists/${encodeURIComponent(groupId)}`);
+  }, [authChecked, groupId, router, token]);
 
   const [groupName, setGroupName] = useState<string | null>(null);
   const [ownerGroup, setOwnerGroup] = useState<GroupListItem | null>(null);
+  const [visibility, setVisibility] = useState<GroupVisibility | null>(null);
+  const [visibilityBusy, setVisibilityBusy] = useState(false);
 
   const [addValue, setAddValue] = useState("");
   const [addBusy, setAddBusy] = useState(false);
@@ -138,8 +145,8 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   }, [groupPath, router]);
 
   const publicVideos = useHybridList<VideoListItem>({
-    enabled: true,
-    key: `group-public:${groupId}`,
+    enabled: visibility !== "private",
+    key: `group-public:${groupId}:${visibility ?? "unknown"}`,
     endpoint: `/v1/groups/${encodeURIComponent(groupId)}`,
     baseQuery: "",
     pageSize: 24,
@@ -157,11 +164,6 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
 
   useEffect(() => {
     if (!authHeader) return;
-    if (isPublicView) {
-      setOwnerGroup(null);
-      return;
-    }
-
     const ac = new AbortController();
     (async () => {
       try {
@@ -182,12 +184,17 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
           setGroupName(mine.name);
           setRenameValue((prev) => (prev ? prev : mine.name));
         }
+        if (mine?.visibility === "private" || mine?.visibility === "unlisted" || mine?.visibility === "public") {
+          setVisibility(mine.visibility);
+        } else {
+          setVisibility(null);
+        }
       } catch {
         // ignore
       }
     })();
     return () => ac.abort();
-  }, [authHeader, groupId, isPublicView]);
+  }, [authHeader, groupId]);
 
   useEffect(() => {
     if (!renameValue.trim() && groupName) {
@@ -196,7 +203,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   }, [groupName, renameValue]);
 
   const ownerVideos = useHybridList<VideoListItem>({
-    enabled: Boolean(!isPublicView && authHeader && ownerGroup),
+    enabled: Boolean(authHeader && ownerGroup),
     key: `group-owner:${groupId}:${reloadNonce}`,
     endpoint: `/v1/me/groups/${encodeURIComponent(groupId)}/videos`,
     baseQuery: "",
@@ -371,27 +378,12 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     [authHeader, coverBusyId, groupId, groupPath, router, toast],
   );
 
-  const onTogglePublicView = useCallback(
-    (next: boolean) => {
-      try {
-        const params = new URLSearchParams(searchParams.toString());
-        if (next) params.set("public", "1");
-        else params.delete("public");
-        const qs = params.toString();
-        router.replace(qs ? `${groupPath}?${qs}` : groupPath);
-      } catch {
-        router.replace(next ? `${groupPath}?public=1` : groupPath);
-      }
-    },
-    [groupPath, router, searchParams],
-  );
-
-  const onCopyGroupLink = useCallback(async () => {
+  const onCopyOwnerLink = useCallback(async () => {
     if (typeof window === "undefined") return;
-    const url = window.location.href;
+    const url = `${window.location.origin}${groupPath}`;
     try {
       await navigator.clipboard.writeText(url);
-      toast({ variant: "success", title: "Group link copied.", description: url });
+      toast({ variant: "success", title: "Owner link copied.", description: url });
     } catch {
       toast({
         variant: "error",
@@ -399,7 +391,78 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
         description: "Your browser blocked clipboard access. You can copy the link from the address bar.",
       });
     }
-  }, [toast]);
+  }, [groupPath, toast]);
+
+  const canShare = visibility === "public" || visibility === "unlisted";
+  const publicHref = canShare ? `/playlists/${encodeURIComponent(groupId)}` : null;
+
+  const onCopyPublicLink = useCallback(async () => {
+    if (!canShare) {
+      toast({
+        variant: "info",
+        title: "This group is private.",
+        description: "Set visibility to Unlisted or Public to share.",
+      });
+      return;
+    }
+    if (typeof window === "undefined") return;
+    const url = `${window.location.origin}${publicHref}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast({ variant: "success", title: "Playlist link copied.", description: url });
+    } catch {
+      toast({
+        variant: "error",
+        title: "Copy failed.",
+        description: "Your browser blocked clipboard access. You can copy the link from the address bar.",
+      });
+    }
+  }, [canShare, publicHref, toast]);
+
+  const onUpdateVisibility = useCallback(
+    async (next: GroupVisibility) => {
+      if (!authHeader) return;
+      if (visibilityBusy) return;
+      if (visibility === next) return;
+
+      setVisibilityBusy(true);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await fetch(apiPath(`/v1/me/groups/${encodeURIComponent(groupId)}`), {
+          method: "PATCH",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({ visibility: next }),
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          router.replace(loginHref(groupPath));
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Visibility update failed: ${res.status}`);
+
+        setVisibility(next);
+        setOwnerGroup((prev) => (prev ? { ...prev, visibility: next } : prev));
+        toast({ variant: "success", title: "Visibility updated." });
+      } catch (e) {
+        toast({
+          variant: "error",
+          title: "Visibility update failed.",
+          description: (e as Error).message || "Request failed",
+        });
+      } finally {
+        setVisibilityBusy(false);
+      }
+    },
+    [authHeader, groupId, groupPath, router, toast, visibility, visibilityBusy],
+  );
 
   const playAllVideoId = useMemo(() => {
     const ownerFirst = ownerVideos.items[0]?.videoId ?? null;
@@ -635,30 +698,32 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
             {groupName ?? "Group"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Public view shows published videos only.
+            Public playlists show published videos only. Private playlists are visible to you only.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={onCopyGroupLink}
+            onClick={onCopyOwnerLink}
             className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
-            Copy link
+            Copy owner link
           </button>
           <button
             type="button"
-            aria-pressed={isPublicView}
-            onClick={() => onTogglePublicView(!isPublicView)}
-            className={cx(
-              ui.button.base,
-              ui.button.secondary,
-              ui.button.sm,
-              isPublicView ? "border-accent/40 bg-accent/10" : "",
-            )}
+            onClick={onCopyPublicLink}
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
-            Public view: {isPublicView ? "On" : "Off"}
+            Copy public link
           </button>
+          {publicHref ? (
+            <Link
+              href={publicHref}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              View public page
+            </Link>
+          ) : null}
           {playAllHref ? (
             <Link
               href={playAllHref}
@@ -685,9 +750,52 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
 
       {notice ? <div className="text-sm text-muted-foreground">{notice}</div> : null}
 
+      {ownerGroup ? (
+        <div className="rounded-2xl border border-border bg-surface p-5">
+          <div className="text-sm font-semibold">Visibility</div>
+          <div className="mt-1 text-sm text-muted-foreground">
+            <span className="font-medium text-foreground">Private</span>: only you.{" "}
+            <span className="font-medium text-foreground">Unlisted</span>: link-only.{" "}
+            <span className="font-medium text-foreground">Public</span>: discoverable.
+          </div>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <select
+              value={visibility ?? "private"}
+              onChange={(e) => void onUpdateVisibility(e.target.value as GroupVisibility)}
+              className={cx(ui.control.base, "sm:max-w-xs")}
+              disabled={visibilityBusy}
+              aria-label="Playlist visibility"
+            >
+              <option value="private">Private</option>
+              <option value="unlisted">Unlisted</option>
+              <option value="public">Public</option>
+            </select>
+            {visibilityBusy ? (
+              <div className="text-xs text-muted-foreground">Saving…</div>
+            ) : null}
+          </div>
+          {!canShare ? (
+            <div className="mt-3 text-xs text-muted-foreground">
+              Private playlists return 404 on `/playlists/:id`.
+            </div>
+          ) : visibility === "unlisted" ? (
+            <div className="mt-3 text-xs text-muted-foreground">
+              Unlisted playlists do not appear in Browse groups; share the public link.
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="space-y-4">
         <h2 className="text-lg font-semibold">Published videos</h2>
-        {publicVideos.loading ? (
+        {visibility === "private" ? (
+          <div className="rounded-2xl border border-border bg-surface p-6">
+            <div className="text-sm font-medium">This playlist is private</div>
+            <div className="mt-1 text-sm text-muted-foreground">
+              Switch visibility to Unlisted or Public to show a public playlist page.
+            </div>
+          </div>
+        ) : publicVideos.loading ? (
           <div className="h-44 animate-pulse rounded-2xl border border-border bg-muted" />
         ) : publicVideos.error ? (
           <div className="rounded-2xl border border-border bg-surface p-6">
@@ -731,14 +839,7 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
         )}
       </div>
 
-      {isPublicView ? (
-        <div className="rounded-2xl border border-border bg-surface p-6">
-          <div className="text-sm font-medium">Public view enabled</div>
-          <div className="mt-1 text-sm text-muted-foreground">
-            Owner controls are hidden. Turn off Public view to manage videos.
-          </div>
-        </div>
-      ) : ownerGroup ? (
+      {ownerGroup ? (
         <div className="space-y-4">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
             <div>

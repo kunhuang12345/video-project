@@ -121,6 +121,7 @@ export default function AdminPage() {
 
   const [items, setItems] = useState<VideoListItem[]>([]);
   const [busyById, setBusyById] = useState<Record<string, boolean>>({});
+  const [hiddenByVideoId, setHiddenByVideoId] = useState<Record<string, boolean>>({});
   const [selectedById, setSelectedById] = useState<Record<string, boolean>>({});
   const [bulkBusy, setBulkBusy] = useState(false);
 
@@ -187,6 +188,7 @@ export default function AdminPage() {
     setGroupsCursor(null);
     setGroupsNextCursor(null);
     setGroupsCursorSupported(null);
+    setHiddenByVideoId({});
     setSelectedById({});
     setError(null);
     setNotice(null);
@@ -568,6 +570,62 @@ export default function AdminPage() {
     [authHeader, groupBusyById, router],
   );
 
+  const runGroupModerationAction = useCallback(
+    async (groupId: string, action: "hide" | "unhide") => {
+      if (!authHeader) return;
+      if (groupBusyById[groupId]) return;
+      setGroupsError(null);
+      setError(null);
+      setNotice(null);
+
+      setGroupBusyById((prev) => ({ ...prev, [groupId]: true }));
+      try {
+        const endpoint = `/v1/admin/groups/${encodeURIComponent(groupId)}/${action}`;
+        const reason =
+          action === "hide" ? (prompt("Hide reason (optional):") ?? "").trim() : "";
+
+        const res = await fetch(apiPath(endpoint), {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            ...(action === "hide" && reason ? { "content-type": "application/json" } : {}),
+            Authorization: authHeader,
+          },
+          ...(action === "hide" && reason ? { body: JSON.stringify({ reason }) } : {}),
+        });
+
+        if (res.status === 404) {
+          setGroupsError("Moderation endpoints for groups aren’t available yet.");
+          return;
+        }
+        if (res.status === 401) {
+          clearStoredAuthToken();
+          router.replace(loginHref("/admin"));
+          return;
+        }
+        if (res.status === 403) {
+          setForbidden(true);
+          return;
+        }
+        if (!res.ok) throw new Error(`${action} failed: ${res.status}`);
+
+        setGroupItems((prev) =>
+          prev.map((g) =>
+            g.groupId === groupId
+              ? { ...g, hiddenAt: action === "hide" ? new Date().toISOString() : null }
+              : g,
+          ),
+        );
+        setNotice(action === "hide" ? "Group hidden." : "Group unhidden.");
+      } catch (e) {
+        setError((e as Error).message || "Moderation failed");
+      } finally {
+        setGroupBusyById((prev) => ({ ...prev, [groupId]: false }));
+      }
+    },
+    [authHeader, groupBusyById, router],
+  );
+
   const runVideoAction = useCallback(
     async (videoId: string, action: "publish" | "unpublish" | "delete") => {
       if (!authHeader) return;
@@ -640,6 +698,55 @@ export default function AdminPage() {
 	      } catch (e) {
 	        setError((e as Error).message || "Action failed");
 	      } finally {
+        setBusy(videoId, false);
+      }
+    },
+    [authHeader, busyById, router, setBusy],
+  );
+
+  const runVideoModerationAction = useCallback(
+    async (videoId: string, action: "hide" | "unhide") => {
+      if (!authHeader) return;
+      if (busyById[videoId]) return;
+
+      setBusy(videoId, true);
+      setError(null);
+      setNotice(null);
+
+      try {
+        const endpoint = `/v1/admin/videos/${encodeURIComponent(videoId)}/${action}`;
+        const reason =
+          action === "hide" ? (prompt("Hide reason (optional):") ?? "").trim() : "";
+
+        const res = await fetch(apiPath(endpoint), {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            ...(action === "hide" && reason ? { "content-type": "application/json" } : {}),
+            Authorization: authHeader,
+          },
+          ...(action === "hide" && reason ? { body: JSON.stringify({ reason }) } : {}),
+        });
+
+        if (res.status === 401) {
+          clearStoredAuthToken();
+          router.replace(loginHref("/admin"));
+          return;
+        }
+        if (res.status === 403) {
+          setForbidden(true);
+          return;
+        }
+        if (!res.ok) throw new Error(`${action} failed: ${res.status}`);
+
+        setHiddenByVideoId((prev) => ({
+          ...prev,
+          [videoId]: action === "hide",
+        }));
+        setNotice(action === "hide" ? "Hidden." : "Unhidden.");
+      } catch (e) {
+        setError((e as Error).message || "Moderation action failed");
+      } finally {
         setBusy(videoId, false);
       }
     },
@@ -987,16 +1094,42 @@ export default function AdminPage() {
             <div className="divide-y divide-border">
               {groupItems.map((g) => {
                 const busy = Boolean(groupBusyById[g.groupId]);
-                const publishedCount = typeof g.videoCount === "number" ? g.videoCount : null;
+                const hidden = Boolean(g.hiddenAt);
+                const visibilityLabel =
+                  g.visibility === "public"
+                    ? "Public"
+                    : g.visibility === "unlisted"
+                      ? "Unlisted"
+                      : g.visibility === "private"
+                        ? "Private"
+                        : null;
+                const publishedCount =
+                  typeof g.publishedCount === "number"
+                    ? g.publishedCount
+                    : typeof g.videoCount === "number"
+                      ? g.videoCount
+                      : null;
                 return (
                   <div key={g.groupId} className="grid grid-cols-12 gap-2 px-4 py-3 text-sm">
                     <div className="col-span-5 min-w-0">
                       <Link
-                        href={`/groups/${encodeURIComponent(g.groupId)}`}
+                        href={`/playlists/${encodeURIComponent(g.groupId)}`}
                         className="block truncate font-medium text-foreground hover:underline"
                       >
                         {g.name}
                       </Link>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        {visibilityLabel ? (
+                          <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {visibilityLabel}
+                          </span>
+                        ) : null}
+                        {hidden ? (
+                          <span className="rounded-full border border-orange-500/40 bg-orange-500/10 px-2 py-0.5 text-[10px] font-semibold text-foreground">
+                            Hidden
+                          </span>
+                        ) : null}
+                      </div>
                       <div className="mt-1 truncate font-mono text-xs text-muted-foreground">
                         {g.groupId}
                       </div>
@@ -1008,6 +1141,7 @@ export default function AdminPage() {
                       {publishedCount !== null ? String(publishedCount) : "—"}
                     </div>
                     <div className="col-span-2 flex justify-end">
+                      <div className="flex flex-wrap justify-end gap-2">
                       <button
                         type="button"
                         disabled={busy}
@@ -1016,6 +1150,25 @@ export default function AdminPage() {
                       >
                         {busy ? "Publishing…" : "Publish all"}
                       </button>
+                      <button
+                        type="button"
+                        disabled={busy || hidden}
+                        onClick={() => void runGroupModerationAction(g.groupId, "hide")}
+                        className="rounded-lg border border-border bg-surface px-2 py-1 text-xs font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                        title="Hides the group from public pages (returns 404)"
+                      >
+                        Hide
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !hidden}
+                        onClick={() => void runGroupModerationAction(g.groupId, "unhide")}
+                        className="rounded-lg border border-border bg-surface px-2 py-1 text-xs font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                        title="Restores a hidden group"
+                      >
+                        Unhide
+                      </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1170,6 +1323,7 @@ export default function AdminPage() {
           const canUnpublish = v.status === "published";
           const canDelete = v.status !== "deleted";
           const selected = Boolean(selectedById[v.videoId]);
+          const hidden = Boolean(hiddenByVideoId[v.videoId]);
 
           const requestStatusRaw = (v.publishRequestStatus ?? "").trim();
           const requestStatus = requestStatusRaw.toLowerCase();
@@ -1236,6 +1390,24 @@ export default function AdminPage() {
 	                    >
 	                      Unpublish
 	                    </button>
+                      <button
+                        type="button"
+                        disabled={busy || hidden}
+                        onClick={() => runVideoModerationAction(v.videoId, "hide")}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                        title="Hides the video from public pages (returns 404)"
+                      >
+                        Hide
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !hidden}
+                        onClick={() => runVideoModerationAction(v.videoId, "unhide")}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                        title="Restores a hidden video"
+                      >
+                        Unhide
+                      </button>
 	                    <button
 	                      type="button"
 	                      disabled={!canDelete || busy}
@@ -1269,6 +1441,11 @@ export default function AdminPage() {
                       ) : null}
 
                     <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+                      {hidden ? (
+                        <span className="rounded-full border border-orange-500/40 bg-orange-500/10 px-2 py-1 text-[10px] font-semibold text-foreground">
+                          Hidden
+                        </span>
+                      ) : null}
                       <span className="rounded-full border border-border bg-surface-2 px-2 py-1">
                         {statusLabel(v.status)}
                       </span>
@@ -1310,6 +1487,7 @@ export default function AdminPage() {
     allLoadedSelected,
     bulkBusy,
     busyById,
+    hiddenByVideoId,
     error,
     forbidden,
     groupBusyById,
@@ -1325,8 +1503,10 @@ export default function AdminPage() {
     loadingMore,
     mode,
     publishAllInGroup,
+    runGroupModerationAction,
     runBulkVideoAction,
     runVideoAction,
+    runVideoModerationAction,
     selectedById,
     selectedVideoIds.length,
     toggleSelectAllLoaded,
