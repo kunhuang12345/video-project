@@ -84,6 +84,20 @@ const CAPTION_STYLE_BG_OPACITY_STORAGE_KEY = "vedio.watch.cc.style.bgOpacity.v1"
 const MAX_SHARE_ITEMS = 50;
 const MAX_SHARE_URL_LENGTH = 1800;
 
+function sanitizeUrl(raw: string | null | undefined): string | null {
+  const input = (raw ?? "").trim();
+  if (!input) return null;
+  try {
+    const u = new URL(input);
+    u.search = "";
+    u.hash = "";
+    return u.toString();
+  } catch {
+    const idx = input.indexOf("?");
+    return idx >= 0 ? input.slice(0, idx) : input;
+  }
+}
+
 function loginHref(next: string): string {
   const params = new URLSearchParams();
   params.set("next", next);
@@ -592,6 +606,9 @@ export default function WatchClient({
   const [clipOpen, setClipOpen] = useState(false);
   const [clipStartSeconds, setClipStartSeconds] = useState<number | null>(null);
   const [clipEndSeconds, setClipEndSeconds] = useState<number | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportBundleText, setReportBundleText] = useState<string | null>(null);
+  const reportTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [captionTracks, setCaptionTracks] = useState<CaptionTrack[]>([]);
   const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(() => {
@@ -2489,6 +2506,97 @@ export default function WatchClient({
     return () => clearWatchHandlers();
   }, [clearWatchHandlers]);
 
+  const onReportProblem = useCallback(async () => {
+    const currentUrl =
+      typeof window !== "undefined" ? window.location.href : sanitizeUrl(watchPath) ?? watchPath;
+
+    const el = videoRef.current;
+    const currentTime = Math.max(0, Number(el?.currentTime ?? 0));
+    const duration = Number.isFinite(el?.duration) ? Math.max(0, Number(el?.duration ?? 0)) : null;
+
+    const bundle = {
+      type: "vedio.watch.report",
+      createdAt: new Date().toISOString(),
+      videoId,
+      url: currentUrl,
+      player: {
+        currentTimeSeconds: currentTime,
+        durationSeconds: duration,
+        playbackRate,
+        autoplayState: autoplay,
+        pipActive,
+        miniEnabled,
+      },
+      playback: {
+        urlSanitized: sanitizeUrl(playback?.url),
+        expiresAt: playback?.expiresAt ?? null,
+        refreshBusy: playbackRefreshBusy,
+      },
+      settings: {
+        autoplayNextEnabled,
+        theatreMode: theatreEnabled,
+        ambientMode: ambientEnabled,
+        captionsEnabled,
+        captionLang,
+        captionFontScale,
+        captionBgOpacity,
+      },
+      errors: {
+        pageError: error,
+      },
+      auth: {
+        signedIn: Boolean(authHeader),
+      },
+      env: {
+        userAgent: typeof navigator !== "undefined" ? navigator.userAgent : null,
+      },
+    };
+
+    const text = JSON.stringify(bundle, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ variant: "success", title: "Debug bundle copied." });
+      setReportBundleText(null);
+      setReportOpen(false);
+    } catch {
+      setReportBundleText(text);
+      setReportOpen(true);
+      toast({
+        variant: "error",
+        title: "Clipboard blocked.",
+        description: "Copy the debug bundle from the text box instead.",
+      });
+    }
+  }, [
+    ambientEnabled,
+    authHeader,
+    autoplay,
+    autoplayNextEnabled,
+    captionBgOpacity,
+    captionFontScale,
+    captionLang,
+    captionsEnabled,
+    error,
+    miniEnabled,
+    pipActive,
+    playback?.expiresAt,
+    playback?.url,
+    playbackRate,
+    playbackRefreshBusy,
+    theatreEnabled,
+    toast,
+    videoId,
+    videoRef,
+    watchPath,
+  ]);
+
+  useEffect(() => {
+    if (!reportOpen) return;
+    if (!reportBundleText) return;
+    reportTextareaRef.current?.focus();
+    reportTextareaRef.current?.select();
+  }, [reportBundleText, reportOpen]);
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -2851,6 +2959,14 @@ export default function WatchClient({
             </button>
             <button
               type="button"
+              onClick={() => void onReportProblem()}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              title="Report a problem (copy debug bundle)"
+            >
+              Report a problem
+            </button>
+            <button
+              type="button"
               onClick={() => void onTogglePiP()}
               className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
               title="Picture-in-Picture"
@@ -3069,6 +3185,46 @@ export default function WatchClient({
                     className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
                   >
                     Copy clip link
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {reportOpen && reportBundleText ? (
+              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-medium text-foreground">Debug bundle</div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportOpen(false);
+                      setReportBundleText(null);
+                    }}
+                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                  >
+                    Close
+                  </button>
+                </div>
+
+                <textarea
+                  ref={reportTextareaRef}
+                  value={reportBundleText}
+                  readOnly
+                  rows={10}
+                  className={cx(
+                    "mt-2 w-full resize-none rounded-xl border border-border bg-surface px-3 py-2 font-mono text-[11px] text-foreground",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  )}
+                />
+
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <div>Does not include auth tokens or secret headers.</div>
+                  <button
+                    type="button"
+                    onClick={() => void onReportProblem()}
+                    className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+                  >
+                    Try copy again
                   </button>
                 </div>
               </div>
