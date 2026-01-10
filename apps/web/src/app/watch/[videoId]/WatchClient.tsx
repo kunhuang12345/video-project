@@ -84,6 +84,7 @@ const AMBIENT_MODE_STORAGE_KEY = "vedio.watch.ambientMode.v1";
 const CAPTIONS_ENABLED_STORAGE_KEY = "vedio.watch.cc.enabled.v1";
 const CAPTION_LANG_STORAGE_KEY = "vedio.watch.cc.lang.v1";
 const CAPTION_STYLE_FONT_SCALE_STORAGE_KEY = "vedio.watch.cc.style.fontScale.v1";
+const CAPTION_STYLE_TEXT_OPACITY_STORAGE_KEY = "vedio.watch.cc.style.textOpacity.v1";
 const CAPTION_STYLE_BG_OPACITY_STORAGE_KEY = "vedio.watch.cc.style.bgOpacity.v1";
 const WATCH_ACTIONS_STORAGE_KEY = "vedio.watch.actions.v1";
 const WATCH_RAIL_STORAGE_KEY = "vedio.watch.rail.v1";
@@ -992,6 +993,16 @@ export default function WatchClient({
       return 1;
     }
   });
+  const [captionTextOpacity, setCaptionTextOpacity] = useState<number>(() => {
+    if (typeof window === "undefined") return 1;
+    try {
+      const raw = localStorage.getItem(CAPTION_STYLE_TEXT_OPACITY_STORAGE_KEY);
+      const n = raw == null ? NaN : Number(raw);
+      return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1;
+    } catch {
+      return 1;
+    }
+  });
   const [captionBgOpacity, setCaptionBgOpacity] = useState<number>(() => {
     if (typeof window === "undefined") return 0.6;
     try {
@@ -1002,7 +1013,6 @@ export default function WatchClient({
       return 0.6;
     }
   });
-  const [captionStyleOpen, setCaptionStyleOpen] = useState(false);
 
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
   const [chaptersOpen, setChaptersOpen] = useState(false);
@@ -1639,10 +1649,6 @@ export default function WatchClient({
   }, [captionsEnabled]);
 
   useEffect(() => {
-    if (!captionsEnabled) setCaptionStyleOpen(false);
-  }, [captionsEnabled]);
-
-  useEffect(() => {
     try {
       if (!captionLang) {
         localStorage.removeItem(CAPTION_LANG_STORAGE_KEY);
@@ -1661,6 +1667,14 @@ export default function WatchClient({
       // ignore storage failures
     }
   }, [captionFontScale]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CAPTION_STYLE_TEXT_OPACITY_STORAGE_KEY, String(captionTextOpacity));
+    } catch {
+      // ignore storage failures
+    }
+  }, [captionTextOpacity]);
 
   useEffect(() => {
     try {
@@ -3048,49 +3062,6 @@ export default function WatchClient({
     }
   }, [authHeader, downloadBusy, toast, videoId]);
 
-  const onTogglePiP = useCallback(async () => {
-    const el = videoRef.current;
-    if (!el) return;
-
-    const doc = document as Document & {
-      pictureInPictureEnabled?: boolean;
-      pictureInPictureElement?: Element | null;
-      exitPictureInPicture?: () => Promise<void>;
-    };
-
-    const enabled = Boolean(doc.pictureInPictureEnabled);
-    const canRequest =
-      typeof (
-        el as HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> }
-      ).requestPictureInPicture === "function";
-
-    if (!enabled || !canRequest) {
-      toast({
-        variant: "error",
-        title: "Picture-in-Picture not available.",
-        description: "Your browser doesn’t support PiP for this video.",
-      });
-      return;
-    }
-
-    try {
-      if (doc.pictureInPictureElement) {
-        await doc.exitPictureInPicture?.();
-        return;
-      }
-
-      await (
-        el as HTMLVideoElement & { requestPictureInPicture: () => Promise<void> }
-      ).requestPictureInPicture();
-    } catch (e) {
-      toast({
-        variant: "error",
-        title: "PiP failed.",
-        description: (e as Error).message || "PiP was blocked by the browser.",
-      });
-    }
-  }, [toast, videoRef]);
-
   useEffect(() => {
     if (!video || !playback) return;
 
@@ -3107,9 +3078,19 @@ export default function WatchClient({
       onPlaybackRateChange: setPlaybackRate,
       storyboard: storyboard ?? undefined,
       chapters,
-      captionStyle: captionsEnabled
-        ? { fontScale: captionFontScale, backgroundOpacity: captionBgOpacity }
-        : undefined,
+      captionStyle: { fontScale: captionFontScale, textOpacity: captionTextOpacity, backgroundOpacity: captionBgOpacity },
+      captionsEnabled,
+      onCaptionsEnabledChange: setCaptionsEnabled,
+      captionLanguage: captionLang,
+      onCaptionLanguageChange: setCaptionLang,
+      onCaptionStyleFontScaleChange: setCaptionFontScale,
+      onCaptionStyleTextOpacityChange: setCaptionTextOpacity,
+      onCaptionStyleBackgroundOpacityChange: setCaptionBgOpacity,
+      onCaptionStyleReset: () => {
+        setCaptionFontScale(1);
+        setCaptionTextOpacity(1);
+        setCaptionBgOpacity(0.6);
+      },
       tracks: captionTracks.map((t) => ({
         src: t.url,
         language: t.lang,
@@ -3128,6 +3109,8 @@ export default function WatchClient({
     autoplayNextEnabled,
     captionBgOpacity,
     captionFontScale,
+    captionLang,
+    captionTextOpacity,
     captionTracks,
     captionsEnabled,
     chapters,
@@ -3185,6 +3168,7 @@ export default function WatchClient({
         captionsEnabled,
         captionLang,
         captionFontScale,
+        captionTextOpacity,
         captionBgOpacity,
       },
       errors: {
@@ -3221,6 +3205,7 @@ export default function WatchClient({
     captionBgOpacity,
     captionFontScale,
     captionLang,
+    captionTextOpacity,
     captionsEnabled,
     error,
     miniEnabled,
@@ -3328,11 +3313,6 @@ export default function WatchClient({
     restoreLastFocus();
   }, [restoreLastFocus]);
 
-  const closeCaptionStyleDialog = useCallback(() => {
-    setCaptionStyleOpen(false);
-    restoreLastFocus();
-  }, [restoreLastFocus]);
-
   const closeReportDialog = useCallback(() => {
     setReportOpen(false);
     setReportBundleText(null);
@@ -3344,7 +3324,6 @@ export default function WatchClient({
       !saveOpen &&
       !sleepTimerOpen &&
       !abRepeatOpen &&
-      !captionStyleOpen &&
       !reportOpen &&
       !actionsOpen &&
       !shareSheetOpen &&
@@ -3369,11 +3348,6 @@ export default function WatchClient({
 
       if (abRepeatOpen) {
         closeAbRepeatDialog();
-        return;
-      }
-
-      if (captionStyleOpen) {
-        closeCaptionStyleDialog();
         return;
       }
 
@@ -3403,10 +3377,8 @@ export default function WatchClient({
   }, [
     abRepeatOpen,
     actionsOpen,
-    captionStyleOpen,
     closeAbRepeatDialog,
     closeActionsSheet,
-    closeCaptionStyleDialog,
     closeReportDialog,
     closeSaveDialog,
     closeShareSheet,
@@ -3446,7 +3418,6 @@ export default function WatchClient({
         saveOpen ||
         sleepTimerOpen ||
         abRepeatOpen ||
-        captionStyleOpen ||
         reportOpen ||
         shortcutsOpen
       ) {
@@ -3461,7 +3432,6 @@ export default function WatchClient({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     abRepeatOpen,
-    captionStyleOpen,
     openShortcutsDialog,
     reportOpen,
     saveOpen,
@@ -4087,7 +4057,6 @@ export default function WatchClient({
     actionsOpen ||
     sleepTimerOpen ||
     abRepeatOpen ||
-    captionStyleOpen ||
     reportOpen ||
     shortcutsOpen;
 
@@ -5978,76 +5947,6 @@ export default function WatchClient({
               >
                 Try copy again
               </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {captionStyleOpen ? (
-        <div
-          className="fixed inset-0 z-40 bg-black/40 p-4"
-          role="presentation"
-          onClick={closeCaptionStyleDialog}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Caption style"
-            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-semibold">Caption style</div>
-              <button
-                type="button"
-                onClick={closeCaptionStyleDialog}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-              >
-                Close
-              </button>
-            </div>
-
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
-                <div className="text-[11px] font-semibold text-muted-foreground">Font size</div>
-                <select
-                  value={String(captionFontScale)}
-                  onChange={(e) => {
-                    const n = Number(e.target.value);
-                    if (Number.isFinite(n) && n > 0) setCaptionFontScale(n);
-                  }}
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "w-full")}
-                >
-                  <option value="0.85">Small</option>
-                  <option value="1">Default</option>
-                  <option value="1.15">Large</option>
-                  <option value="1.3">Extra large</option>
-                </select>
-              </label>
-
-              <label className="space-y-1">
-                <div className="flex items-baseline justify-between gap-2 text-[11px] font-semibold text-muted-foreground">
-                  <span>Background</span>
-                  <span className="text-foreground">
-                    {Math.round(Math.max(0, Math.min(1, captionBgOpacity)) * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(Math.max(0, Math.min(1, captionBgOpacity)) * 100)}
-                  onChange={(e) =>
-                    setCaptionBgOpacity(Math.max(0, Math.min(1, Number(e.target.value) / 100)))
-                  }
-                  className="w-full"
-                  aria-label="Caption background opacity"
-                />
-              </label>
-            </div>
-
-            <div className="mt-3 text-xs text-muted-foreground">
-              Styling is best-effort and may vary by browser.
             </div>
           </div>
         </div>

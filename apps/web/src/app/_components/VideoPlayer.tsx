@@ -17,6 +17,7 @@ const DOUBLE_CLICK_DELAY_MS = 220;
 const STALL_THRESHOLD_MS = 6500;
 
 const SHORTCUT_PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+const SETTINGS_PLAYBACK_RATES = [0.25, 0.5, 1, 1.25, 1.5, 2] as const;
 
 type VideoPlayerProps = {
   src: string;
@@ -36,8 +37,17 @@ type VideoPlayerProps = {
   }>;
   captionStyle?: {
     fontScale: number;
+    textOpacity: number;
     backgroundOpacity: number;
   };
+  captionsEnabled?: boolean;
+  onCaptionsEnabledChange?: (enabled: boolean) => void;
+  captionLanguage?: string | null;
+  onCaptionLanguageChange?: (lang: string | null) => void;
+  onCaptionStyleFontScaleChange?: (fontScale: number) => void;
+  onCaptionStyleTextOpacityChange?: (opacity: number) => void;
+  onCaptionStyleBackgroundOpacityChange?: (opacity: number) => void;
+  onCaptionStyleReset?: () => void;
   storyboard?: {
     intervalSeconds: number;
     width: number;
@@ -228,6 +238,14 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     onVideoRefChange,
     tracks,
     captionStyle,
+    captionsEnabled,
+    onCaptionsEnabledChange,
+    captionLanguage,
+    onCaptionLanguageChange,
+    onCaptionStyleFontScaleChange,
+    onCaptionStyleTextOpacityChange,
+    onCaptionStyleBackgroundOpacityChange,
+    onCaptionStyleReset,
     storyboard,
     chapters,
     onLoadedMetadata,
@@ -258,8 +276,16 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     audioOnlyRef.current = audioOnly;
   }, [audioOnly]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<"root" | "speed" | "captions">("root");
   const [statsOpen, setStatsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!settingsOpen) setSettingsView("root");
+  }, [settingsOpen]);
+
+  const [pipSupported, setPipSupported] = useState(false);
+  const [pipActive, setPipActive] = useState(false);
 
   const shortcutsDialogRef = useRef<HTMLDivElement | null>(null);
   const shortcutsCloseRef = useRef<HTMLButtonElement | null>(null);
@@ -298,6 +324,31 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     },
     [onVideoRefChange, videoRef],
   );
+
+  useEffect(() => {
+    const el = internalVideoRef.current;
+    if (!el) return;
+
+    const doc = document as Document & { pictureInPictureElement?: Element | null };
+    const canRequest =
+      typeof (
+        el as HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> }
+      ).requestPictureInPicture === "function";
+    setPipSupported(Boolean((doc as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled) && canRequest);
+
+    const apply = () => setPipActive(Boolean(doc.pictureInPictureElement));
+    apply();
+
+    const onEnter = () => setPipActive(true);
+    const onLeave = () => setPipActive(false);
+
+    el.addEventListener("enterpictureinpicture", onEnter);
+    el.addEventListener("leavepictureinpicture", onLeave);
+    return () => {
+      el.removeEventListener("enterpictureinpicture", onEnter);
+      el.removeEventListener("leavepictureinpicture", onLeave);
+    };
+  }, [src]);
 
   const openShortcuts = useCallback(() => {
     setShortcutsOpen(true);
@@ -631,12 +682,17 @@ export default function VideoPlayer(props: VideoPlayerProps) {
   const cueCssText = useMemo(() => {
     if (!captionStyle) return null;
     const fontScale = Number.isFinite(captionStyle.fontScale) ? captionStyle.fontScale : 1;
+    const textOpacity =
+      typeof captionStyle.textOpacity === "number" && Number.isFinite(captionStyle.textOpacity)
+        ? clamp01(captionStyle.textOpacity)
+        : 1;
     const backgroundOpacity = clamp01(captionStyle.backgroundOpacity);
     const pct = Math.round(Math.max(0.7, Math.min(1.8, fontScale)) * 100);
 
     return [
       `video[data-vedio-video="1"]::cue {`,
       `  font-size: ${pct}%;`,
+      `  color: rgba(255, 255, 255, ${textOpacity.toFixed(2)});`,
       `  background-color: rgba(0, 0, 0, ${backgroundOpacity.toFixed(2)});`,
       `}`,
     ].join("\n");
@@ -744,6 +800,49 @@ export default function VideoPlayer(props: VideoPlayerProps) {
       // ignore
     }
   }, []);
+
+  const togglePiP = useCallback(async () => {
+    const el = internalVideoRef.current;
+    if (!el) return;
+
+    const doc = document as Document & {
+      pictureInPictureEnabled?: boolean;
+      pictureInPictureElement?: Element | null;
+      exitPictureInPicture?: () => Promise<void>;
+    };
+
+    const enabled = Boolean(doc.pictureInPictureEnabled);
+    const canRequest =
+      typeof (
+        el as HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> }
+      ).requestPictureInPicture === "function";
+
+    if (!enabled || !canRequest) {
+      toast({
+        variant: "error",
+        title: "Picture-in-Picture not available.",
+        description: "Your browser doesn’t support PiP for this video.",
+      });
+      return;
+    }
+
+    try {
+      if (doc.pictureInPictureElement) {
+        await doc.exitPictureInPicture?.();
+        return;
+      }
+
+      await (
+        el as HTMLVideoElement & { requestPictureInPicture: () => Promise<void> }
+      ).requestPictureInPicture();
+    } catch (e) {
+      toast({
+        variant: "error",
+        title: "PiP failed.",
+        description: (e as Error).message || "PiP was blocked by the browser.",
+      });
+    }
+  }, [toast]);
 
   const setPlaybackRateTo = useCallback(
     (nextRate: number) => {
@@ -1315,57 +1414,293 @@ export default function VideoPlayer(props: VideoPlayerProps) {
             </div>
 
             {settingsOpen ? (
-              <div className="pointer-events-auto absolute bottom-16 right-3 w-64 overflow-hidden rounded-2xl border border-border bg-surface/95 p-2 text-foreground shadow-lg backdrop-blur">
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setNativeControls((v) => !v)}
-                >
-                  <span>Use native controls</span>
-                  <span className="text-xs text-muted-foreground">
-                    {nativeControls ? "On" : "Off"}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setStatsOpen((v) => !v)}
-                >
-                  <span>Stats for nerds</span>
-                  <ChevronIcon className={cx("size-4 transition", statsOpen ? "rotate-90" : "")} />
-                </button>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setAudioOnly((v) => !v)}
-                >
-                  <span>Audio-only</span>
-                  <span className="text-xs text-muted-foreground">{audioOnly ? "On" : "Off"}</span>
-                </button>
-	                <button
-	                  type="button"
-	                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-	                  onClick={() => setLoop((v) => !v)}
-	                >
-	                  <span>Loop</span>
-	                  <span className="text-xs text-muted-foreground">{loop ? "On" : "Off"}</span>
-	                </button>
-	                <button
-	                  type="button"
-	                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-	                  onClick={openShortcuts}
-	                >
-	                  <span>Keyboard shortcuts</span>
-	                  <span className="text-xs text-muted-foreground">?</span>
-	                </button>
-	                <button
-	                  type="button"
-	                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-	                  onClick={() => void takeScreenshot()}
-	                >
-                  <span>Screenshot</span>
-                  <span className="text-xs text-muted-foreground">PNG</span>
-                </button>
+              <div className="pointer-events-auto absolute bottom-16 right-3 w-72 overflow-hidden rounded-2xl border border-border bg-surface/95 p-2 text-foreground shadow-lg backdrop-blur">
+                {settingsView === "root" ? (
+                  <>
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setSettingsView("speed")}
+                    >
+                      <span>Playback speed</span>
+                      <span className="text-xs text-muted-foreground">
+                        {Number.isFinite(playbackRate ?? NaN) ? `${playbackRate}×` : "1×"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                      onClick={() => setSettingsView("captions")}
+                      disabled={!tracks || tracks.length === 0}
+                    >
+                      <span>Captions</span>
+                      <span className="text-xs text-muted-foreground">
+                        {tracks && tracks.length > 0 ? (captionsEnabled ? "On" : "Off") : "None"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                      onClick={() => void togglePiP()}
+                      disabled={!pipSupported}
+                    >
+                      <span>Picture-in-Picture</span>
+                      <span className="text-xs text-muted-foreground">{pipActive ? "On" : "Off"}</span>
+                    </button>
+
+                    <div className="my-1 h-px bg-border" />
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setNativeControls((v) => !v)}
+                    >
+                      <span>Use native controls</span>
+                      <span className="text-xs text-muted-foreground">
+                        {nativeControls ? "On" : "Off"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setStatsOpen((v) => !v)}
+                    >
+                      <span>Stats for nerds</span>
+                      <ChevronIcon className={cx("size-4 transition", statsOpen ? "rotate-90" : "")} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setAudioOnly((v) => !v)}
+                    >
+                      <span>Audio-only</span>
+                      <span className="text-xs text-muted-foreground">{audioOnly ? "On" : "Off"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setLoop((v) => !v)}
+                    >
+                      <span>Loop</span>
+                      <span className="text-xs text-muted-foreground">{loop ? "On" : "Off"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={openShortcuts}
+                    >
+                      <span>Keyboard shortcuts</span>
+                      <span className="text-xs text-muted-foreground">?</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => void takeScreenshot()}
+                    >
+                      <span>Screenshot</span>
+                      <span className="text-xs text-muted-foreground">PNG</span>
+                    </button>
+                  </>
+                ) : settingsView === "speed" ? (
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-semibold transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setSettingsView("root")}
+                    >
+                      <span>← Playback speed</span>
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {Number.isFinite(playbackRate ?? NaN) ? `${playbackRate}×` : "1×"}
+                      </span>
+                    </button>
+
+                    {SETTINGS_PLAYBACK_RATES.map((rate) => {
+                      const active = Math.abs((playbackRate ?? 1) - rate) < 0.001;
+                      return (
+                        <button
+                          key={rate}
+                          type="button"
+                          className={cx(
+                            "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition",
+                            active ? "bg-surface-2" : "hover:bg-surface-2",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          )}
+                          onClick={() => setPlaybackRateTo(rate)}
+                        >
+                          <span>{rate}×</span>
+                          <span className="text-xs text-muted-foreground">{active ? "Current" : ""}</span>
+                        </button>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setPlaybackRateTo(1)}
+                    >
+                      <span>Reset speed</span>
+                      <span className="text-xs text-muted-foreground">1×</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-semibold transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setSettingsView("root")}
+                    >
+                      <span>← Captions</span>
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {captionsEnabled ? "On" : "Off"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                      onClick={() => onCaptionsEnabledChange?.(!captionsEnabled)}
+                      disabled={!onCaptionsEnabledChange}
+                    >
+                      <span>Enable captions</span>
+                      <span className="text-xs text-muted-foreground">{captionsEnabled ? "On" : "Off"}</span>
+                    </button>
+
+                    {tracks && tracks.length > 0 ? (
+                      <label className="block space-y-1 px-3">
+                        <div className="text-[11px] font-semibold text-muted-foreground">Language</div>
+                        <select
+                          value={(captionLanguage ?? "").trim()}
+                          onChange={(e) => onCaptionLanguageChange?.(e.target.value ? e.target.value : null)}
+                          disabled={!onCaptionLanguageChange}
+                          className={cx(
+                            ui.button.base,
+                            ui.button.secondary,
+                            ui.button.sm,
+                            "w-full",
+                            !onCaptionLanguageChange ? "opacity-60" : null,
+                          )}
+                        >
+                          <option value="">Auto</option>
+                          {tracks.map((t) => (
+                            <option
+                              key={`${t.src}:${t.language ?? ""}:${t.label ?? ""}`}
+                              value={(t.language ?? "").trim()}
+                              disabled={!t.language}
+                            >
+                              {(t.label ?? t.language ?? "Unknown").trim()}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+
+                    <div className="grid gap-3 px-3">
+                      <label className="space-y-1">
+                        <div className="text-[11px] font-semibold text-muted-foreground">Font size</div>
+                        <select
+                          value={String(captionStyle?.fontScale ?? 1)}
+                          onChange={(e) => {
+                            const n = Number(e.target.value);
+                            if (Number.isFinite(n) && n > 0) onCaptionStyleFontScaleChange?.(n);
+                          }}
+                          disabled={!onCaptionStyleFontScaleChange}
+                          className={cx(
+                            ui.button.base,
+                            ui.button.secondary,
+                            ui.button.sm,
+                            "w-full",
+                            !onCaptionStyleFontScaleChange ? "opacity-60" : null,
+                          )}
+                        >
+                          <option value="0.85">Small</option>
+                          <option value="1">Default</option>
+                          <option value="1.15">Large</option>
+                          <option value="1.3">Extra large</option>
+                        </select>
+                      </label>
+
+                      <label className="space-y-1">
+                        <div className="flex items-baseline justify-between gap-2 text-[11px] font-semibold text-muted-foreground">
+                          <span>Text opacity</span>
+                          <span className="text-foreground">
+                            {Math.round(clamp01(captionStyle?.textOpacity ?? 1) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={Math.round(clamp01(captionStyle?.textOpacity ?? 1) * 100)}
+                          onChange={(e) =>
+                            onCaptionStyleTextOpacityChange?.(
+                              Math.max(0, Math.min(1, Number(e.target.value) / 100)),
+                            )
+                          }
+                          disabled={!onCaptionStyleTextOpacityChange}
+                          className={cx("w-full", !onCaptionStyleTextOpacityChange ? "opacity-60" : null)}
+                          aria-label="Caption text opacity"
+                        />
+                      </label>
+
+                      <label className="space-y-1">
+                        <div className="flex items-baseline justify-between gap-2 text-[11px] font-semibold text-muted-foreground">
+                          <span>Background</span>
+                          <span className="text-foreground">
+                            {Math.round(clamp01(captionStyle?.backgroundOpacity ?? 0.6) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={Math.round(clamp01(captionStyle?.backgroundOpacity ?? 0.6) * 100)}
+                          onChange={(e) =>
+                            onCaptionStyleBackgroundOpacityChange?.(
+                              Math.max(0, Math.min(1, Number(e.target.value) / 100)),
+                            )
+                          }
+                          disabled={!onCaptionStyleBackgroundOpacityChange}
+                          className={cx("w-full", !onCaptionStyleBackgroundOpacityChange ? "opacity-60" : null)}
+                          aria-label="Caption background opacity"
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                        onClick={() => {
+                          if (onCaptionStyleReset) {
+                            onCaptionStyleReset();
+                            return;
+                          }
+                          onCaptionStyleFontScaleChange?.(1);
+                          onCaptionStyleTextOpacityChange?.(1);
+                          onCaptionStyleBackgroundOpacityChange?.(0.6);
+                        }}
+                        disabled={
+                          !onCaptionStyleReset &&
+                          !onCaptionStyleFontScaleChange &&
+                          !onCaptionStyleTextOpacityChange &&
+                          !onCaptionStyleBackgroundOpacityChange
+                        }
+                      >
+                        <span>Reset appearance</span>
+                        <span className="text-xs text-muted-foreground">Default</span>
+                      </button>
+                    </div>
+
+                    <div className="px-3 text-[11px] text-muted-foreground">
+                      Styling is best-effort and may vary by browser.
+                    </div>
+                  </div>
+                )}
               </div>
             ) : null}
 

@@ -42,7 +42,15 @@ type ActivePlayerConfig = {
   title?: string;
   poster?: string | null;
   playbackRate?: number;
-  captionStyle?: { fontScale: number; backgroundOpacity: number };
+  captionStyle?: { fontScale: number; textOpacity: number; backgroundOpacity: number };
+  captionsEnabled?: boolean;
+  onCaptionsEnabledChange?: (enabled: boolean) => void;
+  captionLanguage?: string | null;
+  onCaptionLanguageChange?: (lang: string | null) => void;
+  onCaptionStyleFontScaleChange?: (fontScale: number) => void;
+  onCaptionStyleTextOpacityChange?: (opacity: number) => void;
+  onCaptionStyleBackgroundOpacityChange?: (opacity: number) => void;
+  onCaptionStyleReset?: () => void;
   tracks?: Array<{
     src: string;
     language?: string;
@@ -605,6 +613,14 @@ export function GlobalMiniPlayerProvider({ children }: { children: React.ReactNo
               storyboard={active.storyboard}
               chapters={active.chapters}
               captionStyle={active.captionStyle}
+              captionsEnabled={active.captionsEnabled}
+              onCaptionsEnabledChange={active.onCaptionsEnabledChange}
+              captionLanguage={active.captionLanguage}
+              onCaptionLanguageChange={active.onCaptionLanguageChange}
+              onCaptionStyleFontScaleChange={active.onCaptionStyleFontScaleChange}
+              onCaptionStyleTextOpacityChange={active.onCaptionStyleTextOpacityChange}
+              onCaptionStyleBackgroundOpacityChange={active.onCaptionStyleBackgroundOpacityChange}
+              onCaptionStyleReset={active.onCaptionStyleReset}
               onLoadedMetadata={active.onLoadedMetadata}
               onPlay={active.onPlay}
               onPause={active.onPause}
