@@ -718,6 +718,14 @@ export default function WatchClient({
   } = useGlobalMiniPlayer();
   const [autoplay, setAutoplay] = useState<AutoplayState>("idle");
   const [pipActive, setPipActive] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const saveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
+  const overflowMenuRef = useRef<HTMLDetailsElement | null>(null);
+  const overflowMenuSummaryRef = useRef<HTMLElement | null>(null);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  const shareMenuRef = useRef<HTMLDetailsElement | null>(null);
+  const shareMenuSummaryRef = useRef<HTMLElement | null>(null);
   const [clipOpen, setClipOpen] = useState(false);
   const [clipStartSeconds, setClipStartSeconds] = useState<number | null>(null);
   const [clipEndSeconds, setClipEndSeconds] = useState<number | null>(null);
@@ -842,6 +850,8 @@ export default function WatchClient({
   });
   const [captionStyleOpen, setCaptionStyleOpen] = useState(false);
 
+  const [descriptionExpanded, setDescriptionExpanded] = useState(false);
+  const [chaptersOpen, setChaptersOpen] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [transcriptCues, setTranscriptCues] = useState<TranscriptCue[]>([]);
@@ -873,6 +883,7 @@ export default function WatchClient({
   const [myGroups, setMyGroups] = useState<GroupListItem[]>([]);
   const [myGroupsLoading, setMyGroupsLoading] = useState(false);
   const [myGroupsError, setMyGroupsError] = useState<string | null>(null);
+  const myGroupsFetchedRef = useRef(false);
 
   const [videoGroupIds, setVideoGroupIds] = useState<string[]>([]);
   const [videoGroupNamesById, setVideoGroupNamesById] = useState<Record<string, string>>(
@@ -1530,15 +1541,22 @@ export default function WatchClient({
   }, [authHeader]);
 
   useEffect(() => {
-    setMyGroups([]);
-    setMyGroupsError(null);
-    setMyGroupsLoading(false);
+    if (!authHeader) {
+      myGroupsFetchedRef.current = false;
+      setMyGroups([]);
+      setMyGroupsError(null);
+      setMyGroupsLoading(false);
+      return;
+    }
 
-    if (!authHeader) return;
+    if (!saveOpen) return;
+    if (myGroupsFetchedRef.current) return;
+    myGroupsFetchedRef.current = true;
 
     const ac = new AbortController();
     (async () => {
       try {
+        setMyGroupsError(null);
         setMyGroupsLoading(true);
         const res = await fetch(apiPath("/v1/me/groups?limit=100"), {
           signal: ac.signal,
@@ -1552,6 +1570,7 @@ export default function WatchClient({
         }
 
         if (!res.ok) {
+          myGroupsFetchedRef.current = false;
           setMyGroupsError(`Groups failed: ${res.status}`);
           return;
         }
@@ -1560,6 +1579,7 @@ export default function WatchClient({
         setMyGroups(extractGroupItems(data));
       } catch (e) {
         if ((e as Error).name !== "AbortError") {
+          myGroupsFetchedRef.current = false;
           setMyGroupsError((e as Error).message || "Failed to load groups");
         }
       } finally {
@@ -1568,7 +1588,7 @@ export default function WatchClient({
     })();
 
     return () => ac.abort();
-  }, [authHeader]);
+  }, [authHeader, saveOpen]);
 
   useEffect(() => {
     setVideoGroupIds([]);
@@ -2873,6 +2893,138 @@ export default function WatchClient({
     reportTextareaRef.current?.select();
   }, [reportBundleText, reportOpen]);
 
+  const closeOverflowMenu = useCallback(() => {
+    const details = overflowMenuRef.current;
+    if (details?.open) details.open = false;
+    overflowMenuSummaryRef.current?.focus();
+  }, []);
+
+  const dismissOverflowMenu = useCallback(() => {
+    const details = overflowMenuRef.current;
+    if (details?.open) details.open = false;
+  }, []);
+
+  const closeShareMenu = useCallback(() => {
+    const details = shareMenuRef.current;
+    if (details?.open) details.open = false;
+    shareMenuSummaryRef.current?.focus();
+  }, []);
+
+  const dismissShareMenu = useCallback(() => {
+    const details = shareMenuRef.current;
+    if (details?.open) details.open = false;
+  }, []);
+
+  const closeSaveDialog = useCallback(() => {
+    setSaveOpen(false);
+    queueMicrotask(() => saveButtonRef.current?.focus());
+  }, []);
+
+  const closeClipDialog = useCallback(() => {
+    setClipOpen(false);
+    queueMicrotask(() => shareMenuSummaryRef.current?.focus());
+  }, []);
+
+  const closeSleepTimerDialog = useCallback(() => {
+    setSleepTimerOpen(false);
+    queueMicrotask(() => overflowMenuSummaryRef.current?.focus());
+  }, []);
+
+  const closeAbRepeatDialog = useCallback(() => {
+    setAbRepeatOpen(false);
+    queueMicrotask(() => overflowMenuSummaryRef.current?.focus());
+  }, []);
+
+  const closeCaptionStyleDialog = useCallback(() => {
+    setCaptionStyleOpen(false);
+    queueMicrotask(() => overflowMenuSummaryRef.current?.focus());
+  }, []);
+
+  const closeReportDialog = useCallback(() => {
+    setReportOpen(false);
+    setReportBundleText(null);
+    queueMicrotask(() => overflowMenuSummaryRef.current?.focus());
+  }, []);
+
+  useEffect(() => {
+    if (
+      !saveOpen &&
+      !clipOpen &&
+      !sleepTimerOpen &&
+      !abRepeatOpen &&
+      !captionStyleOpen &&
+      !reportOpen &&
+      !overflowMenuOpen &&
+      !shareMenuOpen
+    ) {
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+
+      if (saveOpen) {
+        closeSaveDialog();
+        return;
+      }
+
+      if (clipOpen) {
+        closeClipDialog();
+        return;
+      }
+
+      if (sleepTimerOpen) {
+        closeSleepTimerDialog();
+        return;
+      }
+
+      if (abRepeatOpen) {
+        closeAbRepeatDialog();
+        return;
+      }
+
+      if (captionStyleOpen) {
+        closeCaptionStyleDialog();
+        return;
+      }
+
+      if (reportOpen) {
+        closeReportDialog();
+        return;
+      }
+
+      if (overflowMenuOpen) {
+        closeOverflowMenu();
+        return;
+      }
+
+      if (shareMenuOpen) {
+        closeShareMenu();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    abRepeatOpen,
+    captionStyleOpen,
+    clipOpen,
+    closeOverflowMenu,
+    closeAbRepeatDialog,
+    closeCaptionStyleDialog,
+    closeClipDialog,
+    closeReportDialog,
+    closeSaveDialog,
+    closeShareMenu,
+    closeSleepTimerDialog,
+    overflowMenuOpen,
+    reportOpen,
+    saveOpen,
+    shareMenuOpen,
+    sleepTimerOpen,
+  ]);
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -2923,13 +3075,32 @@ export default function WatchClient({
   const tags = videoTags;
   const ambientBackdropUrl = (video.thumbnailUrl ?? "").trim() || null;
 
+  const menuItemClass = cx(
+    "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-sm font-medium transition",
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+    "text-foreground hover:bg-surface-2 active:bg-surface-2/80",
+    "disabled:cursor-not-allowed disabled:opacity-50",
+  );
+
+  const openSaveDialog = () => {
+    dismissOverflowMenu();
+    dismissShareMenu();
+    setSaveOpen(true);
+  };
+
+  const openClipDialog = () => {
+    dismissShareMenu();
+    setClipOpen(true);
+  };
+
   return (
+    <>
     <div
       className={cx(
         "space-y-6",
         theatreEnabled
           ? null
-          : "lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-6 lg:space-y-0",
+          : "lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,420px)] lg:items-start lg:gap-6 lg:space-y-0 xl:gap-8",
       )}
     >
       <div className="space-y-6">
@@ -2976,147 +3147,6 @@ export default function WatchClient({
                 ))}
               </div>
             ) : null}
-
-            {video.description ? (
-              <div className="text-sm text-muted-foreground">{video.description}</div>
-            ) : null}
-
-            {chapters.length > 0 ? (
-              <div className="rounded-2xl border border-border bg-surface p-3">
-                <div className="flex items-baseline justify-between gap-3">
-                  <div className="text-sm font-semibold">Chapters</div>
-                  <div className="text-xs text-muted-foreground">
-                    {structuredChaptersLoading
-                      ? "Loading…"
-                      : structuredChapters.length > 0
-                        ? "Structured"
-                        : "From description"}{" "}
-                    · {chapters.length}
-                  </div>
-                </div>
-                <div className="mt-2 space-y-1">
-                  {chapters.map((ch) => {
-                    const active = activeChapterSeconds !== null && ch.seconds === activeChapterSeconds;
-                    return (
-                    <button
-                      key={`${ch.seconds}-${ch.title}`}
-                      type="button"
-                      onClick={() => onJumpToChapter(ch.seconds)}
-                      className={cx(
-                        "flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left transition",
-                        active ? "border-accent/70 bg-accent/10" : null,
-                        "hover:border-muted-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      )}
-                    >
-                      <span className="shrink-0 text-xs font-semibold text-foreground">
-                        {formatSeconds(ch.seconds)}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                        {ch.title}
-                      </span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {active ? "Now" : "→"}
-                      </span>
-                    </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
-
-            {captionTracks.length > 0 && transcriptOpen ? (
-              <div className="rounded-2xl border border-border bg-surface p-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <div className="text-sm font-semibold">Transcript</div>
-                    <div className="text-xs text-muted-foreground">
-                      {selectedCaption?.label ?? selectedCaption?.lang ?? "Captions"} ·{" "}
-                      {filteredTranscriptCues.length}
-                      {transcriptQuery.trim() ? " matches" : " lines"}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {transcriptError ? (
-                      <button
-                        type="button"
-                        onClick={() => setTranscriptReloadToken((v) => v + 1)}
-                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-                      >
-                        Retry
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => setTranscriptOpen(false)}
-                      className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-                    >
-                      Close
-                    </button>
-                  </div>
-                </div>
-
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <input
-                    value={transcriptQuery}
-                    onChange={(e) => setTranscriptQuery(e.target.value)}
-                    placeholder="Search transcript"
-                    className={cx(
-                      "h-9 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground sm:w-64",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    )}
-                  />
-                </div>
-
-                {transcriptLoading ? (
-                  <div className="mt-3 space-y-2">
-                    <div className={cx("h-9", ui.skeleton)} />
-                    <div className={cx("h-9", ui.skeleton)} />
-                    <div className={cx("h-9", ui.skeleton)} />
-                  </div>
-                ) : transcriptError ? (
-                  <div className="mt-3 rounded-xl border border-border bg-surface-2 p-3 text-xs text-muted-foreground">
-                    {transcriptError}
-                  </div>
-                ) : filteredTranscriptCues.length === 0 ? (
-                  <div className="mt-3 rounded-xl border border-border bg-surface-2 p-3 text-xs text-muted-foreground">
-                    No transcript lines.
-                  </div>
-                ) : (
-                  <div className="mt-3 max-h-80 space-y-1 overflow-auto pr-1">
-                    {filteredTranscriptCues.map((cue) => {
-                      const active =
-                        activeTranscriptCueStart !== null &&
-                        Math.abs(cue.startSeconds - activeTranscriptCueStart) < 0.01;
-                      return (
-                        <button
-                          key={`${cue.startSeconds}-${cue.endSeconds}-${cue.text}`}
-                          type="button"
-                          onClick={() => onJumpToChapter(cue.startSeconds)}
-                          className={cx(
-                            "flex w-full items-start gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left text-xs transition",
-                            active ? "border-accent/70 bg-accent/10" : "hover:border-muted-foreground/40",
-                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                          )}
-                        >
-                          <span className="shrink-0 tabular-nums text-[11px] font-semibold text-foreground">
-                            {formatSeconds(cue.startSeconds)}
-                          </span>
-                          <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">
-                            {renderHighlightedText(cue.text, transcriptQuery)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            ) : null}
-            {authHeader && resumeAt && resumeAt > 0 && startAtSeconds === null ? (
-              <div className="text-xs text-muted-foreground">
-                Resume available at{" "}
-                <span className="text-foreground">{formatSeconds(resumeAt)}</span>.
-              </div>
-            ) : null}
             {authHeader && groupBadges.length > 0 ? (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <div className="text-xs text-muted-foreground">In groups:</div>
@@ -3134,14 +3164,14 @@ export default function WatchClient({
           </div>
 
           <div className="flex flex-col items-start gap-2 sm:items-end">
-            <div className="flex flex-wrap gap-2">
+            <div className="flex max-w-full items-center gap-2 overflow-x-auto pb-1 sm:flex-nowrap sm:pb-0">
               {authHeader ? (
                 <>
                   <button
                     type="button"
                     onClick={() => void toggleWatchLater()}
                     disabled={watchLaterBusy}
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
                   >
                     {watchLater === true ? "★ Saved" : "☆ Watch later"}
                   </button>
@@ -3149,584 +3179,425 @@ export default function WatchClient({
                     type="button"
                     onClick={() => void toggleLike()}
                     disabled={likeBusy}
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
                   >
                     {likeBusy ? "Saving…" : video.likedByMe === true ? "♥ Liked" : "♡ Like"}
                   </button>
                   <button
+                    ref={saveButtonRef}
                     type="button"
-                    onClick={() => {
-                      const el = document.getElementById("groups");
-                      el?.scrollIntoView({ behavior: "smooth", block: "start" });
-                    }}
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    onClick={openSaveDialog}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
                   >
-                    Save to playlist
+                    Save
                   </button>
                 </>
               ) : (
                 <Link
                   href={loginHref(watchPath)}
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "shrink-0")}
                 >
                   Log in to save
                 </Link>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !miniEnabled;
-                  setMiniEnabled(next);
-                  toast({
-                    variant: "info",
-                    title: next ? "Mini player enabled." : "Mini player disabled.",
-                    description: next
-                      ? "Navigate away from Watch and the video will keep playing."
-                      : "Leaving Watch will stop playback.",
-                    durationMs: 3500,
-                  });
-                }}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                title="Mini player"
+
+              <details
+                ref={shareMenuRef}
+                className="relative shrink-0"
+                onToggle={() => setShareMenuOpen(Boolean(shareMenuRef.current?.open))}
               >
-                {miniEnabled ? "Mini on" : "Mini off"}
-              </button>
-              <button
-                type="button"
-                onClick={toggleDownload}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              >
-                {downloaded ? "⬇ Downloaded" : "⬇ Save to downloads"}
-              </button>
-              <button
-                type="button"
-                onClick={onAddToQueue}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              >
-              Add to queue
-            </button>
-            <button
-              type="button"
-              onClick={onPlayNext}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-            >
-              Play next
-            </button>
-            <button
-              type="button"
-              onClick={goPrev}
-              disabled={!prevVideoPath}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="Previous video"
-            >
-              ← Prev
-            </button>
-            <button
-              type="button"
-              onClick={goNext}
-              disabled={!nextVideoPath}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="Next video"
-            >
-              Next →
-            </button>
-            <button
-              type="button"
-              onClick={() => void onCopyWatchLink()}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-            >
-              Share
-            </button>
-            <button
-              type="button"
-              onClick={() => void onCopyTimestampLink()}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="Copy link at current time"
-            >
-              Copy time
-            </button>
-            <button
-              type="button"
-              onClick={() => void onReportProblem()}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="Report a problem (copy debug bundle)"
-            >
-              Report a problem
-            </button>
-            <button
-              type="button"
-              onClick={() => void onTogglePiP()}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="Picture-in-Picture"
-            >
-              {pipActive ? "Exit PiP" : "PiP"}
-            </button>
-            {isDesktop ? (
-              <button
-                type="button"
-                onClick={() => setTheatreMode((v) => !v)}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                title="Theatre mode"
-              >
-                {theatreEnabled ? "Theatre on" : "Theatre off"}
-              </button>
-            ) : null}
-            {isDesktop ? (
-              <button
-                type="button"
-                onClick={() => setAmbientMode((v) => !v)}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                title="Ambient mode"
-              >
-                {ambientEnabled ? "Ambient on" : "Ambient off"}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={toggleAudioOnlyMode}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="Audio-only"
-            >
-              {audioOnlyMode ? "Audio-only on" : "Audio-only off"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSleepTimerOpen((v) => !v)}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="Sleep timer"
-            >
-              {sleepTimerLabel}
-            </button>
-            <button
-              type="button"
-              onClick={() => setAbRepeatOpen((v) => !v)}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="A–B repeat"
-            >
-              {abRepeatLabel}
-            </button>
-            <button
-              type="button"
-              onClick={() => setClipOpen((v) => !v)}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="Create a clip link (start/end)"
-            >
-              Clip
-            </button>
-            <button
-              type="button"
-              onClick={() => void onDownload()}
-              disabled={downloadBusy}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              title="Download this video"
-            >
-              {downloadBusy ? "Downloading…" : "Download"}
-            </button>
-            {captionTracks.length > 0 ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setCaptionsEnabled((v) => !v)}
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                  title="Captions"
-                >
-                  CC {captionsEnabled ? "On" : "Off"}
-                </button>
-                {captionTracks.length > 1 ? (
-                  <select
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                    value={selectedCaption?.lang ?? captionTracks[0]?.lang ?? ""}
-                    onChange={(e) => setCaptionLang(e.target.value)}
-                    aria-label="Caption language"
-                  >
-                    {captionTracks.map((t) => (
-                      <option key={`${t.lang}:${t.url}`} value={t.lang}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => setTranscriptOpen((v) => !v)}
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                  title="Transcript"
-                >
-                  {transcriptOpen ? "Transcript open" : "Transcript"}
-                </button>
-                {captionsEnabled ? (
-                  <button
-                    type="button"
-                    onClick={() => setCaptionStyleOpen((v) => !v)}
-                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                    title="Caption style"
-                  >
-                    {captionStyleOpen ? "Caption style open" : "Caption style"}
-                  </button>
-                ) : null}
-              </>
-            ) : null}
-            <label className="sr-only" htmlFor="watch-playback-rate">
-              Playback speed
-            </label>
-            <select
-              id="watch-playback-rate"
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              value={String(playbackRate)}
-              onChange={(e) => setPlaybackRate(Number(e.target.value))}
-            >
-              {PLAYBACK_RATES.map((rate) => (
-                <option key={rate} value={String(rate)}>
-                  {rate}×
-                </option>
-              ))}
-            </select>
-            {authHeader && resumeAt && resumeAt > 0 && startAtSeconds === null ? (
-              <button
-                type="button"
-                onClick={startOver}
-                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-              >
-                Start over
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => {
-                refreshPlaybackUrl().catch((e) =>
-                  toast({
-                    variant: "error",
-                    title: "Refresh failed.",
-                    description: String(e),
-                  }),
-                );
-              }}
-              disabled={playbackRefreshBusy}
-              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-            >
-	              {playbackRefreshBusy ? "Refreshing…" : "Refresh link"}
-	            </button>
-	            </div>
-
-	            {sleepTimerOpen ? (
-	              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
-	                <div className="flex flex-wrap items-center justify-between gap-2">
-	                  <div className="font-medium text-foreground">Sleep timer</div>
-	                  <button
-	                    type="button"
-	                    onClick={() => setSleepTimerOpen(false)}
-	                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-	                  >
-	                    Close
-	                  </button>
-	                </div>
-
-	                <div className="mt-2 flex flex-wrap gap-2">
-	                  <button
-	                    type="button"
-	                    onClick={clearSleepTimer}
-	                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-	                  >
-	                    Off
-	                  </button>
-	                  <button
-	                    type="button"
-	                    onClick={() => setSleepTimerEndOfVideo(videoId)}
-	                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-	                  >
-	                    End of video
-	                  </button>
-	                  {[5, 10, 15, 30, 60].map((m) => (
-	                    <button
-	                      key={m}
-	                      type="button"
-	                      onClick={() => setSleepTimerMinutes(m)}
-	                      className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-	                    >
-	                      {m}m
-	                    </button>
-	                  ))}
-	                </div>
-
-	                <div className="mt-2 text-[11px] text-muted-foreground">
-	                  {sleepTimer.mode === "off"
-	                    ? "Off."
-	                    : sleepTimer.mode === "end"
-	                      ? "Will stop at the end of this video (autoplay next disabled)."
-	                      : `Will stop in ${formatSeconds(
-	                          Math.max(0, Math.ceil((sleepRemainingMs ?? 0) / 1000)),
-	                        )} (autoplay next disabled).`}
-	                </div>
-	              </div>
-	            ) : null}
-
-	            {abRepeatOpen ? (
-	              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
-	                <div className="flex flex-wrap items-center justify-between gap-2">
-	                  <div className="font-medium text-foreground">A–B repeat</div>
-	                  <button
-	                    type="button"
-	                    onClick={() => setAbRepeatOpen(false)}
-	                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-	                  >
-	                    Close
-	                  </button>
-	                </div>
-
-	                <div className="mt-2 grid gap-2 sm:grid-cols-2">
-	                  <div className="rounded-xl border border-border bg-surface-2 p-2">
-	                    <div className="text-[11px] font-semibold text-muted-foreground">A</div>
-	                    <div className="mt-1 flex items-center justify-between gap-2">
-	                      <div className="text-foreground">
-	                        {abRepeat.aSeconds == null ? "—" : formatSeconds(abRepeat.aSeconds)}
-	                      </div>
-	                      <button
-	                        type="button"
-	                        onClick={onSetAbRepeatA}
-	                        className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-	                      >
-	                        Use current
-	                      </button>
-	                    </div>
-	                  </div>
-
-	                  <div className="rounded-xl border border-border bg-surface-2 p-2">
-	                    <div className="text-[11px] font-semibold text-muted-foreground">B</div>
-	                    <div className="mt-1 flex items-center justify-between gap-2">
-	                      <div className="text-foreground">
-	                        {abRepeat.bSeconds == null ? "—" : formatSeconds(abRepeat.bSeconds)}
-	                      </div>
-	                      <button
-	                        type="button"
-	                        onClick={onSetAbRepeatB}
-	                        className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-	                      >
-	                        Use current
-	                      </button>
-	                    </div>
-	                  </div>
-	                </div>
-
-	                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-	                  <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
-	                    <input
-	                      type="checkbox"
-	                      checked={abRepeat.enabled}
-	                      className={ui.control.checkbox}
-	                      onChange={(e) => onToggleAbRepeat(e.target.checked)}
-	                    />
-	                    Loop A–B
-	                  </label>
-
-	                  <button
-	                    type="button"
-	                    onClick={onClearAbRepeat}
-	                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-	                  >
-	                    Clear
-	                  </button>
-	                </div>
-
-	                <div className="mt-2 text-[11px] text-muted-foreground">
-	                  Persists per device for this video.
-	                </div>
-	              </div>
-	            ) : null}
-
-	            {clipOpen ? (
-	              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
-	                <div className="flex flex-wrap items-center justify-between gap-2">
-	                  <div className="font-medium text-foreground">Clip link</div>
-	                  <button
-                    type="button"
-                    onClick={() => setClipOpen(false)}
-                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-                  >
-                    Close
-                  </button>
-                </div>
-
-                <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                  <div className="rounded-xl border border-border bg-surface-2 p-2">
-                    <div className="text-[11px] font-semibold text-muted-foreground">
-                      Start
-                    </div>
-                    <div className="mt-1 flex items-center justify-between gap-2">
-                      <div className="text-foreground">
-                        {formatSeconds(
-                          clipStartSeconds ?? Math.floor(videoRef.current?.currentTime ?? 0),
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setClipStartSeconds(
-                            Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
-                          )
-                        }
-                        className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-                      >
-                        Use current
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-border bg-surface-2 p-2">
-                    <div className="text-[11px] font-semibold text-muted-foreground">
-                      End (optional)
-                    </div>
-                    <div className="mt-1 flex items-center justify-between gap-2">
-                      <input
-                        inputMode="numeric"
-                        pattern="[0-9]*"
-                        value={clipEndSeconds === null ? "" : String(clipEndSeconds)}
-                        onChange={(e) => {
-                          const raw = e.target.value.trim();
-                          if (!raw) {
-                            setClipEndSeconds(null);
-                            return;
-                          }
-                          const n = Number(raw);
-                          if (!Number.isFinite(n) || n <= 0) return;
-                          setClipEndSeconds(Math.floor(n));
-                        }}
-                        placeholder="seconds"
-                        className={cx(
-                          "w-28 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-foreground",
-                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        )}
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setClipEndSeconds(
-                            Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
-                          )
-                        }
-                        className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-                      >
-                        Use current
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    Uses query params <span className="text-foreground">t</span> and{" "}
-                    <span className="text-foreground">end</span>.
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void onCopyClipLink()}
-                    className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
-                  >
-                    Copy clip link
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            {reportOpen && reportBundleText ? (
-              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-medium text-foreground">Debug bundle</div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReportOpen(false);
-                      setReportBundleText(null);
-                    }}
-                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
-                  >
-                    Close
-                  </button>
-                </div>
-
-                <textarea
-                  ref={reportTextareaRef}
-                  value={reportBundleText}
-                  readOnly
-                  rows={10}
+                <summary
+                  ref={shareMenuSummaryRef}
                   className={cx(
-                    "mt-2 w-full resize-none rounded-xl border border-border bg-surface px-3 py-2 font-mono text-[11px] text-foreground",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "list-none [&::-webkit-details-marker]:hidden",
+                    ui.button.base,
+                    ui.button.secondary,
+                    ui.button.sm,
                   )}
-                />
-
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                  <div>Does not include auth tokens or secret headers.</div>
+                  aria-label="Share menu"
+                >
+                  Share
+                </summary>
+                <div
+                  className={[
+                    "absolute right-0 top-[calc(100%+0.5rem)] z-30 w-64 overflow-hidden rounded-2xl border border-border bg-surface shadow-lg",
+                    "p-2",
+                  ].join(" ")}
+                  role="menu"
+                >
                   <button
                     type="button"
-                    onClick={() => void onReportProblem()}
-                    className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissShareMenu();
+                      void onCopyWatchLink();
+                    }}
+                    role="menuitem"
                   >
-                    Try copy again
+                    Copy link
                   </button>
-                </div>
-              </div>
-            ) : null}
-
-            {captionStyleOpen ? (
-              <div className="w-full max-w-xl rounded-2xl border border-border bg-surface p-3 text-xs text-muted-foreground">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-medium text-foreground">Caption style</div>
                   <button
                     type="button"
-                    onClick={() => setCaptionStyleOpen(false)}
-                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissShareMenu();
+                      void onCopyTimestampLink();
+                    }}
+                    role="menuitem"
                   >
-                    Close
+                    Copy link at time
+                  </button>
+                  <button type="button" className={menuItemClass} onClick={openClipDialog} role="menuitem">
+                    Clip link…
                   </button>
                 </div>
+              </details>
 
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  <label className="space-y-1">
-                    <div className="text-[11px] font-semibold text-muted-foreground">
-                      Font size
-                    </div>
-                    <select
-                      value={String(captionFontScale)}
-                      onChange={(e) => {
-                        const n = Number(e.target.value);
-                        if (Number.isFinite(n) && n > 0) setCaptionFontScale(n);
+              <details
+                ref={overflowMenuRef}
+                className="relative shrink-0"
+                onToggle={() => setOverflowMenuOpen(Boolean(overflowMenuRef.current?.open))}
+              >
+                <summary
+                  ref={overflowMenuSummaryRef}
+                  className={cx(
+                    "list-none [&::-webkit-details-marker]:hidden",
+                    ui.button.base,
+                    ui.button.secondary,
+                    ui.button.icon,
+                  )}
+                  aria-label="More actions"
+                >
+                  ⋯
+                </summary>
+                <div
+                  className={[
+                    "absolute right-0 top-[calc(100%+0.5rem)] z-30 w-72 overflow-hidden rounded-2xl border border-border bg-surface shadow-lg",
+                    "p-2",
+                  ].join(" ")}
+                  role="menu"
+                >
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      onAddToQueue();
+                    }}
+                    role="menuitem"
+                  >
+                    Add to queue
+                  </button>
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      onPlayNext();
+                    }}
+                    role="menuitem"
+                  >
+                    Play next
+                  </button>
+                  <Link
+                    href="/queue"
+                    className={menuItemClass}
+                    onClick={dismissOverflowMenu}
+                    role="menuitem"
+                  >
+                    Open queue
+                  </Link>
+                  <div className="my-2 h-px bg-border" />
+
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      const next = !miniEnabled;
+                      setMiniEnabled(next);
+                      toast({
+                        variant: "info",
+                        title: next ? "Mini player enabled." : "Mini player disabled.",
+                        description: next
+                          ? "Navigate away from Watch and the video will keep playing."
+                          : "Leaving Watch will stop playback.",
+                        durationMs: 3500,
+                      });
+                    }}
+                    role="menuitem"
+                  >
+                    <span>Mini player</span>
+                    <span className="text-muted-foreground">{miniEnabled ? "On" : "Off"}</span>
+                  </button>
+                  {isDesktop ? (
+                    <button
+                      type="button"
+                      className={menuItemClass}
+                      onClick={() => {
+                        dismissOverflowMenu();
+                        setTheatreMode((v) => !v);
                       }}
-                      className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "w-full")}
+                      role="menuitem"
                     >
-                      <option value="0.85">Small</option>
-                      <option value="1">Default</option>
-                      <option value="1.15">Large</option>
-                      <option value="1.3">Extra large</option>
-                    </select>
-                  </label>
+                      <span>Theatre</span>
+                      <span className="text-muted-foreground">{theatreEnabled ? "On" : "Off"}</span>
+                    </button>
+                  ) : null}
+                  {isDesktop ? (
+                    <button
+                      type="button"
+                      className={menuItemClass}
+                      onClick={() => {
+                        dismissOverflowMenu();
+                        setAmbientMode((v) => !v);
+                      }}
+                      role="menuitem"
+                    >
+                      <span>Ambient</span>
+                      <span className="text-muted-foreground">{ambientEnabled ? "On" : "Off"}</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      toggleAudioOnlyMode();
+                    }}
+                    role="menuitem"
+                  >
+                    <span>Audio-only</span>
+                    <span className="text-muted-foreground">{audioOnlyMode ? "On" : "Off"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      void onTogglePiP();
+                    }}
+                    role="menuitem"
+                  >
+                    <span>Picture-in-Picture</span>
+                    <span className="text-muted-foreground">{pipActive ? "On" : "Off"}</span>
+                  </button>
+                  <div className="my-2 h-px bg-border" />
 
-                  <label className="space-y-1">
-                    <div className="flex items-baseline justify-between gap-2 text-[11px] font-semibold text-muted-foreground">
-                      <span>Background</span>
-                      <span className="text-foreground">
-                        {Math.round(Math.max(0, Math.min(1, captionBgOpacity)) * 100)}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={Math.round(Math.max(0, Math.min(1, captionBgOpacity)) * 100)}
-                      onChange={(e) =>
-                        setCaptionBgOpacity(Math.max(0, Math.min(1, Number(e.target.value) / 100)))
-                      }
-                      className="w-full"
-                      aria-label="Caption background opacity"
-                    />
-                  </label>
-                </div>
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      setSleepTimerOpen(true);
+                    }}
+                    role="menuitem"
+                  >
+                    <span>Sleep timer</span>
+                    <span className="text-muted-foreground">{sleepTimerLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      setAbRepeatOpen(true);
+                    }}
+                    role="menuitem"
+                  >
+                    <span>A–B repeat</span>
+                    <span className="text-muted-foreground">{abRepeatLabel}</span>
+                  </button>
 
-                <div className="mt-3 text-[11px] text-muted-foreground">
-                  Styling is best-effort and may vary by browser.
+                  <div className="my-2 h-px bg-border" />
+                  <div className="px-3 py-2 text-xs font-semibold text-muted-foreground">Playback speed</div>
+                  {PLAYBACK_RATES.map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      className={menuItemClass}
+                      onClick={() => {
+                        dismissOverflowMenu();
+                        setPlaybackRate(rate);
+                      }}
+                      role="menuitem"
+                    >
+                      <span>{rate}×</span>
+                      {Number(playbackRate) === rate ? (
+                        <span className="text-muted-foreground">✓</span>
+                      ) : (
+                        <span />
+                      )}
+                    </button>
+                  ))}
+
+                  {authHeader && resumeAt && resumeAt > 0 && startAtSeconds === null ? (
+                    <button
+                      type="button"
+                      className={menuItemClass}
+                      onClick={() => {
+                        dismissOverflowMenu();
+                        startOver();
+                      }}
+                      role="menuitem"
+                    >
+                      Start over
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    disabled={playbackRefreshBusy}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      refreshPlaybackUrl().catch((e) =>
+                        toast({
+                          variant: "error",
+                          title: "Refresh failed.",
+                          description: String(e),
+                        }),
+                      );
+                    }}
+                    role="menuitem"
+                  >
+                    {playbackRefreshBusy ? "Refreshing…" : "Refresh link"}
+                  </button>
+
+                  {captionTracks.length > 0 ? (
+                    <>
+                      <div className="my-2 h-px bg-border" />
+                      <button
+                        type="button"
+                        className={menuItemClass}
+                        onClick={() => {
+                          dismissOverflowMenu();
+                          setCaptionsEnabled((v) => !v);
+                        }}
+                        role="menuitem"
+                      >
+                        <span>Captions</span>
+                        <span className="text-muted-foreground">{captionsEnabled ? "On" : "Off"}</span>
+                      </button>
+                      {captionTracks.length > 1 ? (
+                        <div className="px-3 py-2 text-xs font-semibold text-muted-foreground">
+                          Caption language
+                        </div>
+                      ) : null}
+                      {captionTracks.length > 1
+                        ? captionTracks.map((t) => (
+                            <button
+                              key={`${t.lang}:${t.url}`}
+                              type="button"
+                              className={menuItemClass}
+                              onClick={() => {
+                                dismissOverflowMenu();
+                                setCaptionLang(t.lang);
+                              }}
+                              role="menuitem"
+                            >
+                              <span>{t.label}</span>
+                              {selectedCaption?.lang === t.lang ? (
+                                <span className="text-muted-foreground">✓</span>
+                              ) : (
+                                <span />
+                              )}
+                            </button>
+                          ))
+                        : null}
+                      <button
+                        type="button"
+                        className={menuItemClass}
+                        disabled={!captionsEnabled}
+                        onClick={() => {
+                          dismissOverflowMenu();
+                          setCaptionStyleOpen(true);
+                        }}
+                        role="menuitem"
+                      >
+                        Caption style…
+                      </button>
+                      <button
+                        type="button"
+                        className={menuItemClass}
+                        onClick={() => {
+                          dismissOverflowMenu();
+                          setTranscriptOpen(true);
+                        }}
+                        role="menuitem"
+                      >
+                        Transcript panel
+                      </button>
+                    </>
+                  ) : null}
+
+                  <div className="my-2 h-px bg-border" />
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      toggleDownload();
+                    }}
+                    role="menuitem"
+                  >
+                    {downloaded ? "Remove from Downloads" : "Save to Downloads"}
+                  </button>
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    disabled={downloadBusy}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      void onDownload();
+                    }}
+                    role="menuitem"
+                  >
+                    {downloadBusy ? "Downloading…" : "Download file"}
+                  </button>
+
+                  <div className="my-2 h-px bg-border" />
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    disabled={!prevVideoPath}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      goPrev();
+                    }}
+                    role="menuitem"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    disabled={!nextVideoPath}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      goNext();
+                    }}
+                    role="menuitem"
+                  >
+                    Next
+                  </button>
+
+                  <div className="my-2 h-px bg-border" />
+                  <button
+                    type="button"
+                    className={menuItemClass}
+                    onClick={() => {
+                      dismissOverflowMenu();
+                      void onReportProblem();
+                    }}
+                    role="menuitem"
+                  >
+                    Report a problem
+                  </button>
                 </div>
-              </div>
-            ) : null}
+              </details>
+            </div>
           </div>
+
         </div>
 
         {video.status !== "published" ? (
@@ -3883,175 +3754,188 @@ export default function WatchClient({
           </div>
         ) : null}
 
-        <div
-          id="groups"
-          className="scroll-mt-24 rounded-2xl border border-border bg-surface p-5"
-        >
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <div className="text-sm font-semibold">Save to playlist</div>
-              <div className="mt-1 text-xs text-muted-foreground">
-                Add or remove this video from your playlists (groups).
-              </div>
-            </div>
-            <Link
-              href="/groups"
-              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-            >
-              My playlists
-            </Link>
-          </div>
 
-          {authHeader ? (
-            <div className="mt-4 space-y-2">
-              <div className="flex flex-col gap-2 sm:flex-row">
-                {myGroups.length > 0 ? (
-                  <input
-                    value={groupsQuery}
-                    onChange={(e) => setGroupsQuery(e.target.value)}
-                    placeholder="Search playlists"
-                    className={cx(
-                      "h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground sm:w-64",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    )}
-                    aria-label="Search playlists"
-                  />
-                ) : null}
-
-                <div className="flex w-full gap-2">
-                  <input
-                    value={createGroupName}
-                    onChange={(e) => setCreateGroupName(e.target.value)}
-                    placeholder="New playlist name"
-                    className={cx(
-                      "h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    )}
-                    aria-label="New playlist name"
-                  />
-                  <select
-                    value={createGroupVisibility}
-                    onChange={(e) => setCreateGroupVisibility(e.target.value as GroupVisibility)}
-                    className={cx(
-                      "h-10 rounded-xl border border-border bg-surface px-3 text-sm text-foreground",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    )}
-                    aria-label="Playlist visibility"
-                  >
-                    <option value="private">Private</option>
-                    <option value="unlisted">Unlisted</option>
-                    <option value="public">Public</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => void onCreateGroup()}
-                    disabled={createGroupBusy}
-                    className={cx(ui.button.base, ui.button.primary, ui.button.sm, "shrink-0")}
-                  >
-                    {createGroupBusy ? "Creating…" : "Create"}
-                  </button>
+        <div className="space-y-4">
+          {video.description ? (
+            <div className="rounded-2xl border border-border bg-surface p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold">Description</div>
+                  {authHeader && resumeAt && resumeAt > 0 && startAtSeconds === null ? (
+                    <div className="text-xs text-muted-foreground">
+                      Resume available at <span className="text-foreground">{formatSeconds(resumeAt)}</span>.
+                    </div>
+                  ) : null}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setDescriptionExpanded((v) => !v)}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  {descriptionExpanded ? "Show less" : "Show more"}
+                </button>
+              </div>
+              <div
+                className={cx(
+                  "mt-3 whitespace-pre-wrap text-sm text-muted-foreground",
+                  descriptionExpanded ? null : "line-clamp-4",
+                )}
+              >
+                {video.description}
               </div>
             </div>
           ) : null}
 
-          {!authHeader ? (
-            <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
-              <div className="text-sm font-medium">Log in to save to playlists</div>
-              <div className="mt-1 text-sm text-muted-foreground">
-                Save published videos to your playlists to watch later.
-              </div>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Link
-                  href={loginHref(watchPath)}
-                  className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+          {chapters.length > 0 ? (
+            <div className="rounded-2xl border border-border bg-surface p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold">Chapters</div>
+                  <div className="text-xs text-muted-foreground">
+                    {structuredChaptersLoading
+                      ? "Loading…"
+                      : structuredChapters.length > 0
+                        ? "Structured"
+                        : "From description"}{" "}
+                    · {chapters.length}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChaptersOpen((v) => !v)}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
                 >
-                  Log in
-                </Link>
-                <Link
-                  href="/"
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-                >
-                  Back to Browse
-                </Link>
+                  {chaptersOpen ? "Hide" : "Show"}
+                </button>
               </div>
-            </div>
-          ) : videoGroupsForbidden ? (
-            <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
-              {video.status === "published"
-                ? "Saving this video to playlists isn’t available yet."
-                : "Only the uploader can save this video to playlists."}
-            </div>
-          ) : myGroupsLoading || videoGroupsLoading ? (
-            <div className="mt-4 space-y-2">
-              <div className={cx("h-10", ui.skeleton)} />
-              <div className={cx("h-10", ui.skeleton)} />
-              <div className={cx("h-10", ui.skeleton)} />
-            </div>
-          ) : myGroupsError ? (
-            <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
-              Couldn’t load your groups. {myGroupsError}
-            </div>
-          ) : myGroups.length === 0 ? (
-            <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
-              <div className="text-sm font-medium">No playlists yet</div>
-              <div className="mt-1 text-sm text-muted-foreground">
-                Create a playlist to start saving videos.
-              </div>
-            </div>
-          ) : (
-            <div className="mt-4 space-y-3">
-              {groupEditBlocked ? (
-                <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
-                  Playlist saving is blocked for this video.
+
+              {chaptersOpen ? (
+                <div className="mt-3 max-h-80 space-y-1 overflow-auto pr-1">
+                  {chapters.map((ch) => {
+                    const active =
+                      activeChapterSeconds !== null && ch.seconds === activeChapterSeconds;
+                    return (
+                      <button
+                        key={`${ch.seconds}-${ch.title}`}
+                        type="button"
+                        onClick={() => onJumpToChapter(ch.seconds)}
+                        className={cx(
+                          "flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left transition",
+                          active ? "border-accent/70 bg-accent/10" : null,
+                          "hover:border-muted-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        )}
+                      >
+                        <span className="shrink-0 text-xs font-semibold text-foreground">
+                          {formatSeconds(ch.seconds)}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                          {ch.title}
+                        </span>
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {active ? "Now" : "→"}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
-
-              <div className="grid gap-2 sm:grid-cols-2">
-                {filteredGroups.length === 0 ? (
-                  <div className="sm:col-span-2 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
-                    No playlists match “{groupsQuery.trim()}”.
-                  </div>
-                ) : null}
-
-                {filteredGroups.map((g) => {
-                  const checked = selectedGroupIds.has(g.groupId);
-                  const busy = Boolean(groupBusyById[g.groupId]);
-                  const disabled = !canEditGroups || busy;
-                  return (
-                    <label
-                      key={g.groupId}
-                      className={cx(
-                        "flex items-start gap-3 rounded-xl border border-border bg-surface-2 p-3",
-                        disabled ? "opacity-70" : "hover:border-muted-foreground/40",
-                      )}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={disabled}
-                        className={ui.control.checkbox}
-                        onChange={(e) =>
-                          void toggleGroupMembership(g.groupId, e.target.checked)
-                        }
-                      />
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm font-medium">
-                          {g.name}
-                        </span>
-                        {typeof g.videoCount === "number" ? (
-                          <span className="block text-xs text-muted-foreground">
-                            {g.videoCount} videos
-                          </span>
-                        ) : null}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
             </div>
-          )}
+          ) : null}
+
+          {captionTracks.length > 0 ? (
+            <div className="rounded-2xl border border-border bg-surface p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold">Transcript</div>
+                  <div className="text-xs text-muted-foreground">
+                    {selectedCaption?.label ?? selectedCaption?.lang ?? "Captions"}
+                    {transcriptOpen ? (
+                      <> · {filteredTranscriptCues.length}{transcriptQuery.trim() ? " matches" : " lines"}</>
+                    ) : null}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTranscriptOpen((v) => !v)}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  {transcriptOpen ? "Close" : "Open"}
+                </button>
+              </div>
+
+              {transcriptOpen ? (
+                <>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <input
+                      value={transcriptQuery}
+                      onChange={(e) => setTranscriptQuery(e.target.value)}
+                      placeholder="Search transcript"
+                      className={cx(
+                        "h-9 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground sm:w-64",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      )}
+                    />
+                    {transcriptError ? (
+                      <button
+                        type="button"
+                        onClick={() => setTranscriptReloadToken((v) => v + 1)}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                      >
+                        Retry
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {transcriptLoading ? (
+                    <div className="mt-3 space-y-2">
+                      <div className={cx("h-9", ui.skeleton)} />
+                      <div className={cx("h-9", ui.skeleton)} />
+                      <div className={cx("h-9", ui.skeleton)} />
+                    </div>
+                  ) : transcriptError ? (
+                    <div className="mt-3 rounded-xl border border-border bg-surface-2 p-3 text-xs text-muted-foreground">
+                      {transcriptError}
+                    </div>
+                  ) : filteredTranscriptCues.length == 0 ? (
+                    <div className="mt-3 rounded-xl border border-border bg-surface-2 p-3 text-xs text-muted-foreground">
+                      No transcript lines.
+                    </div>
+                  ) : (
+                    <div className="mt-3 max-h-80 space-y-1 overflow-auto pr-1">
+                      {filteredTranscriptCues.map((cue) => {
+                        const active =
+                          activeTranscriptCueStart !== null &&
+                          Math.abs(cue.startSeconds - activeTranscriptCueStart) < 0.01;
+                        return (
+                          <button
+                            key={`${cue.startSeconds}-${cue.endSeconds}-${cue.text}`}
+                            type="button"
+                            onClick={() => onJumpToChapter(cue.startSeconds)}
+                            className={cx(
+                              "flex w-full items-start gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left text-xs transition",
+                              active
+                                ? "border-accent/70 bg-accent/10"
+                                : "hover:border-muted-foreground/40",
+                              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            )}
+                          >
+                            <span className="shrink-0 tabular-nums text-[11px] font-semibold text-foreground">
+                              {formatSeconds(cue.startSeconds)}
+                            </span>
+                            <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">
+                              {renderHighlightedText(cue.text, transcriptQuery)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+          ) : null}
         </div>
+
 
         <div className="flex flex-col gap-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -4317,5 +4201,555 @@ export default function WatchClient({
         </aside>
       ) : null}
     </div>
+
+      {saveOpen ? (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 p-4"
+          role="presentation"
+          onClick={closeSaveDialog}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Save to playlist"
+            className="mx-auto w-full max-w-3xl rounded-2xl border border-border bg-surface p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold">Save to playlist</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  Add or remove this video from your playlists (groups).
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  href="/groups"
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                  onClick={closeSaveDialog}
+                >
+                  My playlists
+                </Link>
+                <button
+                  type="button"
+                  onClick={closeSaveDialog}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            {authHeader ? (
+              <div className="mt-4 space-y-2">
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  {myGroups.length > 0 ? (
+                    <input
+                      value={groupsQuery}
+                      onChange={(e) => setGroupsQuery(e.target.value)}
+                      placeholder="Search playlists"
+                      className={cx(
+                        "h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground sm:w-64",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      )}
+                      aria-label="Search playlists"
+                      disabled={createGroupBusy}
+                    />
+                  ) : null}
+
+                  <div className="flex w-full gap-2">
+                    <input
+                      value={createGroupName}
+                      onChange={(e) => setCreateGroupName(e.target.value)}
+                      placeholder="New playlist name"
+                      className={cx(
+                        "h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      )}
+                      aria-label="New playlist name"
+                      disabled={createGroupBusy}
+                    />
+                    <select
+                      value={createGroupVisibility}
+                      onChange={(e) =>
+                        setCreateGroupVisibility(e.target.value as GroupVisibility)
+                      }
+                      className={cx(
+                        "h-10 rounded-xl border border-border bg-surface px-3 text-sm text-foreground",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      )}
+                      aria-label="Playlist visibility"
+                      disabled={createGroupBusy}
+                    >
+                      <option value="private">Private</option>
+                      <option value="unlisted">Unlisted</option>
+                      <option value="public">Public</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void onCreateGroup()}
+                      disabled={createGroupBusy}
+                      className={cx(ui.button.base, ui.button.primary, ui.button.sm, "shrink-0")}
+                    >
+                      {createGroupBusy ? "Creating…" : "Create"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {!authHeader ? (
+              <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
+                <div className="text-sm font-medium">Log in to save to playlists</div>
+                <div className="mt-1 text-sm text-muted-foreground">
+                  Save published videos to your playlists to watch later.
+                </div>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Link
+                    href={loginHref(watchPath)}
+                    className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                    onClick={closeSaveDialog}
+                  >
+                    Log in
+                  </Link>
+                  <Link
+                    href="/"
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                    onClick={closeSaveDialog}
+                  >
+                    Back to Browse
+                  </Link>
+                </div>
+              </div>
+            ) : videoGroupsForbidden ? (
+              <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                {video.status === "published"
+                  ? "Saving this video to playlists isn’t available yet."
+                  : "Only the uploader can save this video to playlists."}
+              </div>
+            ) : myGroupsLoading || videoGroupsLoading ? (
+              <div className="mt-4 space-y-2">
+                <div className={cx("h-10", ui.skeleton)} />
+                <div className={cx("h-10", ui.skeleton)} />
+                <div className={cx("h-10", ui.skeleton)} />
+              </div>
+            ) : myGroupsError ? (
+              <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                Couldn’t load your groups. {myGroupsError}
+              </div>
+            ) : myGroups.length === 0 ? (
+              <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
+                <div className="text-sm font-medium">No playlists yet</div>
+                <div className="mt-1 text-sm text-muted-foreground">
+                  Create a playlist to start saving videos.
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {groupEditBlocked ? (
+                  <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                    Playlist saving is blocked for this video.
+                  </div>
+                ) : null}
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {filteredGroups.length === 0 ? (
+                    <div className="sm:col-span-2 rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                      No playlists match “{groupsQuery.trim()}”.
+                    </div>
+                  ) : null}
+
+                  {filteredGroups.map((g) => {
+                    const checked = selectedGroupIds.has(g.groupId);
+                    const busy = Boolean(groupBusyById[g.groupId]);
+                    const disabled = !canEditGroups || busy;
+                    return (
+                      <label
+                        key={g.groupId}
+                        className={cx(
+                          "flex items-start gap-3 rounded-xl border border-border bg-surface-2 p-3",
+                          disabled ? "opacity-70" : "hover:border-muted-foreground/40",
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={disabled}
+                          className={ui.control.checkbox}
+                          onChange={(e) =>
+                            void toggleGroupMembership(g.groupId, e.target.checked)
+                          }
+                        />
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium">{g.name}</span>
+                          {typeof g.videoCount === "number" ? (
+                            <span className="block text-xs text-muted-foreground">
+                              {g.videoCount} videos
+                            </span>
+                          ) : null}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {sleepTimerOpen ? (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 p-4"
+          role="presentation"
+          onClick={closeSleepTimerDialog}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Sleep timer"
+            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold">Sleep timer</div>
+              <button
+                type="button"
+                onClick={closeSleepTimerDialog}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">
+              <button
+                type="button"
+                onClick={clearSleepTimer}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Off
+              </button>
+              <button
+                type="button"
+                onClick={() => setSleepTimerEndOfVideo(videoId)}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                End of video
+              </button>
+              {[5, 10, 15, 30, 60].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setSleepTimerMinutes(m)}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  {m}m
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-3 text-xs text-muted-foreground">
+              {sleepTimer.mode === "off"
+                ? "Off."
+                : sleepTimer.mode === "end"
+                  ? "Will stop at the end of this video (autoplay next disabled)."
+                  : `Will stop in ${formatSeconds(
+                      Math.max(0, Math.ceil((sleepRemainingMs ?? 0) / 1000)),
+                    )} (autoplay next disabled).`}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {abRepeatOpen ? (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 p-4"
+          role="presentation"
+          onClick={closeAbRepeatDialog}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="A–B repeat"
+            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold">A–B repeat</div>
+              <button
+                type="button"
+                onClick={closeAbRepeatDialog}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <div className="rounded-xl border border-border bg-surface-2 p-2">
+                <div className="text-[11px] font-semibold text-muted-foreground">A</div>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <div className="text-foreground">
+                    {abRepeat.aSeconds == null ? "—" : formatSeconds(abRepeat.aSeconds)}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onSetAbRepeatA}
+                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                  >
+                    Use current
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-border bg-surface-2 p-2">
+                <div className="text-[11px] font-semibold text-muted-foreground">B</div>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <div className="text-foreground">
+                    {abRepeat.bSeconds == null ? "—" : formatSeconds(abRepeat.bSeconds)}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onSetAbRepeatB}
+                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                  >
+                    Use current
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={abRepeat.enabled}
+                  className={ui.control.checkbox}
+                  onChange={(e) => onToggleAbRepeat(e.target.checked)}
+                />
+                Loop A–B
+              </label>
+
+              <button
+                type="button"
+                onClick={onClearAbRepeat}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Clear
+              </button>
+            </div>
+
+            <div className="mt-3 text-xs text-muted-foreground">
+              Persists per device for this video.
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {clipOpen ? (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 p-4"
+          role="presentation"
+          onClick={closeClipDialog}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Clip link"
+            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold">Clip link</div>
+              <button
+                type="button"
+                onClick={closeClipDialog}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <div className="rounded-xl border border-border bg-surface-2 p-2">
+                <div className="text-[11px] font-semibold text-muted-foreground">Start</div>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <div className="text-foreground">
+                    {formatSeconds(
+                      clipStartSeconds ?? Math.floor(videoRef.current?.currentTime ?? 0),
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setClipStartSeconds(
+                        Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
+                      )
+                    }
+                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                  >
+                    Use current
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-border bg-surface-2 p-2">
+                <div className="text-[11px] font-semibold text-muted-foreground">End</div>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <div className="text-foreground">
+                    {clipEndSeconds == null ? "—" : formatSeconds(clipEndSeconds)}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setClipEndSeconds(
+                        Math.max(0, Math.floor(videoRef.current?.currentTime ?? 0)),
+                      )
+                    }
+                    className={cx(ui.button.base, ui.button.ghost, ui.button.xs)}
+                  >
+                    Use current
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <div>
+                Uses query params <span className="text-foreground">t</span> and{" "}
+                <span className="text-foreground">end</span>.
+              </div>
+              <button
+                type="button"
+                onClick={() => void onCopyClipLink()}
+                className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+              >
+                Copy clip link
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {reportOpen && reportBundleText ? (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 p-4"
+          role="presentation"
+          onClick={closeReportDialog}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Debug bundle"
+            className="mx-auto w-full max-w-3xl rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold">Debug bundle</div>
+              <button
+                type="button"
+                onClick={closeReportDialog}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            <textarea
+              ref={reportTextareaRef}
+              value={reportBundleText}
+              readOnly
+              rows={10}
+              className={cx(
+                "mt-3 w-full resize-none rounded-xl border border-border bg-surface px-3 py-2 font-mono text-[11px] text-foreground",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              )}
+            />
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <div>Does not include auth tokens or secret headers.</div>
+              <button
+                type="button"
+                onClick={() => void onReportProblem()}
+                className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+              >
+                Try copy again
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {captionStyleOpen ? (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 p-4"
+          role="presentation"
+          onClick={closeCaptionStyleDialog}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Caption style"
+            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold">Caption style</div>
+              <button
+                type="button"
+                onClick={closeCaptionStyleDialog}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1">
+                <div className="text-[11px] font-semibold text-muted-foreground">Font size</div>
+                <select
+                  value={String(captionFontScale)}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n) && n > 0) setCaptionFontScale(n);
+                  }}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "w-full")}
+                >
+                  <option value="0.85">Small</option>
+                  <option value="1">Default</option>
+                  <option value="1.15">Large</option>
+                  <option value="1.3">Extra large</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex items-baseline justify-between gap-2 text-[11px] font-semibold text-muted-foreground">
+                  <span>Background</span>
+                  <span className="text-foreground">
+                    {Math.round(Math.max(0, Math.min(1, captionBgOpacity)) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(Math.max(0, Math.min(1, captionBgOpacity)) * 100)}
+                  onChange={(e) =>
+                    setCaptionBgOpacity(Math.max(0, Math.min(1, Number(e.target.value) / 100)))
+                  }
+                  className="w-full"
+                  aria-label="Caption background opacity"
+                />
+              </label>
+            </div>
+
+            <div className="mt-3 text-xs text-muted-foreground">
+              Styling is best-effort and may vary by browser.
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
