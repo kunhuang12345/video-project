@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable @next/next/no-img-element */
+
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -20,6 +22,7 @@ type PublicUserResponse = {
   userId: string;
   displayName?: string | null;
   avatarUrl?: string | null;
+  bannerUrl?: string | null;
   publishedVideoCount?: number | null;
   followerCount?: number | null;
   bio?: string | null;
@@ -368,6 +371,16 @@ export default function ChannelClient({ userId }: { userId: string }) {
 
   return (
     <div className="space-y-6">
+      {profile?.bannerUrl ? (
+        <div className="overflow-hidden rounded-2xl border border-border bg-surface">
+          <img
+            src={profile.bannerUrl}
+            alt=""
+            className="h-28 w-full object-cover sm:h-40"
+            loading="lazy"
+          />
+        </div>
+      ) : null}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="space-y-3">
           <div className="flex items-center gap-3">

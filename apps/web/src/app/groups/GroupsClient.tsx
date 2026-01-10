@@ -43,6 +43,51 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+function extractVideoId(token: string): string | null {
+  const trimmed = token.trim();
+  if (!trimmed) return null;
+
+  const fromPath = (pathname: string): string | null => {
+    const parts = pathname.split("/").filter(Boolean);
+    if (parts[0] === "watch" && parts[1]) {
+      try {
+        return decodeURIComponent(parts[1]);
+      } catch {
+        return parts[1];
+      }
+    }
+    return null;
+  };
+
+  try {
+    const url = new URL(trimmed);
+    return fromPath(url.pathname);
+  } catch {
+    // ignore
+  }
+
+  if (trimmed.startsWith("/watch/")) {
+    return fromPath(trimmed);
+  }
+
+  return trimmed;
+}
+
+function parseImportedVideoIds(text: string): string[] {
+  const tokens = text.split(/[\s,]+/g).map((it) => it.trim()).filter(Boolean);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const tok of tokens) {
+    const id = extractVideoId(tok);
+    if (!id) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
 export default function GroupsClient() {
   const router = useRouter();
   const { toast } = useToast();
@@ -57,6 +102,12 @@ export default function GroupsClient() {
   const [createVisibility, setCreateVisibility] = useState<GroupVisibility>("private");
   const [createBusy, setCreateBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [importName, setImportName] = useState("");
+  const [importVisibility, setImportVisibility] = useState<GroupVisibility>("private");
+  const [importText, setImportText] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
 
   const [busyById, setBusyById] = useState<Record<string, boolean>>({});
   const [deletedById, setDeletedById] = useState<Record<string, boolean>>({});
@@ -101,6 +152,125 @@ export default function GroupsClient() {
     setToken(null);
     router.replace(loginHref("/groups"));
   }, [router]);
+
+  const onCloseImport = useCallback(() => {
+    if (importBusy) return;
+    setImportOpen(false);
+    setImportName("");
+    setImportVisibility("private");
+    setImportText("");
+  }, [importBusy]);
+
+  const onImport = useCallback(async () => {
+    if (!authHeader) return;
+    if (importBusy) return;
+
+    const ids = parseImportedVideoIds(importText);
+    if (ids.length === 0) {
+      setError("Paste at least one watch link or video ID.");
+      return;
+    }
+
+    const name = importName.trim() || "Imported playlist";
+
+    setImportBusy(true);
+    setError(null);
+    try {
+      const createRes = await fetch(apiPath("/v1/me/groups"), {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({ name, visibility: importVisibility }),
+      });
+
+      if (createRes.status === 401 || createRes.status === 403) {
+        onUnauthorized();
+        return;
+      }
+      if (!createRes.ok) throw new Error(`Create failed: ${createRes.status}`);
+
+      const created = (await createRes.json().catch(() => null)) as { groupId?: unknown } | null;
+      const groupId = created && typeof created.groupId === "string" ? created.groupId : null;
+      if (!groupId) throw new Error("Create failed: missing groupId");
+
+      const queue = [...ids];
+      const counts = { added: 0, failed: 0, skipped: 0 };
+
+      const workerCount = Math.min(5, queue.length);
+      const workers = Array.from({ length: workerCount }).map(async () => {
+        const local = { added: 0, failed: 0, skipped: 0 };
+        while (queue.length > 0) {
+          const nextId = queue.shift();
+          if (!nextId) break;
+          try {
+            const res = await fetch(
+              apiPath(
+                `/v1/me/groups/${encodeURIComponent(groupId)}/videos/${encodeURIComponent(nextId)}`,
+              ),
+              {
+                method: "PUT",
+                headers: { accept: "application/json", Authorization: authHeader },
+              },
+            );
+
+            if (res.status === 401 || res.status === 403) {
+              onUnauthorized();
+              return;
+            }
+
+            if (res.status === 409) {
+              local.skipped += 1;
+              continue;
+            }
+
+            if (!res.ok && res.status !== 204) {
+              local.failed += 1;
+              continue;
+            }
+
+            local.added += 1;
+          } catch {
+            local.failed += 1;
+          }
+        }
+        return local;
+      });
+
+      const results = await Promise.all(workers);
+      for (const r of results) {
+        if (!r) continue;
+        counts.added += r.added;
+        counts.failed += r.failed;
+        counts.skipped += r.skipped;
+      }
+
+      toast({
+        variant: counts.failed ? "error" : "success",
+        title: "Import finished.",
+        description: [
+          `${counts.added} added`,
+          counts.skipped ? `${counts.skipped} skipped` : null,
+          counts.failed ? `${counts.failed} failed` : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      });
+
+      setReloadNonce((n) => n + 1);
+      onCloseImport();
+      router.push(`/groups/${encodeURIComponent(groupId)}`);
+      router.refresh();
+    } catch (e) {
+      const msg = (e as Error).message || "Import failed";
+      setError(msg);
+      toast({ variant: "error", title: "Import failed.", description: msg });
+    } finally {
+      setImportBusy(false);
+    }
+  }, [authHeader, importBusy, importName, importText, importVisibility, onCloseImport, onUnauthorized, router, toast]);
 
   const list = useHybridList<GroupListItem>({
     enabled: Boolean(authHeader),
@@ -311,12 +481,18 @@ export default function GroupsClient() {
           see published videos. Set visibility to Unlisted or Public to share.
         </p>
       </div>
-        <Link
-          href="/upload"
-          className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
-        >
-          Upload MP4
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setImportOpen(true)}
+            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+          >
+            Import playlist
+          </button>
+          <Link href="/upload" className={cx(ui.button.base, ui.button.primary, ui.button.sm)}>
+            Upload MP4
+          </Link>
+        </div>
       </div>
 
       <form onSubmit={onCreate} className="flex flex-col gap-2 sm:flex-row">
@@ -452,6 +628,89 @@ export default function GroupsClient() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      ) : null}
+
+      {importOpen ? (
+        <div className="fixed inset-0 z-40 bg-black/40 p-4" role="presentation" onClick={onCloseImport}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Import playlist"
+            className="mx-auto w-full max-w-2xl rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold">Import playlist</div>
+                <div className="mt-1 text-sm text-muted-foreground">
+                  Paste watch links (one per line) or raw video IDs to create a new playlist.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onCloseImport}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                disabled={importBusy}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-4 grid gap-3">
+              <div className="grid gap-2 sm:grid-cols-3">
+                <label className="grid gap-1 sm:col-span-2">
+                  <span className="text-xs font-medium text-muted-foreground">Playlist name</span>
+                  <input
+                    value={importName}
+                    onChange={(e) => setImportName(e.target.value)}
+                    placeholder="Imported playlist"
+                    className={ui.control.base}
+                    disabled={importBusy}
+                  />
+                </label>
+                <label className="grid gap-1">
+                  <span className="text-xs font-medium text-muted-foreground">Visibility</span>
+                  <select
+                    value={importVisibility}
+                    onChange={(e) => setImportVisibility(e.target.value as GroupVisibility)}
+                    className={cx(ui.control.base, "h-10")}
+                    disabled={importBusy}
+                  >
+                    <option value="private">Private</option>
+                    <option value="unlisted">Unlisted</option>
+                    <option value="public">Public</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="grid gap-1">
+                <span className="text-xs font-medium text-muted-foreground">Links / IDs</span>
+                <textarea
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  rows={8}
+                  placeholder="https://example.com/watch/<videoId>\n<videoId>\n..."
+                  className={cx(ui.control.base, "resize-y")}
+                  disabled={importBusy}
+                />
+              </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-muted-foreground">
+                  {parseImportedVideoIds(importText).length} unique video ID(s) detected (max 200).
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void onImport()}
+                  disabled={importBusy || parseImportedVideoIds(importText).length === 0}
+                  className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                >
+                  {importBusy ? "Importing…" : "Import"}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       ) : null}

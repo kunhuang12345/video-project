@@ -11,7 +11,7 @@ import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
 import { formatWhen } from "@/lib/formatWhen";
 import { useHybridList } from "@/lib/hybridList";
-import { normalizeTag } from "@/lib/p5Discoverability";
+import { formatViewCount, normalizeTag } from "@/lib/p5Discoverability";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import StudioDetailsEditor from "./StudioDetailsEditor";
@@ -20,6 +20,7 @@ import StudioCaptionsManager from "./StudioCaptionsManager";
 import StudioChaptersEditor from "./StudioChaptersEditor";
 
 type StatusFilter = "all" | "uploading" | "ready" | "published";
+type StudioSort = "new" | "views" | "likes";
 
 const PAGE_SIZE = 24;
 const MAX_LIMIT = 200;
@@ -149,6 +150,10 @@ export default function StudioClient() {
       ? statusParam
       : "all";
 
+  const sortParam = (searchParams.get("sort") ?? "new").toLowerCase();
+  const sort: StudioSort = sortParam === "views" || sortParam === "likes" ? sortParam : "new";
+  const apiSort: Exclude<StudioSort, "likes"> = sort === "likes" ? "new" : sort;
+
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
@@ -201,8 +206,9 @@ export default function StudioClient() {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
     if (status !== "all") params.set("status", status);
+    if (apiSort !== "new") params.set("sort", apiSort);
     return params.toString();
-  }, [q, status]);
+  }, [apiSort, q, status]);
 
   const onUnauthorized = useCallback(() => {
     clearStoredAuthToken();
@@ -279,7 +285,7 @@ export default function StudioClient() {
 
   const list = useHybridList<VideoListItem>({
     enabled: Boolean(authHeader),
-    key: `studio:${reloadNonce}:${q}:${status}`,
+    key: `studio:${reloadNonce}:${q}:${status}:${sort}`,
     endpoint: "/v1/me/videos",
     baseQuery,
     pageSize: PAGE_SIZE,
@@ -290,8 +296,24 @@ export default function StudioClient() {
   });
 
   const items = useMemo(
-    () => list.items.filter((it) => !deletedIds[it.videoId]),
-    [deletedIds, list.items],
+    () => {
+      const base = list.items.filter((it) => !deletedIds[it.videoId]);
+      if (sort === "likes") {
+        return [...base].sort((a, b) => {
+          const al = typeof a.likeCount === "number" ? a.likeCount : Number(a.likeCount);
+          const bl = typeof b.likeCount === "number" ? b.likeCount : Number(b.likeCount);
+          const aLikes = Number.isFinite(al) && al >= 0 ? al : 0;
+          const bLikes = Number.isFinite(bl) && bl >= 0 ? bl : 0;
+          if (bLikes !== aLikes) return bLikes - aLikes;
+          const ad = typeof a.createdAt === "string" ? new Date(a.createdAt).getTime() : 0;
+          const bd = typeof b.createdAt === "string" ? new Date(b.createdAt).getTime() : 0;
+          if (bd !== ad) return bd - ad;
+          return b.videoId.localeCompare(a.videoId);
+        });
+      }
+      return base;
+    },
+    [deletedIds, list.items, sort],
   );
 
   useEffect(() => {
@@ -304,14 +326,15 @@ export default function StudioClient() {
     setError(null);
     setTagsOverrideById({});
     setDetailsOverrideById({});
-  }, [q, reloadNonce, status]);
+  }, [q, reloadNonce, sort, status]);
 
   const setUrlState = useCallback(
-    (next: { q: string; status: StatusFilter }) => {
+    (next: { q: string; status: StatusFilter; sort: StudioSort }) => {
       router.replace(
         `/studio${buildQueryString({
           q: next.q.trim() ? next.q.trim() : null,
           status: next.status !== "all" ? next.status : null,
+          sort: next.sort !== "new" ? next.sort : null,
         })}`,
       );
     },
@@ -759,7 +782,7 @@ export default function StudioClient() {
             e.preventDefault();
             const el = e.currentTarget.querySelector("input");
             const value = el && "value" in el ? String(el.value ?? "") : "";
-            setUrlState({ q: value, status });
+            setUrlState({ q: value, status, sort });
           }}
           className="flex w-full max-w-xl items-center gap-2"
         >
@@ -777,30 +800,46 @@ export default function StudioClient() {
           </button>
         </form>
 
-        <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
-          {STATUS_TABS.map((t) => {
-            const active = status === t.key;
-            return (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => setUrlState({ q, status: t.key })}
-                className={
-                  active
-                    ? cx(
-                        ui.button.base,
-                        ui.button.secondary,
-                        ui.button.sm,
-                        "bg-background shadow-sm",
-                      )
-                    : cx(ui.button.base, ui.button.ghost, ui.button.sm)
-                }
-                aria-pressed={active}
-              >
-                {t.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
+            {STATUS_TABS.map((t) => {
+              const active = status === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setUrlState({ q, status: t.key, sort })}
+                  className={
+                    active
+                      ? cx(
+                          ui.button.base,
+                          ui.button.secondary,
+                          ui.button.sm,
+                          "bg-background shadow-sm",
+                        )
+                      : cx(ui.button.base, ui.button.ghost, ui.button.sm)
+                  }
+                  aria-pressed={active}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+          <select
+            value={sort}
+            onChange={(e) => {
+              const raw = e.target.value;
+              const next: StudioSort = raw === "views" || raw === "likes" ? raw : "new";
+              setUrlState({ q, status, sort: next });
+            }}
+            className={cx(ui.control.base, "h-10")}
+            aria-label="Sort videos"
+          >
+            <option value="new">Newest</option>
+            <option value="views">Most views</option>
+            <option value="likes">Most likes</option>
+          </select>
         </div>
       </div>
 
@@ -959,6 +998,18 @@ export default function StudioClient() {
               const title = details?.title ?? v.title;
               const description = details?.description ?? v.description;
 
+              const viewsRaw = typeof v.viewCount === "number" ? v.viewCount : Number(v.viewCount);
+              const viewsCount =
+                Number.isFinite(viewsRaw) && viewsRaw >= 0 ? Math.floor(viewsRaw) : null;
+              const viewsLabel =
+                viewsCount === null ? "—" : formatViewCount(viewsCount) ?? String(viewsCount);
+
+              const likesRaw = typeof v.likeCount === "number" ? v.likeCount : Number(v.likeCount);
+              const likesCount =
+                Number.isFinite(likesRaw) && likesRaw >= 0 ? Math.floor(likesRaw) : null;
+              const likesLabel =
+                likesCount === null ? "—" : formatViewCount(likesCount) ?? String(likesCount);
+
               return (
                 <div
                   key={v.videoId}
@@ -990,6 +1041,9 @@ export default function StudioClient() {
                         <div className="truncate text-sm font-semibold">{title}</div>
                         <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
                           {description || "—"}
+                        </div>
+                        <div className="mt-2 text-xs text-muted-foreground">
+                          {viewsLabel} views • {likesLabel} likes
                         </div>
                       </div>
                     </div>

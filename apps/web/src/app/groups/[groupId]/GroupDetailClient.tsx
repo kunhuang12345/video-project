@@ -125,6 +125,9 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
+  const [duplicateBusy, setDuplicateBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+
   const [ownerOrderIds, setOwnerOrderIds] = useState<string[]>([]);
   const [orderTouched, setOrderTouched] = useState(false);
   const [orderBusy, setOrderBusy] = useState(false);
@@ -255,6 +258,93 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
     () => orderedVideos(ownerVideos.items, ownerOrderIds),
     [ownerOrderIds, ownerVideos.items],
   );
+
+  const onDuplicate = useCallback(async () => {
+    if (!authHeader) return;
+    if (duplicateBusy) return;
+
+    setDuplicateBusy(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const suggestedName = groupName?.trim() ? `${groupName.trim()} (copy)` : undefined;
+      const res = await fetch(apiPath(`/v1/me/groups/${encodeURIComponent(groupId)}/duplicate`), {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          Authorization: authHeader,
+        },
+        body: JSON.stringify(suggestedName ? { name: suggestedName } : {}),
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        onOwnerUnauthorized();
+        return;
+      }
+
+      if (res.status === 404) {
+        toast({
+          variant: "info",
+          title: "Duplicate not available yet.",
+          description: "This server doesn’t support playlist duplication yet.",
+        });
+        return;
+      }
+
+      if (!res.ok) throw new Error(`Duplicate failed: ${res.status}`);
+
+      const data = (await res.json().catch(() => null)) as { groupId?: unknown } | null;
+      const nextGroupId = data && typeof data.groupId === "string" ? data.groupId : null;
+      if (!nextGroupId) throw new Error("Duplicate failed: missing groupId");
+
+      toast({ variant: "success", title: "Playlist duplicated." });
+      router.push(`/groups/${encodeURIComponent(nextGroupId)}`);
+      router.refresh();
+    } catch (e) {
+      const msg = (e as Error).message || "Duplicate failed";
+      setError(msg);
+      toast({ variant: "error", title: "Duplicate failed.", description: msg });
+    } finally {
+      setDuplicateBusy(false);
+    }
+  }, [authHeader, duplicateBusy, groupId, groupName, onOwnerUnauthorized, router, toast]);
+
+  const onExportLinks = useCallback(async () => {
+    if (exportBusy) return;
+    if (ownerOrderedVideos.length === 0) {
+      toast({ variant: "info", title: "Nothing to export." });
+      return;
+    }
+    if (typeof window === "undefined") return;
+
+    setExportBusy(true);
+    try {
+      const base = window.location.origin;
+      const text = ownerOrderedVideos
+        .map(
+          (v) =>
+            `${base}/watch/${encodeURIComponent(v.videoId)}?groupId=${encodeURIComponent(groupId)}`,
+        )
+        .join("\n");
+
+      await navigator.clipboard.writeText(text);
+      toast({
+        variant: "success",
+        title: "Playlist links copied.",
+        description: `${ownerOrderedVideos.length} link${ownerOrderedVideos.length === 1 ? "" : "s"}`,
+      });
+    } catch {
+      toast({
+        variant: "error",
+        title: "Copy failed.",
+        description: "Your browser blocked clipboard access.",
+      });
+    } finally {
+      setExportBusy(false);
+    }
+  }, [exportBusy, groupId, ownerOrderedVideos, toast]);
 
   const onMoveVideo = useCallback(
     (videoId: string, direction: -1 | 1) => {
@@ -875,25 +965,41 @@ export default function GroupDetailClient({ groupId }: { groupId: string }) {
             Public playlists show published videos only. Private playlists are visible to you only.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={onCopyOwnerLink}
-            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-          >
-            Copy owner link
-          </button>
-          <button
-            type="button"
-            onClick={onCopyPublicLink}
-            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
-          >
-            Copy public link
-          </button>
-          {publicHref ? (
-            <Link
-              href={publicHref}
+	        <div className="flex flex-wrap gap-2">
+	          <button
+	            type="button"
+	            onClick={onCopyOwnerLink}
+	            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+	          >
+	            Copy owner link
+	          </button>
+	          <button
+	            type="button"
+	            onClick={onCopyPublicLink}
+	            className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+	          >
+	            Copy public link
+	          </button>
+            <button
+              type="button"
+              onClick={() => void onExportLinks()}
+              disabled={exportBusy || ownerOrderedVideos.length === 0}
               className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              {exportBusy ? "Copying…" : "Export links"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void onDuplicate()}
+              disabled={duplicateBusy}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              {duplicateBusy ? "Duplicating…" : "Duplicate"}
+            </button>
+	          {publicHref ? (
+	            <Link
+	              href={publicHref}
+	              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
             >
               View public page
             </Link>

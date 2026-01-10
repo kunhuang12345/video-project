@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
+import { apiPath } from "@/lib/apiBasePath";
+import { useWatchHistory } from "@/lib/history";
 import { useHybridList } from "@/lib/hybridList";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
@@ -16,35 +18,122 @@ function loginHref(next: string): string {
   return `/login?${params.toString()}`;
 }
 
+function buildQueryString(params: Record<string, string | null | undefined>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (!v) continue;
+    sp.set(k, v);
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : "";
+}
+
+type FollowingItem = {
+  userId: string;
+  displayName: string;
+};
+
+function normalizeFollowingItems(data: unknown): FollowingItem[] {
+  if (!data || typeof data !== "object") return [];
+  const raw = data as Record<string, unknown>;
+  const items = Array.isArray(raw.items) ? raw.items : [];
+  return items.flatMap((it): FollowingItem[] => {
+    if (!it || typeof it !== "object") return [];
+    const obj = it as Record<string, unknown>;
+    const userId = typeof obj.userId === "string" ? obj.userId : null;
+    if (!userId) return [];
+    const displayName =
+      typeof obj.displayName === "string" && obj.displayName.trim()
+        ? obj.displayName.trim()
+        : userId;
+    return [{ userId, displayName }];
+  });
+}
+
 export default function SubscriptionsClient() {
   const router = useRouter();
+  const searchParams = useSearchParams();
 
   const [token, setToken] = useState<string | null>(() => getStoredAuthToken());
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
 
+  const unwatched = (searchParams.get("unwatched") ?? "") === "1";
+  const creator = (searchParams.get("creator") ?? "").trim() || null;
+  const subscriptionsPath = useMemo(
+    () =>
+      `/subscriptions${buildQueryString({
+        unwatched: unwatched ? "1" : null,
+        creator: creator ? creator : null,
+      })}`,
+    [creator, unwatched],
+  );
+
   useEffect(() => {
     if (!token) {
-      router.replace(loginHref("/subscriptions"));
+      router.replace(loginHref(subscriptionsPath));
       return;
     }
-  }, [router, token]);
+  }, [router, subscriptionsPath, token]);
 
   const onUnauthorized = useCallback(() => {
     clearStoredAuthToken();
     setToken(null);
-    router.replace(loginHref("/subscriptions"));
-  }, [router]);
+    router.replace(loginHref(subscriptionsPath));
+  }, [router, subscriptionsPath]);
 
   const listHeaders = useMemo(
     () => (authHeader ? { Authorization: authHeader } : undefined),
     [authHeader],
   );
 
+  const baseQuery = useMemo(() => {
+    const params = new URLSearchParams();
+    if (unwatched) params.set("unwatched", "1");
+    if (creator) params.set("creatorUserId", creator);
+    return params.toString();
+  }, [creator, unwatched]);
+
+  const [following, setFollowing] = useState<FollowingItem[]>([]);
+  const [followingLoading, setFollowingLoading] = useState(false);
+  const [followingError, setFollowingError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!authHeader) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setFollowingLoading(true);
+        setFollowingError(null);
+        const res = await fetch(apiPath(`/v1/me/following?limit=200`), {
+          signal: ac.signal,
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          onUnauthorized();
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Load failed: ${res.status}`);
+        const data = (await res.json()) as unknown;
+        setFollowing(normalizeFollowingItems(data));
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        setFollowingError((e as Error).message || "Failed to load creators");
+      } finally {
+        setFollowingLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, onUnauthorized]);
+
   const list = useHybridList<VideoListItem>({
     enabled: Boolean(authHeader),
-    key: `subscriptions:${Boolean(authHeader)}`,
+    key: `subscriptions:${Boolean(authHeader)}:${unwatched ? "unwatched" : "all"}:${creator ?? "all"}`,
     endpoint: "/v1/me/subscriptions",
-    baseQuery: "",
+    baseQuery,
     pageSize: 24,
     maxLimit: 200,
     headers: listHeaders,
@@ -53,13 +142,35 @@ export default function SubscriptionsClient() {
     notFoundMessage: "Subscriptions aren’t available yet.",
   });
 
+  const history = useWatchHistory();
+  const watchedIds = useMemo(() => new Set(history.map((it) => it.videoId)), [history]);
+
+  const filteredItems = useMemo(() => {
+    let items = list.items;
+    if (creator) items = items.filter((v) => v.creatorUserId === creator);
+    if (unwatched) items = items.filter((v) => !(v.watchedByMe === true || watchedIds.has(v.videoId)));
+    return items;
+  }, [creator, list.items, unwatched, watchedIds]);
+
+  const setFilters = useCallback(
+    (next: { unwatched: boolean; creator: string | null }) => {
+      router.replace(
+        `/subscriptions${buildQueryString({
+          unwatched: next.unwatched ? "1" : null,
+          creator: next.creator ? next.creator : null,
+        })}`,
+      );
+    },
+    [router],
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Subscriptions</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            New videos from creators you follow.
+            New videos from creators you follow (filters persist in the URL).
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -75,6 +186,39 @@ export default function SubscriptionsClient() {
           >
             Back to Browse
           </Link>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4 sm:flex-row sm:items-center sm:justify-between">
+        <label className="inline-flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={unwatched}
+            onChange={(e) => setFilters({ unwatched: e.target.checked, creator })}
+            className={ui.control.checkbox}
+          />
+          Unwatched only
+        </label>
+
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="text-sm text-muted-foreground">Creator</div>
+          <select
+            value={creator ?? ""}
+            onChange={(e) => setFilters({ unwatched, creator: e.target.value || null })}
+            className={cx(ui.control.base, "h-10 sm:w-64")}
+            aria-label="Filter by creator"
+            disabled={followingLoading || Boolean(followingError)}
+          >
+            <option value="">All creators</option>
+            {following.map((it) => (
+              <option key={it.userId} value={it.userId}>
+                {it.displayName}
+              </option>
+            ))}
+          </select>
+          {followingError ? (
+            <div className="text-xs text-muted-foreground">Couldn’t load creators.</div>
+          ) : null}
         </div>
       </div>
 
@@ -104,10 +248,32 @@ export default function SubscriptionsClient() {
             </Link>
           </div>
         </div>
+      ) : filteredItems.length === 0 ? (
+        <div className="rounded-2xl border border-border bg-surface p-6">
+          <div className="text-sm font-medium">
+            {unwatched ? "No unwatched videos" : "No matches"}
+          </div>
+          <div className="mt-1 text-sm text-muted-foreground">
+            {unwatched
+              ? "Everything in your feed is currently marked as watched."
+              : creator
+                ? "This creator has no videos in your feed right now."
+                : "Try adjusting your filters."}
+          </div>
+          <div className="mt-5 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setFilters({ unwatched: false, creator: null })}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Clear filters
+            </button>
+          </div>
+        </div>
       ) : (
         <div className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-            {list.items.map((v) => (
+            {filteredItems.map((v) => (
               <VideoCard
                 key={v.videoId}
                 video={v}

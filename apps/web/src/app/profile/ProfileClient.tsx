@@ -21,6 +21,7 @@ type ProfileMe = {
   email: string;
   displayName?: string | null;
   avatarUrl?: string | null;
+  bannerUrl?: string | null;
   bio?: string | null;
   links?: unknown;
   featuredVideoId?: string | null;
@@ -51,6 +52,8 @@ const ALLOWED_AVATAR_TYPES = new Set([
 
 const AVATAR_MAX_BYTES = 5_000_000;
 const AVATAR_MAX_DIMENSION = 512;
+const ALLOWED_BANNER_TYPES = ALLOWED_AVATAR_TYPES;
+const BANNER_MAX_BYTES = 8_000_000;
 const PROFILE_LINK_LIMIT = 5;
 
 type ProfileLink = { label: string; url: string };
@@ -192,6 +195,8 @@ export default function ProfileClient() {
 
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [bannerFile, setBannerFile] = useState<File | null>(null);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -575,6 +580,86 @@ export default function ProfileClient() {
     }
   }, [authHeader, avatarFile, router, uploadingAvatar]);
 
+  const uploadBanner = useCallback(async () => {
+    if (!authHeader || uploadingBanner) return;
+    if (!bannerFile) return;
+
+    setUploadingBanner(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const contentType = bannerFile.type;
+      if (!ALLOWED_BANNER_TYPES.has(contentType)) {
+        throw new Error("Unsupported banner type. Use WebP or JPEG.");
+      }
+      if (bannerFile.size > BANNER_MAX_BYTES) {
+        throw new Error(`Banner is too large (max ${Math.floor(BANNER_MAX_BYTES / 1_000_000)}MB).`);
+      }
+
+      const uploadUrlRes = await fetch(apiPath("/v1/profile/banner-upload-url"), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({ contentType }),
+      });
+
+      if (uploadUrlRes.status === 401 || uploadUrlRes.status === 403) {
+        clearStoredAuthToken();
+        router.replace(loginHref("/profile"));
+        return;
+      }
+      if (uploadUrlRes.status === 404) throw new Error("NOT_AVAILABLE");
+      if (!uploadUrlRes.ok) throw new Error(`Banner upload-url failed: ${uploadUrlRes.status}`);
+
+      const upload = (await uploadUrlRes.json()) as AvatarUploadUrlResponse;
+      if (!upload.url || !upload.uploadId) throw new Error("Banner upload-url missing fields.");
+
+      const putRes = await fetch(upload.url, {
+        method: "PUT",
+        headers: { "content-type": contentType },
+        body: bannerFile,
+      });
+      if (!putRes.ok) throw new Error(`Banner PUT failed: ${putRes.status}`);
+
+      const completeRes = await fetch(apiPath("/v1/profile/banner-upload-complete"), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({ uploadId: upload.uploadId }),
+      });
+
+      if (completeRes.status === 404) throw new Error("NOT_AVAILABLE");
+      if (!completeRes.ok) throw new Error(`Banner finalize failed: ${completeRes.status}`);
+
+      const meRes = await fetch(apiPath("/v1/profile/me"), {
+        headers: { accept: "application/json", Authorization: authHeader },
+      });
+      if (meRes.ok) {
+        const refreshed = (await meRes.json()) as ProfileMe;
+        setMe(refreshed);
+      }
+
+      setBannerFile(null);
+      setNotice("Banner updated.");
+    } catch (e) {
+      const msg = (e as Error).message;
+      setError(
+        msg === "NOT_AVAILABLE"
+          ? "Banner upload isn’t available yet on this server."
+          : msg || "Banner upload failed",
+      );
+    } finally {
+      setUploadingBanner(false);
+    }
+  }, [authHeader, bannerFile, router, uploadingBanner]);
+
   if (loading) {
     return (
       <div className="mx-auto max-w-2xl space-y-6">
@@ -680,6 +765,47 @@ export default function ProfileClient() {
                 className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
               >
                 {uploadingAvatar ? "Uploading…" : "Upload avatar"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="rounded-2xl border border-border bg-surface p-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="text-sm font-medium">Channel banner</div>
+            <div className="mt-1 text-xs text-muted-foreground">
+              WebP/JPEG, max {Math.floor(BANNER_MAX_BYTES / 1_000_000)}MB. Recommended 2048×512 (wide).
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-3 sm:items-end">
+            <div className="w-full overflow-hidden rounded-2xl border border-border bg-surface-2 sm:w-80">
+              {me.bannerUrl ? (
+                <img src={me.bannerUrl} alt="" className="h-24 w-full object-cover" />
+              ) : (
+                <div className="grid h-24 place-items-center text-xs text-muted-foreground">
+                  No banner
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-2 sm:items-end">
+              <input
+                type="file"
+                accept="image/webp,image/jpeg"
+                onChange={(e) => setBannerFile(e.target.files?.[0] ?? null)}
+                disabled={uploadingBanner}
+                className="block w-full text-xs text-muted-foreground file:mr-4 file:rounded-lg file:border-0 file:bg-accent file:px-3 file:py-2 file:text-xs file:font-medium file:text-accent-foreground hover:file:bg-accent/90"
+              />
+              <button
+                type="button"
+                disabled={!bannerFile || uploadingBanner}
+                onClick={() => uploadBanner().catch(() => setError("Banner upload failed"))}
+                className={cx(ui.button.base, ui.button.primary, ui.button.xs)}
+              >
+                {uploadingBanner ? "Uploading…" : "Upload banner"}
               </button>
             </div>
           </div>

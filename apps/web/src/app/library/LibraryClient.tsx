@@ -16,6 +16,7 @@ import {
 } from "@/lib/uploadAuth";
 import VideoCard from "../_components/VideoCard";
 import VideoCover from "../_components/VideoCover";
+import UserAvatar from "../_components/UserAvatar";
 import { cx, ui } from "../_components/ui/uiClasses";
 import { EmptyState, ErrorState } from "../_components/ui/states";
 import { useToast } from "../_components/ui/toast";
@@ -48,6 +49,62 @@ type WatchLaterListResponse = { items?: WatchLaterApiItem[] };
 type ContinueWatchingListResponse = { items?: ContinueWatchingApiItem[] };
 type FollowedTagsApiItem = { tag?: string; createdAt?: string };
 type FollowedTagsListResponse = { items?: FollowedTagsApiItem[] };
+
+type FollowingApiItem = {
+  userId?: unknown;
+  displayName?: unknown;
+  avatarUrl?: unknown;
+  followedAt?: unknown;
+  notifyEnabled?: unknown;
+  notify_enabled?: unknown;
+  followerCount?: unknown;
+  follower_count?: unknown;
+};
+
+type FollowingUser = {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  followedAt: string;
+  notifyEnabled: boolean | null;
+  followerCount: number | null;
+};
+
+function normalizeFollowingUsers(data: unknown): FollowingUser[] {
+  if (!data || typeof data !== "object") return [];
+  const raw = data as Record<string, unknown>;
+  const items = Array.isArray(raw.items) ? raw.items : [];
+
+  return items.flatMap((it): FollowingUser[] => {
+    if (!it || typeof it !== "object") return [];
+    const obj = it as FollowingApiItem;
+    const userId = typeof obj.userId === "string" ? obj.userId : null;
+    if (!userId) return [];
+
+    const displayName =
+      typeof obj.displayName === "string" && obj.displayName.trim() ? obj.displayName.trim() : userId;
+    const avatarUrl = typeof obj.avatarUrl === "string" ? obj.avatarUrl : null;
+    const followedAt = typeof obj.followedAt === "string" ? obj.followedAt : new Date().toISOString();
+
+    const notifyRaw =
+      typeof obj.notifyEnabled === "boolean"
+        ? obj.notifyEnabled
+        : typeof obj.notify_enabled === "boolean"
+          ? obj.notify_enabled
+          : null;
+
+    const followerCountRaw =
+      typeof obj.followerCount === "number"
+        ? obj.followerCount
+        : typeof obj.follower_count === "number"
+          ? obj.follower_count
+          : Number(obj.followerCount ?? obj.follower_count);
+    const followerCount =
+      Number.isFinite(followerCountRaw) && followerCountRaw >= 0 ? Math.floor(followerCountRaw) : null;
+
+    return [{ userId, displayName, avatarUrl, followedAt, notifyEnabled: notifyRaw, followerCount }];
+  });
+}
 
 function normalizeVideoListItem(raw: VideoApiItem): VideoListItem {
   return {
@@ -105,6 +162,8 @@ export default function LibraryClient() {
       ? "continue"
       : tabParam === "later"
         ? "later"
+        : tabParam === "following"
+          ? "following"
         : tabParam === "history"
           ? "history"
           : tabParam === "downloads"
@@ -114,7 +173,7 @@ export default function LibraryClient() {
           : "all";
 
   const setTabAndUrl = useCallback(
-    (next: "all" | "continue" | "later" | "history" | "downloads" | "likes") => {
+    (next: "all" | "continue" | "later" | "history" | "downloads" | "likes" | "following") => {
       try {
         const params = new URLSearchParams(searchParams.toString());
         if (next === "all") params.delete("tab");
@@ -128,6 +187,12 @@ export default function LibraryClient() {
     [router, searchParams],
   );
 
+  const onUnauthorized = useCallback(() => {
+    clearStoredAuthToken();
+    setToken(null);
+    router.replace(loginHref("/library"));
+  }, [router]);
+
   const likedList = useHybridList<VideoListItem>({
     enabled: Boolean(authHeader) && (tab === "all" || tab === "likes"),
     key: `likes:${Boolean(authHeader)}`,
@@ -136,14 +201,152 @@ export default function LibraryClient() {
     pageSize: 24,
     maxLimit: 200,
     headers: authHeader ? { Authorization: authHeader } : undefined,
-    onUnauthorized: () => {
-      clearStoredAuthToken();
-      setToken(null);
-      router.replace(loginHref("/library"));
-    },
+    onUnauthorized,
     extractItems: extractVideoItems,
     notFoundMessage: "Likes aren’t available yet.",
   });
+
+  const [followingSort, setFollowingSort] = useState<"recent" | "name" | "followers">("recent");
+  const [unfollowedById, setUnfollowedById] = useState<Record<string, boolean>>({});
+  const [unfollowBusyById, setUnfollowBusyById] = useState<Record<string, boolean>>({});
+  const [notifyOverrideById, setNotifyOverrideById] = useState<Record<string, boolean>>({});
+  const [notifyBusyById, setNotifyBusyById] = useState<Record<string, boolean>>({});
+  const [notifyBlocked, setNotifyBlocked] = useState(false);
+
+  const followingList = useHybridList<FollowingUser>({
+    enabled: Boolean(authHeader) && tab === "following",
+    key: `following:${Boolean(authHeader)}`,
+    endpoint: "/v1/me/following",
+    baseQuery: "",
+    pageSize: 50,
+    maxLimit: 200,
+    headers: authHeader ? { Authorization: authHeader } : undefined,
+    onUnauthorized,
+    extractItems: normalizeFollowingUsers,
+    notFoundMessage: "Following isn’t available yet.",
+  });
+
+  useEffect(() => {
+    if (tab !== "following") return;
+    setFollowingSort("recent");
+    setUnfollowedById({});
+    setUnfollowBusyById({});
+    setNotifyOverrideById({});
+    setNotifyBusyById({});
+    setNotifyBlocked(false);
+  }, [tab]);
+
+  const visibleFollowing = useMemo(() => {
+    const base = followingList.items.filter((it) => !unfollowedById[it.userId]);
+    const sorted = [...base];
+
+    if (followingSort === "name") {
+      sorted.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    } else if (followingSort === "followers") {
+      sorted.sort((a, b) => {
+        const af = a.followerCount ?? -1;
+        const bf = b.followerCount ?? -1;
+        if (bf !== af) return bf - af;
+        return a.displayName.localeCompare(b.displayName);
+      });
+    }
+
+    return sorted;
+  }, [followingList.items, followingSort, unfollowedById]);
+
+  const onUnfollow = useCallback(
+    async (userId: string) => {
+      if (!authHeader) return;
+      if (unfollowBusyById[userId]) return;
+      if (!confirm("Unfollow this creator?")) return;
+
+      setUnfollowBusyById((prev) => ({ ...prev, [userId]: true }));
+      try {
+        const res = await fetch(apiPath(`/v1/me/following/${encodeURIComponent(userId)}`), {
+          method: "DELETE",
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          onUnauthorized();
+          return;
+        }
+        if (!res.ok) throw new Error(`Unfollow failed: ${res.status}`);
+
+        setUnfollowedById((prev) => ({ ...prev, [userId]: true }));
+        toast({ variant: "info", title: "Unfollowed." });
+      } catch (e) {
+        toast({
+          variant: "error",
+          title: "Unfollow failed.",
+          description: (e as Error).message || "Request failed",
+        });
+      } finally {
+        setUnfollowBusyById((prev) => {
+          const next = { ...prev };
+          delete next[userId];
+          return next;
+        });
+      }
+    },
+    [authHeader, onUnauthorized, toast, unfollowBusyById],
+  );
+
+  const onToggleNotify = useCallback(
+    async (userId: string, enabled: boolean) => {
+      if (!authHeader) return;
+      if (notifyBlocked) return;
+      if (notifyBusyById[userId]) return;
+
+      const prev = notifyOverrideById[userId];
+      setNotifyOverrideById((p) => ({ ...p, [userId]: enabled }));
+      setNotifyBusyById((p) => ({ ...p, [userId]: true }));
+
+      try {
+        const res = await fetch(apiPath(`/v1/me/following/${encodeURIComponent(userId)}`), {
+          method: "PATCH",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({ notifyEnabled: enabled }),
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          onUnauthorized();
+          return;
+        }
+
+        if (res.status === 404) {
+          setNotifyBlocked(true);
+          throw new Error("NOT_AVAILABLE");
+        }
+
+        if (!res.ok) throw new Error(`Update failed: ${res.status}`);
+      } catch (e) {
+        const msg = (e as Error).message;
+        setNotifyOverrideById((p) => {
+          const next = { ...p };
+          if (prev === undefined) delete next[userId];
+          else next[userId] = prev;
+          return next;
+        });
+        toast({
+          variant: "error",
+          title: "Update failed.",
+          description: msg === "NOT_AVAILABLE" ? "Notification preferences aren’t available yet." : msg,
+        });
+      } finally {
+        setNotifyBusyById((p) => {
+          const next = { ...p };
+          delete next[userId];
+          return next;
+        });
+      }
+    },
+    [authHeader, notifyBlocked, notifyBusyById, notifyOverrideById, onUnauthorized, toast],
+  );
 
   const history = useWatchHistory();
   const [historyDetailsById, setHistoryDetailsById] = useState<Record<string, VideoListItem>>(
@@ -527,27 +730,37 @@ export default function LibraryClient() {
         </div>
       </div>
 
-	      <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
-	        {[
-	          { key: "all", label: "All" },
-            { key: "likes", label: "Liked" },
-	          { key: "downloads", label: "Downloads (this device)" },
-	          { key: "continue", label: "Continue Watching" },
-	          { key: "later", label: "Watch Later" },
-	          { key: "history", label: "History (this device)" },
-	        ].map((t) => {
+		      <div className="inline-flex rounded-xl border border-border bg-surface p-1 text-sm">
+		        {[
+		          { key: "all", label: "All" },
+	            { key: "likes", label: "Liked" },
+              { key: "following", label: "Following" },
+		          { key: "downloads", label: "Downloads (this device)" },
+		          { key: "continue", label: "Continue Watching" },
+		          { key: "later", label: "Watch Later" },
+		          { key: "history", label: "History (this device)" },
+		        ].map((t) => {
 	          const active = tab === t.key;
 	          return (
 	            <button
 	              key={t.key}
-	              type="button"
-	              onClick={() =>
-	                setTabAndUrl(t.key as "all" | "continue" | "later" | "history" | "downloads" | "likes")
-	              }
-	              className={
-	                active
-	                  ? cx(ui.button.base, ui.button.secondary, ui.button.sm, "bg-background shadow-sm")
-	                  : cx(ui.button.base, ui.button.ghost, ui.button.sm)
+		              type="button"
+		              onClick={() =>
+		                setTabAndUrl(
+                      t.key as
+                        | "all"
+                        | "continue"
+                        | "later"
+                        | "history"
+                        | "downloads"
+                        | "likes"
+                        | "following",
+                    )
+		              }
+		              className={
+		                active
+		                  ? cx(ui.button.base, ui.button.secondary, ui.button.sm, "bg-background shadow-sm")
+		                  : cx(ui.button.base, ui.button.ghost, ui.button.sm)
 	              }
               aria-pressed={active}
             >
@@ -568,6 +781,143 @@ export default function LibraryClient() {
         </div>
       ) : (
         <div className="grid gap-6">
+          {tab === "following" ? (
+            <section className="space-y-3">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <div>
+                  <h2 className="text-lg font-semibold">Following</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Manage creators you follow. Unfollow and notification preferences apply immediately.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={followingSort}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setFollowingSort(raw === "name" || raw === "followers" ? raw : "recent");
+                    }}
+                    className={cx(ui.control.base, "h-10")}
+                    aria-label="Sort followed creators"
+                    disabled={followingList.loading}
+                  >
+                    <option value="recent">Most recent</option>
+                    <option value="name">Name</option>
+                    <option
+                      value="followers"
+                      disabled={!visibleFollowing.some((it) => it.followerCount !== null)}
+                    >
+                      Followers
+                    </option>
+                  </select>
+                  <Link
+                    href="/creators"
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+                  >
+                    Find creators
+                  </Link>
+                </div>
+              </div>
+
+              {followingList.loading ? (
+                <div className="grid gap-2">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <div key={i} className={cx("h-16", ui.skeleton)} />
+                  ))}
+                </div>
+              ) : followingList.error ? (
+                <ErrorState title="Couldn’t load Following" message={followingList.error} />
+              ) : visibleFollowing.length === 0 ? (
+                <EmptyState
+                  title="Not following anyone yet"
+                  description="Follow creators from their channel pages to see them here."
+                  actions={
+                    <Link
+                      href="/creators"
+                      className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                    >
+                      Browse creators
+                    </Link>
+                  }
+                />
+              ) : (
+                <div className="space-y-4">
+                  <div className="grid gap-2">
+                    {visibleFollowing.map((it) => {
+                      const notifyEnabled =
+                        notifyOverrideById[it.userId] ?? it.notifyEnabled ?? true;
+                      const unfollowBusy = Boolean(unfollowBusyById[it.userId]);
+                      const notifyBusy = Boolean(notifyBusyById[it.userId]);
+                      return (
+                        <div
+                          key={it.userId}
+                          className="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <Link
+                            href={`/channel/${encodeURIComponent(it.userId)}`}
+                            className="flex min-w-0 items-center gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <UserAvatar
+                              src={it.avatarUrl}
+                              name={it.displayName}
+                              alt={it.displayName}
+                              size={32}
+                              className="border-border"
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-semibold">{it.displayName}</div>
+                              <div className="mt-1 truncate text-xs text-muted-foreground">
+                                Followed {new Date(it.followedAt).toLocaleDateString()}
+                                {typeof it.followerCount === "number"
+                                  ? ` • ${it.followerCount} followers`
+                                  : ""}
+                              </div>
+                            </div>
+                          </Link>
+
+                          <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                            <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                              <input
+                                type="checkbox"
+                                checked={notifyEnabled}
+                                onChange={(e) => void onToggleNotify(it.userId, e.target.checked)}
+                                disabled={notifyBusy || unfollowBusy || notifyBlocked}
+                                className={ui.control.checkbox}
+                              />
+                              Notify
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => void onUnfollow(it.userId)}
+                              disabled={unfollowBusy || notifyBusy}
+                              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                            >
+                              {unfollowBusy ? "Unfollowing…" : "Unfollow"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {followingList.hasMore ? (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        onClick={followingList.loadMore}
+                        disabled={followingList.loadingMore}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
+                      >
+                        {followingList.loadingMore ? "Loading…" : "Load more"}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </section>
+          ) : null}
+
           {tab === "all" || tab === "downloads" ? (
             <section className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
