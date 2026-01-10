@@ -242,10 +242,18 @@ export default function AdminPage() {
         }
 
         const parsed = extractVideoItems(data);
+        const nextHiddenById = parsed.reduce<Record<string, boolean>>((acc, v) => {
+          const raw = (v as unknown as Record<string, unknown>).hiddenAt ?? (v as unknown as Record<string, unknown>).hidden_at;
+          if (raw === null) acc[v.videoId] = false;
+          if (typeof raw === "string" && raw.trim()) acc[v.videoId] = true;
+          return acc;
+        }, {});
         if (isCursor && videoCursor) {
           setItems((prev) => [...prev, ...parsed]);
+          setHiddenByVideoId((prev) => ({ ...prev, ...nextHiddenById }));
         } else {
           setItems(parsed);
+          setHiddenByVideoId(nextHiddenById);
         }
         setVideoNextCursor(next ?? null);
       } catch (e) {

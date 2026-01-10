@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import VideoCard from "@/app/_components/VideoCard";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { apiPath } from "@/lib/apiBasePath";
+import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import {
   bearerToken,
@@ -25,6 +26,7 @@ type ProfileMe = {
   bio?: string | null;
   links?: unknown;
   featuredVideoId?: string | null;
+  featuredPlaylistId?: string | null;
 };
 
 type AuthMe = {
@@ -98,6 +100,22 @@ function parseVideoId(value: string): string | null {
   }
 
   return trimmed;
+}
+
+function decodePlaylistName(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const raw = (data as Record<string, unknown>).name;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
+}
+
+function decodePlaylistDescription(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const raw = (data as Record<string, unknown>).description;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
 }
 
 async function maybeCompressAvatar(file: File): Promise<{ blob: Blob; contentType: string }> {
@@ -189,6 +207,18 @@ export default function ProfileClient() {
   const [featuredVideo, setFeaturedVideo] = useState<VideoListItem | null>(null);
   const [featuredVideoError, setFeaturedVideoError] = useState<string | null>(null);
 
+  const [myGroups, setMyGroups] = useState<GroupListItem[]>([]);
+  const [myGroupsLoading, setMyGroupsLoading] = useState(false);
+  const [myGroupsError, setMyGroupsError] = useState<string | null>(null);
+
+  const [featuredPlaylistId, setFeaturedPlaylistId] = useState<string | null>(null);
+  const [featuredPlaylistDraftId, setFeaturedPlaylistDraftId] = useState("");
+  const [featuredPlaylistSaving, setFeaturedPlaylistSaving] = useState(false);
+  const [featuredPlaylistName, setFeaturedPlaylistName] = useState<string | null>(null);
+  const [featuredPlaylistDescription, setFeaturedPlaylistDescription] = useState<string | null>(null);
+  const [featuredPlaylistItems, setFeaturedPlaylistItems] = useState<VideoListItem[] | null>(null);
+  const [featuredPlaylistError, setFeaturedPlaylistError] = useState<string | null>(null);
+
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [savingPassword, setSavingPassword] = useState(false);
@@ -242,6 +272,10 @@ export default function ProfileClient() {
         setBio(typeof loadedMe.bio === "string" ? loadedMe.bio : "");
         setLinks(normalizeLinks(loadedMe.links));
         setFeaturedVideoId(typeof loadedMe.featuredVideoId === "string" ? loadedMe.featuredVideoId : null);
+        const nextFeaturedPlaylistId =
+          typeof loadedMe.featuredPlaylistId === "string" ? loadedMe.featuredPlaylistId : null;
+        setFeaturedPlaylistId(nextFeaturedPlaylistId);
+        setFeaturedPlaylistDraftId(nextFeaturedPlaylistId ?? "");
 
         if (authRes.ok) {
           const auth = (await authRes.json()) as AuthMe;
@@ -256,6 +290,40 @@ export default function ProfileClient() {
         }
       } finally {
         setLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, router]);
+
+  useEffect(() => {
+    if (!authHeader) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setMyGroups([]);
+        setMyGroupsError(null);
+        setMyGroupsLoading(true);
+
+        const res = await fetch(apiPath("/v1/me/groups?limit=100"), {
+          signal: ac.signal,
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          router.replace(loginHref("/profile"));
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Playlists load failed: ${res.status}`);
+        setMyGroups(extractGroupItems((await res.json()) as unknown));
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        setMyGroupsError((e as Error).message || "Failed to load playlists");
+      } finally {
+        setMyGroupsLoading(false);
       }
     })();
 
@@ -300,6 +368,44 @@ export default function ProfileClient() {
 
     return () => ac.abort();
   }, [featuredVideoId]);
+
+  useEffect(() => {
+    setFeaturedPlaylistName(null);
+    setFeaturedPlaylistDescription(null);
+    setFeaturedPlaylistItems(null);
+    setFeaturedPlaylistError(null);
+
+    if (!featuredPlaylistId) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(
+          apiPath(`/v1/groups/${encodeURIComponent(featuredPlaylistId)}?limit=6`),
+          { signal: ac.signal, headers: { accept: "application/json" } },
+        );
+
+        if (!res.ok) {
+          if (res.status === 404) {
+            setFeaturedPlaylistError("Featured playlist not found.");
+            return;
+          }
+          throw new Error(`Featured playlist failed: ${res.status}`);
+        }
+
+        const data = (await res.json()) as unknown;
+        setFeaturedPlaylistName(decodePlaylistName(data));
+        setFeaturedPlaylistDescription(decodePlaylistDescription(data));
+        setFeaturedPlaylistItems(extractVideoItems(data));
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setFeaturedPlaylistError((e as Error).message || "Featured playlist failed");
+        }
+      }
+    })();
+
+    return () => ac.abort();
+  }, [featuredPlaylistId]);
 
   const logout = useCallback(() => {
     const currentToken = token;
@@ -354,6 +460,53 @@ export default function ProfileClient() {
       }
     },
     [authHeader, featuredSaving, router],
+  );
+
+  const saveFeaturedPlaylist = useCallback(
+    async (nextPlaylistId: string | null) => {
+      if (!authHeader) return;
+      if (featuredPlaylistSaving) return;
+
+      setFeaturedPlaylistSaving(true);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await fetch(apiPath("/v1/profile/me"), {
+          method: "PATCH",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({ featuredPlaylistId: nextPlaylistId }),
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          router.replace(loginHref("/profile"));
+          return;
+        }
+
+        if (!res.ok) {
+          const canFallback = res.status === 400 || res.status === 422;
+          if (canFallback) {
+            setError("Featured playlist must be public/unlisted and contain at least one published video.");
+            return;
+          }
+          throw new Error(`Save failed: ${res.status}`);
+        }
+
+        setFeaturedPlaylistId(nextPlaylistId);
+        setFeaturedPlaylistDraftId(nextPlaylistId ?? "");
+        setMe((prev) => (prev ? { ...prev, featuredPlaylistId: nextPlaylistId } : prev));
+        setNotice("Featured playlist updated.");
+      } catch (e) {
+        setError((e as Error).message || "Featured playlist update failed");
+      } finally {
+        setFeaturedPlaylistSaving(false);
+      }
+    },
+    [authHeader, featuredPlaylistSaving, router],
   );
 
   const saveProfile = useCallback(async () => {
@@ -992,6 +1145,120 @@ export default function ProfileClient() {
               </button>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="rounded-2xl border border-border bg-surface p-5">
+        <div className="text-sm font-medium">Featured playlist</div>
+        <div className="mt-1 text-xs text-muted-foreground">
+          Show one public/unlisted playlist at the top of your channel.
+        </div>
+
+        <div className="mt-4 grid gap-3">
+          {featuredPlaylistId ? (
+            <div className="rounded-2xl border border-border bg-surface-2 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs text-muted-foreground">Current</div>
+                  <div className="mt-1 truncate text-sm font-semibold">
+                    {featuredPlaylistName ?? "Featured playlist"}
+                  </div>
+                </div>
+                <Link
+                  href={`/playlists/${encodeURIComponent(featuredPlaylistId)}`}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                >
+                  Open
+                </Link>
+              </div>
+
+              {featuredPlaylistDescription ? (
+                <div className="mt-2 text-sm text-muted-foreground whitespace-pre-wrap">
+                  {featuredPlaylistDescription}
+                </div>
+              ) : null}
+
+              {featuredPlaylistItems ? (
+                featuredPlaylistItems.length > 0 ? (
+                  <div className="mt-3 flex gap-4 overflow-x-auto pb-2">
+                    {featuredPlaylistItems.slice(0, 4).map((v) => (
+                      <div key={v.videoId} className="w-72 shrink-0">
+                        <VideoCard
+                          video={v}
+                          href={`/watch/${encodeURIComponent(v.videoId)}?groupId=${encodeURIComponent(featuredPlaylistId)}`}
+                          showStatus={false}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="mt-3 text-sm text-muted-foreground">
+                    No published videos available.
+                  </div>
+                )
+              ) : featuredPlaylistError ? (
+                <div className="mt-3 text-sm text-muted-foreground">{featuredPlaylistError}</div>
+              ) : (
+                <div className={cx("mt-3 h-32", ui.skeleton)} />
+              )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+              No featured playlist set.
+            </div>
+          )}
+
+          <div className="grid gap-2 sm:grid-cols-5">
+            <label className="grid gap-2 sm:col-span-4">
+              <span className="text-xs font-medium text-muted-foreground">Choose playlist</span>
+              <select
+                value={featuredPlaylistDraftId}
+                onChange={(e) => setFeaturedPlaylistDraftId(e.target.value)}
+                className={cx(ui.control.base, "h-10")}
+                disabled={featuredPlaylistSaving || myGroupsLoading}
+                aria-label="Featured playlist"
+              >
+                <option value="">None</option>
+                {myGroups
+                  .filter((g) => {
+                    if (g.hiddenAt) return false;
+                    if (g.visibility !== "public" && g.visibility !== "unlisted") return false;
+                    const count =
+                      typeof g.publishedCount === "number" ? g.publishedCount : Number(g.publishedCount);
+                    if (!Number.isFinite(count) || count <= 0) return false;
+                    return true;
+                  })
+                  .map((g) => (
+                    <option key={g.groupId} value={g.groupId}>
+                      {g.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <div className="flex gap-2 sm:col-span-1 sm:items-end">
+              <button
+                type="button"
+                onClick={() => void saveFeaturedPlaylist(featuredPlaylistDraftId || null)}
+                disabled={featuredPlaylistSaving}
+                className={cx(ui.button.base, ui.button.primary, ui.button.sm, "flex-1")}
+              >
+                {featuredPlaylistSaving ? "Saving…" : "Set"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveFeaturedPlaylist(null)}
+                disabled={featuredPlaylistSaving || !featuredPlaylistId}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm, "flex-1")}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          {myGroupsError ? (
+            <div className="text-xs text-muted-foreground">Couldn’t load playlists. {myGroupsError}</div>
+          ) : null}
+          {myGroupsLoading ? <div className="text-xs text-muted-foreground">Loading playlists…</div> : null}
         </div>
       </section>
 

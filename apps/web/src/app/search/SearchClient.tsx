@@ -8,6 +8,7 @@ import VideoCard from "@/app/_components/VideoCard";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
+import { extractGroupItems, type GroupListItem, type GroupVisibility } from "@/lib/groupModels";
 import {
   clearSavedSearches,
   removeSavedSearch,
@@ -15,10 +16,12 @@ import {
   useSavedSearches,
 } from "@/lib/savedSearches";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
-import { extractVideoItems } from "@/lib/videoModels";
+import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 const PAGE_SIZE = 24;
 const MAX_LIMIT = 100;
+const BULK_SAVE_LIMIT = 25;
+const BULK_SAVE_CONCURRENCY = 5;
 
 function loginHref(next: string): string {
   const params = new URLSearchParams();
@@ -73,10 +76,79 @@ export default function SearchClient({
     [currentHref, savedSearches],
   );
 
+  const [saveAllOpen, setSaveAllOpen] = useState(false);
+  const [myGroups, setMyGroups] = useState<GroupListItem[]>([]);
+  const [myGroupsLoading, setMyGroupsLoading] = useState(false);
+  const [myGroupsError, setMyGroupsError] = useState<string | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>("");
+  const [createGroupName, setCreateGroupName] = useState("");
+  const [createGroupVisibility, setCreateGroupVisibility] = useState<GroupVisibility>("private");
+  const [createGroupBusy, setCreateGroupBusy] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const openSaveAll = useCallback(() => {
+    const stored = token ?? getStoredAuthToken();
+    if (!stored) {
+      router.push(loginHref(currentHref));
+      return;
+    }
+    setToken(stored);
+    setSaveAllOpen(true);
+  }, [currentHref, router, token]);
+
+  const closeSaveAll = useCallback(() => {
+    if (bulkBusy || createGroupBusy) return;
+    setSaveAllOpen(false);
+    setMyGroups([]);
+    setMyGroupsError(null);
+    setSelectedGroupId("");
+    setCreateGroupName("");
+    setCreateGroupVisibility("private");
+    setBulkProgress(null);
+  }, [bulkBusy, createGroupBusy]);
+
   useEffect(() => {
     setInput(q);
     setPage(1);
   }, [q, unwatched]);
+
+  useEffect(() => {
+    if (!saveAllOpen) return;
+    if (!authHeader) return;
+
+    const ac = new AbortController();
+    (async () => {
+      try {
+        setMyGroups([]);
+        setMyGroupsError(null);
+        setMyGroupsLoading(true);
+
+        const res = await fetch(apiPath("/v1/me/groups?limit=100"), {
+          signal: ac.signal,
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          setToken(null);
+          setSaveAllOpen(false);
+          router.push(loginHref(currentHref));
+          return;
+        }
+
+        if (!res.ok) throw new Error(`Load failed: ${res.status}`);
+        setMyGroups(extractGroupItems((await res.json()) as unknown));
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+        setMyGroupsError((e as Error).message || "Failed to load playlists");
+      } finally {
+        setMyGroupsLoading(false);
+      }
+    })();
+
+    return () => ac.abort();
+  }, [authHeader, currentHref, router, saveAllOpen]);
 
   useEffect(() => {
     if (!q) {
@@ -258,24 +330,33 @@ export default function SearchClient({
     }
 
     return (
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={unwatched}
-              onChange={(e) => {
-                if (e.target.checked && !authHeader) {
-                  router.push(loginHref(buildSearchHref({ q, unwatched: true })));
-                  return;
-                }
-                router.push(buildSearchHref({ q, unwatched: e.target.checked }));
-              }}
-              className={ui.control.checkbox}
-            />
-            <span className="text-muted-foreground">Unwatched only</span>
-          </label>
-        </div>
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={unwatched}
+                onChange={(e) => {
+                  if (e.target.checked && !authHeader) {
+                    router.push(loginHref(buildSearchHref({ q, unwatched: true })));
+                    return;
+                  }
+                  router.push(buildSearchHref({ q, unwatched: e.target.checked }));
+                }}
+                className={ui.control.checkbox}
+              />
+              <span className="text-muted-foreground">Unwatched only</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={openSaveAll}
+              disabled={items.length === 0}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+            >
+              Save results to playlist
+            </button>
+          </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {items.map((v) => (
@@ -302,7 +383,182 @@ export default function SearchClient({
         ) : null}
       </div>
     );
-  }, [authHeader, currentHref, error, items, limit, loading, loadingMore, q, router, unwatched]);
+  }, [authHeader, currentHref, error, items, limit, loading, loadingMore, openSaveAll, q, router, unwatched]);
+
+  const bulkCandidates = useMemo(
+    () => items.slice(0, BULK_SAVE_LIMIT),
+    [items],
+  );
+
+  const onCreateGroup = useCallback(async () => {
+    if (!authHeader) return;
+
+    const name = createGroupName.trim();
+    if (!name) {
+      toast({ variant: "error", title: "Playlist name is required." });
+      return;
+    }
+    if (name.length > 200) {
+      toast({ variant: "error", title: "Playlist name is too long." });
+      return;
+    }
+
+    setCreateGroupBusy(true);
+    try {
+      const res = await fetch(apiPath("/v1/me/groups"), {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({ name, visibility: createGroupVisibility }),
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        clearStoredAuthToken();
+        setToken(null);
+        setSaveAllOpen(false);
+        router.push(loginHref(currentHref));
+        return;
+      }
+
+      if (!res.ok) throw new Error(`Create failed: ${res.status}`);
+
+      const created = (await res.json().catch(() => null)) as
+        | { groupId?: unknown; name?: unknown; visibility?: unknown }
+        | null;
+      const groupId = created && typeof created.groupId === "string" ? created.groupId : null;
+      if (!groupId) throw new Error("Create failed: missing groupId");
+
+      const groupName =
+        created && typeof created.name === "string" && created.name.trim()
+          ? created.name.trim()
+          : name;
+
+      const nextGroup: GroupListItem = { groupId, name: groupName, visibility: createGroupVisibility };
+      setMyGroups((prev) => [nextGroup, ...prev.filter((g) => g.groupId !== groupId)]);
+      setSelectedGroupId(groupId);
+      setCreateGroupName("");
+      setCreateGroupVisibility("private");
+      toast({ variant: "success", title: "Playlist created." });
+    } catch (e) {
+      toast({
+        variant: "error",
+        title: "Create playlist failed.",
+        description: (e as Error).message || "Request failed",
+      });
+    } finally {
+      setCreateGroupBusy(false);
+    }
+  }, [authHeader, createGroupName, createGroupVisibility, currentHref, router, toast]);
+
+  const onSaveAllToPlaylist = useCallback(async () => {
+    if (!authHeader) return;
+    if (!selectedGroupId) {
+      toast({ variant: "error", title: "Choose a playlist first." });
+      return;
+    }
+    if (bulkBusy) return;
+
+    const candidates: VideoListItem[] = bulkCandidates;
+    if (candidates.length === 0) {
+      toast({ variant: "error", title: "No results to save." });
+      return;
+    }
+
+    setBulkBusy(true);
+    setBulkProgress({ done: 0, total: candidates.length });
+
+    const queue = [...candidates];
+    let added = 0;
+    let skipped = 0;
+    let failed = 0;
+    let unauthorized = false;
+    let blockedReason: string | null = null;
+
+    try {
+      const workers = Array.from({ length: Math.min(BULK_SAVE_CONCURRENCY, queue.length) }).map(
+        async () => {
+          while (queue.length > 0) {
+            const next = queue.shift();
+            if (!next) return;
+
+            if (unauthorized || blockedReason) return;
+
+            try {
+              const res = await fetch(
+                apiPath(
+                  `/v1/me/groups/${encodeURIComponent(selectedGroupId)}/videos/${encodeURIComponent(next.videoId)}`,
+                ),
+                {
+                  method: "PUT",
+                  headers: { accept: "application/json", Authorization: authHeader },
+                },
+              );
+
+              if (res.status === 401 || res.status === 403) {
+                unauthorized = true;
+                return;
+              }
+
+              if (res.status === 404) {
+                blockedReason = "Saving to playlists isn’t available yet.";
+                return;
+              }
+
+              if (res.status === 409) {
+                skipped += 1;
+              } else if (!res.ok) {
+                failed += 1;
+              } else {
+                added += 1;
+              }
+            } catch {
+              failed += 1;
+            } finally {
+              setBulkProgress((prev) => {
+                if (!prev) return prev;
+                const done = Math.min(prev.total, prev.done + 1);
+                return { ...prev, done };
+              });
+            }
+          }
+        },
+      );
+
+      await Promise.all(workers);
+    } finally {
+      setBulkBusy(false);
+    }
+
+    if (unauthorized) {
+      clearStoredAuthToken();
+      setToken(null);
+      setSaveAllOpen(false);
+      toast({ variant: "error", title: "Session expired." });
+      router.push(loginHref(currentHref));
+      return;
+    }
+
+    if (blockedReason) {
+      toast({ variant: "error", title: "Save blocked.", description: blockedReason });
+      return;
+    }
+
+    const summaryParts = [
+      added ? `${added} added` : null,
+      skipped ? `${skipped} skipped` : null,
+      failed ? `${failed} failed` : null,
+    ].filter(Boolean);
+
+    const savedCount = Math.min(BULK_SAVE_LIMIT, items.length);
+    toast({
+      variant: failed > 0 ? "info" : "success",
+      title: `Saved ${savedCount} result${savedCount === 1 ? "" : "s"}.`,
+      description: summaryParts.length > 0 ? summaryParts.join(" · ") : undefined,
+    });
+  }, [authHeader, bulkBusy, bulkCandidates, currentHref, items.length, router, selectedGroupId, toast]);
 
   return (
     <div className="space-y-6">
@@ -418,6 +674,134 @@ export default function SearchClient({
           </div>
         )}
       </div>
+
+      {saveAllOpen ? (
+        <div className="fixed inset-0 z-40 bg-black/40 p-4" role="presentation" onClick={closeSaveAll}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Save results to playlist"
+            className="mx-auto w-full max-w-lg rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold">Save results to playlist</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  Saves the first {Math.min(BULK_SAVE_LIMIT, items.length)} result
+                  {items.length === 1 ? "" : "s"} to one playlist.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeSaveAll}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            {!authHeader ? (
+              <div className="mt-4 rounded-xl border border-border bg-surface-2 p-4">
+                <div className="text-sm font-medium">Log in to save results</div>
+                <div className="mt-1 text-sm text-muted-foreground">This action requires an account.</div>
+                <div className="mt-4 flex justify-end">
+                  <Link href={loginHref(currentHref)} className={cx(ui.button.base, ui.button.primary, ui.button.sm)}>
+                    Log in
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {myGroupsLoading ? (
+                  <div className="space-y-2">
+                    <div className={cx("h-10", ui.skeleton)} />
+                    <div className={cx("h-10", ui.skeleton)} />
+                  </div>
+                ) : myGroupsError ? (
+                  <div className="rounded-xl border border-border bg-surface-2 p-4 text-sm text-muted-foreground">
+                    Couldn’t load your playlists. {myGroupsError}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-muted-foreground" htmlFor="bulk-save-playlist">
+                      Playlist
+                    </label>
+                    <select
+                      id="bulk-save-playlist"
+                      value={selectedGroupId}
+                      onChange={(e) => setSelectedGroupId(e.target.value)}
+                      className={cx(ui.control.base, "h-10")}
+                      disabled={bulkBusy || createGroupBusy}
+                    >
+                      <option value="" disabled>
+                        Choose a playlist…
+                      </option>
+                      {myGroups.map((g) => (
+                        <option key={g.groupId} value={g.groupId}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                    {myGroups.length === 0 ? (
+                      <div className="text-xs text-muted-foreground">No playlists yet — create one below.</div>
+                    ) : null}
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-border bg-surface-2 p-3">
+                  <div className="text-xs font-medium text-muted-foreground">Create playlist</div>
+                  <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                    <input
+                      value={createGroupName}
+                      onChange={(e) => setCreateGroupName(e.target.value)}
+                      placeholder="New playlist name"
+                      className={cx(ui.control.base, "flex-1")}
+                      disabled={createGroupBusy || bulkBusy}
+                    />
+                    <select
+                      value={createGroupVisibility}
+                      onChange={(e) => setCreateGroupVisibility(e.target.value as GroupVisibility)}
+                      className={cx(ui.control.base, "sm:w-40")}
+                      disabled={createGroupBusy || bulkBusy}
+                      aria-label="Playlist visibility"
+                    >
+                      <option value="private">Private</option>
+                      <option value="unlisted">Unlisted</option>
+                      <option value="public">Public</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void onCreateGroup()}
+                      disabled={createGroupBusy || bulkBusy}
+                      className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                    >
+                      {createGroupBusy ? "Creating…" : "Create"}
+                    </button>
+                  </div>
+                </div>
+
+                {bulkProgress ? (
+                  <div className="text-xs text-muted-foreground">
+                    Saving… {bulkProgress.done}/{bulkProgress.total}
+                  </div>
+                ) : null}
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void onSaveAllToPlaylist()}
+                    disabled={!selectedGroupId || bulkBusy || createGroupBusy || bulkCandidates.length === 0}
+                    className={cx(ui.button.base, ui.button.primary, ui.button.sm)}
+                  >
+                    {bulkBusy ? "Saving…" : "Save"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       {content}
     </div>

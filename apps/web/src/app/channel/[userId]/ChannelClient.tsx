@@ -28,6 +28,7 @@ type PublicUserResponse = {
   bio?: string | null;
   links?: unknown;
   featuredVideoId?: string | null;
+  featuredPlaylistId?: string | null;
   followedByMe?: boolean;
 };
 
@@ -62,6 +63,22 @@ function buildQueryString(params: Record<string, string | null | undefined>) {
   }
   const qs = sp.toString();
   return qs ? `?${qs}` : "";
+}
+
+function decodePlaylistName(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const raw = (data as Record<string, unknown>).name;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
+}
+
+function decodePlaylistDescription(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const raw = (data as Record<string, unknown>).description;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
 }
 
 export default function ChannelClient({ userId }: { userId: string }) {
@@ -107,6 +124,8 @@ export default function ChannelClient({ userId }: { userId: string }) {
   const [profileError, setProfileError] = useState<string | null>(null);
   const [featuredVideo, setFeaturedVideo] = useState<VideoListItem | null>(null);
   const [featuredVideoError, setFeaturedVideoError] = useState<string | null>(null);
+  const [featuredPlaylistName, setFeaturedPlaylistName] = useState<string | null>(null);
+  const [featuredPlaylistDescription, setFeaturedPlaylistDescription] = useState<string | null>(null);
 
   const [followBusy, setFollowBusy] = useState(false);
 
@@ -230,6 +249,27 @@ export default function ChannelClient({ userId }: { userId: string }) {
 
     return () => ac.abort();
   }, [profile?.featuredVideoId]);
+
+  const featuredPlaylistId = (profile?.featuredPlaylistId ?? "").trim();
+  const featuredPlaylistList = useHybridList<VideoListItem>({
+    enabled: Boolean(featuredPlaylistId),
+    key: `featured-playlist:${featuredPlaylistId}`,
+    endpoint: `/v1/groups/${encodeURIComponent(featuredPlaylistId)}`,
+    baseQuery: "",
+    pageSize: 6,
+    maxLimit: 6,
+    notFoundMessage: "Featured playlist not available.",
+    extractItems: extractVideoItems,
+    onData: (data) => {
+      setFeaturedPlaylistName((prev) => prev ?? decodePlaylistName(data));
+      setFeaturedPlaylistDescription((prev) => prev ?? decodePlaylistDescription(data));
+    },
+  });
+
+  useEffect(() => {
+    setFeaturedPlaylistName(null);
+    setFeaturedPlaylistDescription(null);
+  }, [featuredPlaylistId]);
 
   const displayName = useMemo(() => {
     const raw = (profile?.displayName ?? "").trim();
@@ -506,6 +546,56 @@ export default function ChannelClient({ userId }: { userId: string }) {
             <div className="text-xs text-muted-foreground">{featuredVideoError}</div>
           ) : (
             <div className={cx("h-44 max-w-sm", ui.skeleton)} />
+          )}
+        </section>
+      ) : null}
+
+      {featuredPlaylistId ? (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">Featured playlist</h2>
+            <Link
+              href={`/playlists/${encodeURIComponent(featuredPlaylistId)}`}
+              className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+            >
+              Open
+            </Link>
+          </div>
+
+          {featuredPlaylistName ? (
+            <div className="text-sm font-medium text-foreground">{featuredPlaylistName}</div>
+          ) : null}
+
+          {featuredPlaylistDescription ? (
+            <div className="text-sm text-muted-foreground whitespace-pre-wrap">
+              {featuredPlaylistDescription}
+            </div>
+          ) : null}
+
+          {featuredPlaylistList.loading ? (
+            <div className="flex gap-4 overflow-x-auto pb-2">
+              {Array.from({ length: 2 }).map((_, i) => (
+                <div key={i} className={cx("h-44 w-72 shrink-0", ui.skeleton)} />
+              ))}
+            </div>
+          ) : featuredPlaylistList.error ? (
+            <div className="text-xs text-muted-foreground">{featuredPlaylistList.error}</div>
+          ) : featuredPlaylistList.items.length === 0 ? (
+            <div className="rounded-2xl border border-border bg-surface p-5 text-sm text-muted-foreground">
+              No videos available in this playlist.
+            </div>
+          ) : (
+            <div className="flex gap-4 overflow-x-auto pb-2">
+              {featuredPlaylistList.items.map((v) => (
+                <div key={v.videoId} className="w-72 shrink-0">
+                  <VideoCard
+                    video={v}
+                    href={`/watch/${encodeURIComponent(v.videoId)}?groupId=${encodeURIComponent(featuredPlaylistId)}`}
+                    showStatus={false}
+                  />
+                </div>
+              ))}
+            </div>
           )}
         </section>
       ) : null}
