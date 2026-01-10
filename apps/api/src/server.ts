@@ -3741,9 +3741,9 @@ export function buildServer(deps: AppDeps) {
 		    return reply.code(200).send({ ok: true });
 		  });
 
-		  app.get("/v1/me/followed-tags", async (req, reply) => {
-		    const user = await requireUser(req.headers as Record<string, unknown>, reply);
-		    if (!user) return;
+			  app.get("/v1/me/followed-tags", async (req, reply) => {
+			    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+			    if (!user) return;
 
 		    const { rows } = await deps.pool.query<{ tag: string; created_at: Date }>(
 		      `
@@ -3756,12 +3756,185 @@ export function buildServer(deps: AppDeps) {
 		      [user.userId]
 		    );
 
-		    const items = rows.map((r) => ({ tag: r.tag, createdAt: r.created_at.toISOString() }));
-		    return reply.code(200).send({ items });
-		  });
+			    const items = rows.map((r) => ({ tag: r.tag, createdAt: r.created_at.toISOString() }));
+			    return reply.code(200).send({ items });
+			  });
 
-		  app.get("/v1/tags/:tag", async (req, reply) => {
-		    const { tag } = tagParamsSchema.parse(req.params);
+			  const meFollowedTagsVideosQuerySchema = z
+			    .object({
+			      limit: z.coerce.number().int().positive().optional(),
+			      cursor: z.string().min(1).optional(),
+			      sort: z.enum(["new", "views", "likes"]).optional()
+			    })
+			    .passthrough();
+
+			  app.get("/v1/me/followed-tags/videos", async (req, reply) => {
+			    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+			    if (!user) return;
+
+			    const query = meFollowedTagsVideosQuerySchema.parse(req.query ?? {});
+			    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+			    const sort = query.sort ?? "new";
+
+			    const requestedUnwatched = (() => {
+			      const raw = (req.query as Record<string, unknown> | undefined)?.unwatched;
+			      if (raw === undefined) return false;
+			      const n = z.coerce.number().int().safeParse(raw);
+			      if (!n.success) return "__invalid__";
+			      return n.data === 1 ? true : "__invalid__";
+			    })();
+			    if (requestedUnwatched === "__invalid__") return reply.code(400).send({ error: "BAD_REQUEST" });
+
+			    const paused = await historyPausedForUser(user.userId);
+			    const unwatched = requestedUnwatched === true && !paused;
+
+			    let cursorCreatedAt: string | null = null;
+			    let cursorId: string | null = null;
+			    let cursorViewCount: number | null = null;
+			    let cursorLikeCount: number | null = null;
+			    if (query.cursor) {
+			      const decoded = (() => {
+			        try {
+			          return decodeCursor(query.cursor);
+			        } catch {
+			          return null;
+			        }
+			      })();
+			      const cursorSort =
+			        decoded && typeof decoded === "object" && "sort" in decoded ? (decoded as { sort?: unknown }).sort : undefined;
+			      const cursorUnwatched =
+			        decoded && typeof decoded === "object" && "unwatched" in decoded ? (decoded as { unwatched?: unknown }).unwatched : undefined;
+			      if (
+			        !decoded ||
+			        decoded.t !== "followed_tags_videos_me" ||
+			        decoded.userId !== user.userId ||
+			        (cursorSort ?? "new") !== sort ||
+			        (cursorUnwatched ?? false) !== requestedUnwatched
+			      ) {
+			        badCursor(reply);
+			        return;
+			      }
+			      cursorCreatedAt = decoded.createdAt;
+			      cursorId = decoded.id;
+			      if (sort === "views") {
+			        const raw =
+			          decoded && typeof decoded === "object" && "viewCount" in decoded
+			            ? (decoded as { viewCount?: unknown }).viewCount
+			            : undefined;
+			        if (typeof raw !== "number") {
+			          badCursor(reply);
+			          return;
+			        }
+			        cursorViewCount = raw;
+			      } else if (sort === "likes") {
+			        const raw =
+			          decoded && typeof decoded === "object" && "likeCount" in decoded
+			            ? (decoded as { likeCount?: unknown }).likeCount
+			            : undefined;
+			        if (typeof raw !== "number") {
+			          badCursor(reply);
+			          return;
+			        }
+			        cursorLikeCount = raw;
+			      }
+			    }
+
+			    const params: Array<string | number> = [user.userId];
+			    let where = `WHERE v.status = 'published' AND v.hidden_at IS NULL`;
+			    if (unwatched) {
+			      where += ` AND NOT EXISTS (SELECT 1 FROM watch_history_events h WHERE h.user_id = $1 AND h.video_id = v.id)`;
+			    }
+			    if (cursorCreatedAt && cursorId) {
+			      if (sort === "views") {
+			        if (cursorViewCount === null) {
+			          badCursor(reply);
+			          return;
+			        }
+			        params.push(cursorViewCount, cursorCreatedAt, cursorId);
+			        where += ` AND (v.view_count, v.created_at, v.id) < ($${params.length - 2}::int, $${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+			      } else if (sort === "likes") {
+			        if (cursorLikeCount === null) {
+			          badCursor(reply);
+			          return;
+			        }
+			        params.push(cursorLikeCount, cursorCreatedAt, cursorId);
+			        where += ` AND (COALESCE(lc.like_count, 0)::int, v.published_at, v.id) < ($${params.length - 2}::int, $${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+			      } else {
+			        params.push(cursorCreatedAt, cursorId);
+			        where += ` AND (v.created_at, v.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+			      }
+			    }
+			    params.push(limit);
+
+			    const { rows } = await deps.pool.query<VideoListRow>(
+			      `
+			        SELECT v.id, v.title, v.description, v.status, v.created_at, v.published_at, v.view_count,
+			               COALESCE(lc.like_count, 0)::int AS like_count,
+			               t.bucket as thumb_bucket, t.object_key as thumb_object_key, t.content_type as thumb_content_type,
+			               COALESCE(tags_agg.tags, '{}') as tags,
+			               u.id as creator_user_id,
+			               u.display_name as creator_display_name,
+			               u.avatar_bucket as creator_avatar_bucket,
+			               u.avatar_object_key as creator_avatar_object_key,
+			               u.avatar_content_type as creator_avatar_content_type
+			        FROM (
+			          SELECT DISTINCT vt.video_id
+			          FROM user_followed_tags uft
+			          JOIN video_tags vt ON vt.tag = uft.tag
+			          WHERE uft.user_id = $1
+			        ) matched
+			        JOIN videos v ON v.id = matched.video_id
+			        LEFT JOIN video_thumbnails t ON t.video_id = v.id
+			        LEFT JOIN LATERAL (
+			          SELECT COUNT(*) AS like_count
+			          FROM video_likes vl
+			          WHERE vl.video_id = v.id
+			        ) lc ON TRUE
+			        LEFT JOIN LATERAL (
+			          SELECT array_agg(tag ORDER BY tag) AS tags
+			          FROM video_tags vt2
+			          WHERE vt2.video_id = v.id
+			        ) tags_agg ON TRUE
+			        LEFT JOIN users u ON u.id = v.created_by_user_id
+			        ${where}
+			        ORDER BY ${
+			          sort === "views"
+			            ? "v.view_count DESC, v.created_at DESC, v.id DESC"
+			            : sort === "likes"
+			              ? "COALESCE(lc.like_count, 0) DESC, v.published_at DESC NULLS LAST, v.id DESC"
+			              : "v.created_at DESC, v.id DESC"
+			        }
+			        LIMIT $${params.length} + 1
+			      `,
+			      params
+			    );
+
+			    const page = rows.slice(0, limit);
+			    const last = rows.length > limit ? page[page.length - 1] : null;
+			    const nextCursor = last
+			      ? encodeCursor({
+			          v: 1,
+			          t: "followed_tags_videos_me",
+			          createdAt: (sort === "likes" ? (last.published_at ?? last.created_at) : last.created_at).toISOString(),
+			          id: last.id,
+			          userId: user.userId,
+			          sort,
+			          viewCount: sort === "views" ? last.view_count : undefined,
+			          likeCount: sort === "likes" ? last.like_count : undefined,
+			          unwatched: requestedUnwatched || undefined
+			        })
+			      : null;
+
+			    const baseItems = await Promise.all(page.map((r) => buildVideoListItem(r)));
+			    const ids = baseItems.map((it) => it.videoId);
+			    const set = await likedVideoIdSetForUser(user.userId, ids);
+			    const items = baseItems.map((it) => ({ ...it, likedByMe: set.has(it.videoId) }));
+
+			    return reply.code(200).send({ items, videos: items, nextCursor });
+			  });
+
+			  app.get("/v1/tags/:tag", async (req, reply) => {
+			    const { tag } = tagParamsSchema.parse(req.params);
 
 		    const query = listVideosQuerySchema.parse(req.query ?? {});
 		    const q = query.q?.trim();
