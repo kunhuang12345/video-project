@@ -15,7 +15,9 @@ import type { VideoSort } from "@/lib/p5Discoverability";
 import {
   clearSavedSearches,
   removeSavedSearch,
+  renameSavedSearch,
   saveSearch,
+  setSavedSearchPinned,
   useSavedSearches,
 } from "@/lib/savedSearches";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
@@ -90,6 +92,10 @@ export default function SearchClient({
     () => savedSearches.some((it) => it.href === currentHref),
     [currentHref, savedSearches],
   );
+  const pinnedSearches = useMemo(() => savedSearches.filter((it) => Boolean(it.pinnedAt)), [savedSearches]);
+
+  const [renamingHref, setRenamingHref] = useState<string | null>(null);
+  const [renamingLabel, setRenamingLabel] = useState("");
 
   const searchEnabled = Boolean(q) && (!unwatched || Boolean(authHeader));
   const baseQuery = useMemo(
@@ -707,6 +713,23 @@ export default function SearchClient({
         </Link>
       </div>
 
+      {pinnedSearches.length > 0 ? (
+        <div className="rounded-2xl border border-border bg-surface p-4">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Pinned searches</div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {pinnedSearches.map((it) => (
+              <Link
+                key={it.href}
+                href={it.href}
+                className="rounded-full border border-border bg-surface-2 px-3 py-1.5 text-sm font-medium text-foreground transition hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {it.label || it.href}
+              </Link>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       <form onSubmit={onSubmit} className="flex gap-2">
         <input
           value={input}
@@ -775,13 +798,67 @@ export default function SearchClient({
                 key={it.href}
                 className="flex flex-col gap-2 rounded-xl border border-border bg-surface-2 px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
               >
-                <Link
-                  href={it.href}
-                  className="min-w-0 text-sm font-medium text-foreground underline underline-offset-4 hover:text-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {it.label || it.href}
-                </Link>
+                {renamingHref === it.href ? (
+                  <form
+                    className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!renamingLabel.trim()) {
+                        toast({ variant: "error", title: "Enter a name." });
+                        return;
+                      }
+                      renameSavedSearch(it.href, renamingLabel);
+                      toast({ variant: "success", title: "Renamed saved search." });
+                      setRenamingHref(null);
+                      setRenamingLabel("");
+                    }}
+                  >
+                    <input
+                      value={renamingLabel}
+                      onChange={(e) => setRenamingLabel(e.target.value)}
+                      className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      placeholder="Saved search name…"
+                      autoFocus
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="submit"
+                        className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingHref(null);
+                          setRenamingLabel("");
+                        }}
+                        className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <Link
+                    href={it.href}
+                    className="min-w-0 text-sm font-medium text-foreground underline underline-offset-4 hover:text-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {it.label || it.href}
+                  </Link>
+                )}
                 <div className="flex shrink-0 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextPinned = !it.pinnedAt;
+                      setSavedSearchPinned(it.href, nextPinned);
+                      toast({ variant: "success", title: nextPinned ? "Pinned saved search." : "Unpinned saved search." });
+                    }}
+                    className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {it.pinnedAt ? "Unpin" : "Pin"}
+                  </button>
                   <Link
                     href={it.href}
                     className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -791,6 +868,20 @@ export default function SearchClient({
                   <button
                     type="button"
                     onClick={() => {
+                      setRenamingHref(it.href);
+                      setRenamingLabel(it.label || "");
+                    }}
+                    className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Rename
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (renamingHref === it.href) {
+                        setRenamingHref(null);
+                        setRenamingLabel("");
+                      }
                       removeSavedSearch(it.href);
                       toast({ variant: "info", title: "Removed saved search." });
                     }}
