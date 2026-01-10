@@ -58,6 +58,17 @@ function formatMeta(meta: unknown): string {
   }
 }
 
+function formatMetaDetail(meta: unknown): string {
+  if (meta == null) return "—";
+  if (typeof meta === "string") return meta;
+  if (typeof meta === "number" || typeof meta === "boolean") return String(meta);
+  try {
+    return JSON.stringify(meta, null, 2);
+  } catch {
+    return "—";
+  }
+}
+
 function loginHref(next: string): string {
   const params = new URLSearchParams();
   params.set("next", next);
@@ -73,6 +84,7 @@ export default function AuditLogClient() {
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
+  const [selected, setSelected] = useState<AuditLogItem | null>(null);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -216,7 +228,12 @@ export default function AuditLogClient() {
             </div>
             <div className="divide-y divide-border">
               {list.items.map((it) => (
-                <div key={it.id} className="grid grid-cols-12 gap-2 px-4 py-3 text-xs">
+                <button
+                  key={it.id}
+                  type="button"
+                  onClick={() => setSelected(it)}
+                  className="grid w-full grid-cols-12 gap-2 px-4 py-3 text-left text-xs transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
                   <div className="col-span-2 text-muted-foreground">
                     {formatWhen(it.createdAt) ?? it.createdAt}
                   </div>
@@ -229,7 +246,7 @@ export default function AuditLogClient() {
                     {it.targetId ? <span className="ml-2 font-mono">{it.targetId}</span> : null}
                   </div>
                   <div className="col-span-2 text-muted-foreground">{formatMeta(it.metaJson)}</div>
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -248,6 +265,87 @@ export default function AuditLogClient() {
           ) : null}
         </div>
       )}
+
+      {selected ? (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 p-4"
+          role="presentation"
+          onClick={() => setSelected(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Audit log entry details"
+            className="mx-auto w-full max-w-3xl rounded-2xl border border-border bg-surface p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold">Audit log entry</div>
+                <div className="mt-1 text-xs text-muted-foreground">Full metadata and identifiers.</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-border bg-surface-2 p-3">
+                <div className="text-xs font-medium text-muted-foreground">When</div>
+                <div className="mt-1 text-sm">{formatWhen(selected.createdAt) ?? selected.createdAt}</div>
+              </div>
+              <div className="rounded-xl border border-border bg-surface-2 p-3">
+                <div className="text-xs font-medium text-muted-foreground">Entry ID</div>
+                <div className="mt-1 break-all font-mono text-xs text-muted-foreground">{selected.id}</div>
+              </div>
+              <div className="rounded-xl border border-border bg-surface-2 p-3">
+                <div className="text-xs font-medium text-muted-foreground">Actor</div>
+                <div className="mt-1 break-all font-mono text-xs text-muted-foreground">
+                  {selected.actorUserId || "—"}
+                </div>
+              </div>
+              <div className="rounded-xl border border-border bg-surface-2 p-3">
+                <div className="text-xs font-medium text-muted-foreground">Action</div>
+                <div className="mt-1 text-sm font-medium">{selected.action || "—"}</div>
+              </div>
+              <div className="rounded-xl border border-border bg-surface-2 p-3 sm:col-span-2">
+                <div className="text-xs font-medium text-muted-foreground">Target</div>
+                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                  <div className="font-mono text-xs text-muted-foreground">{selected.targetType || "—"}</div>
+                  {selected.targetId ? (
+                    <div className="font-mono text-xs text-muted-foreground">{selected.targetId}</div>
+                  ) : null}
+                </div>
+              </div>
+              <div className="rounded-xl border border-border bg-surface-2 p-3 sm:col-span-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-medium text-muted-foreground">Meta</div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(formatMetaDetail(selected.metaJson));
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                  >
+                    Copy
+                  </button>
+                </div>
+                <pre className="mt-2 max-h-[50vh] overflow-auto rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted-foreground">
+                  {formatMetaDetail(selected.metaJson)}
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
