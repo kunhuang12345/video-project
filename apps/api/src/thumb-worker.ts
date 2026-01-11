@@ -254,13 +254,25 @@ async function processStoryboardOnce(
         FROM videos v
         JOIN video_files vf ON vf.video_id = v.id
         LEFT JOIN video_storyboards vs ON vs.video_id = v.id
+        LEFT JOIN LATERAL (
+          SELECT COUNT(*)::int AS item_count
+          FROM video_storyboard_items vsi
+          WHERE vsi.video_id = v.id
+        ) vsi ON TRUE
         WHERE v.deleted_at IS NULL
           AND v.status IN ('ready', 'published')
-          AND vs.video_id IS NULL
+          AND (
+            vs.video_id IS NULL OR
+            COALESCE(vsi.item_count, 0) = 0 OR
+            vs.interval_seconds <> $1 OR
+            vs.width <> $2 OR
+            vs.height <> $3
+          )
         ORDER BY COALESCE(v.published_at, v.created_at) DESC, v.id DESC
         FOR UPDATE OF v SKIP LOCKED
         LIMIT 1
-      `
+      `,
+      [STORYBOARD_INTERVAL_SECONDS, STORYBOARD_WIDTH, STORYBOARD_HEIGHT]
     );
 
     const job = rows[0] ?? null;
