@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createPrivateKey, randomBytes, randomUUID, sign as cryptoSign } from "node:crypto";
+import https from "node:https";
 import Fastify from "fastify";
 import type pg from "pg";
 import { ZodError, z } from "zod";
@@ -184,6 +185,55 @@ export function buildServer(deps: AppDeps) {
 
   function badCursor(reply: { code: (c: number) => any; send: (p: any) => any }): void {
     reply.code(400).send({ error: "BAD_CURSOR" });
+  }
+
+  function pushEnabled(): boolean {
+    return Boolean(deps.config.pushVapidPublicKey && deps.config.pushVapidPrivateKey);
+  }
+
+  function requirePushEnabled(reply: { code: (c: number) => any; send: (p: any) => any }): boolean {
+    if (!pushEnabled()) {
+      reply.code(404).send({ error: "NOT_FOUND" });
+      return false;
+    }
+    return true;
+  }
+
+  function encodeJwtPart(payload: unknown): string {
+    return Buffer.from(JSON.stringify(payload)).toString("base64url");
+  }
+
+  function buildVapidJwt(args: { endpoint: string }): string {
+    const publicKeyB64Url = deps.config.pushVapidPublicKey;
+    const privateKeyB64Url = deps.config.pushVapidPrivateKey;
+    if (!publicKeyB64Url || !privateKeyB64Url) throw new Error("push is not configured");
+
+    const publicBytes = Buffer.from(publicKeyB64Url, "base64url");
+    if (publicBytes.length !== 65 || publicBytes[0] !== 0x04) throw new Error("Invalid PUSH_VAPID_PUBLIC_KEY (expected 65-byte uncompressed P-256)");
+
+    const x = publicBytes.subarray(1, 33).toString("base64url");
+    const y = publicBytes.subarray(33, 65).toString("base64url");
+
+    const privateBytes = Buffer.from(privateKeyB64Url, "base64url");
+    if (privateBytes.length !== 32) throw new Error("Invalid PUSH_VAPID_PRIVATE_KEY (expected 32-byte P-256 private key)");
+    const d = privateBytes.toString("base64url");
+
+    const key = createPrivateKey({
+      key: { kty: "EC", crv: "P-256", x, y, d },
+      format: "jwk"
+    });
+
+    const endpointUrl = new URL(args.endpoint);
+    const aud = endpointUrl.origin;
+    const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 12;
+    const sub = deps.config.pushSubject ?? "mailto:admin@local";
+
+    const header = encodeJwtPart({ typ: "JWT", alg: "ES256" });
+    const payload = encodeJwtPart({ aud, exp, sub });
+    const toSign = `${header}.${payload}`;
+
+    const sig = cryptoSign("sha256", Buffer.from(toSign), { key, dsaEncoding: "ieee-p1363" });
+    return `${toSign}.${sig.toString("base64url")}`;
   }
 
   async function insertAdminAuditLog(args: {
@@ -2135,6 +2185,207 @@ export function buildServer(deps: AppDeps) {
 
     await deps.pool.query(`UPDATE users SET notifications_last_seen_at = now(), updated_at = now() WHERE id = $1`, [user.userId]);
     return reply.code(204).send();
+  });
+
+  // Iter-10 (F147): push subscriptions (Web Push; safe-by-default).
+  app.get("/v1/push/public-key", async (_req, reply) => {
+    if (!requirePushEnabled(reply)) return;
+    return reply.code(200).send({ publicKey: deps.config.pushVapidPublicKey });
+  });
+
+  const pushSubscriptionIdParamsSchema = z.object({ subscriptionId: z.string().uuid() });
+
+  const pushSubscriptionUpsertBodySchema = z
+    .object({
+      endpoint: z.string().url().min(1).max(4096),
+      keys: z
+        .object({
+          p256dh: z.string().min(1).max(512),
+          auth: z.string().min(1).max(512)
+        })
+        .optional(),
+      p256dh: z.string().min(1).max(512).optional(),
+      auth: z.string().min(1).max(512).optional(),
+      enabled: z.boolean().optional()
+    })
+    .passthrough();
+
+  app.get("/v1/me/push-subscriptions", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+    if (!requirePushEnabled(reply)) return;
+
+    const { rows } = await deps.pool.query<{
+      id: string;
+      endpoint: string;
+      enabled: boolean;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `
+        SELECT id, endpoint, enabled, created_at, updated_at
+        FROM push_subscriptions
+        WHERE user_id = $1
+        ORDER BY updated_at DESC, id DESC
+        LIMIT 200
+      `,
+      [user.userId]
+    );
+
+    const items = rows.map((r) => ({
+      id: r.id,
+      endpoint: r.endpoint,
+      enabled: r.enabled,
+      createdAt: r.created_at.toISOString(),
+      updatedAt: r.updated_at.toISOString()
+    }));
+
+    return reply.code(200).send({ items });
+  });
+
+  app.post("/v1/me/push-subscriptions", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+    if (!requirePushEnabled(reply)) return;
+
+    const body = pushSubscriptionUpsertBodySchema.parse(req.body ?? {});
+    const keys = body.keys ?? null;
+    const p256dh = keys?.p256dh ?? body.p256dh ?? null;
+    const auth = keys?.auth ?? body.auth ?? null;
+    if (!p256dh || !auth) return reply.code(400).send({ error: "BAD_REQUEST" });
+
+    const enabled = body.enabled ?? true;
+    const id = randomUUID();
+    const { rows } = await deps.pool.query<{ id: string }>(
+      `
+        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, enabled, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, now(), now())
+        ON CONFLICT (user_id, endpoint) DO UPDATE
+        SET p256dh = EXCLUDED.p256dh,
+            auth = EXCLUDED.auth,
+            enabled = EXCLUDED.enabled,
+            updated_at = now()
+        RETURNING id
+      `,
+      [id, user.userId, body.endpoint, p256dh, auth, enabled]
+    );
+
+    return reply.code(200).send({ ok: true, id: rows[0]?.id ?? id });
+  });
+
+  app.patch("/v1/me/push-subscriptions/:subscriptionId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+    if (!requirePushEnabled(reply)) return;
+
+    const { subscriptionId } = pushSubscriptionIdParamsSchema.parse(req.params);
+    const body = z.object({ enabled: z.boolean() }).parse(req.body ?? {});
+
+    const { rowCount } = await deps.pool.query(
+      `
+        UPDATE push_subscriptions
+        SET enabled = $3, updated_at = now()
+        WHERE id = $1 AND user_id = $2
+      `,
+      [subscriptionId, user.userId, body.enabled]
+    );
+
+    if (!rowCount) return reply.code(404).send({ error: "NOT_FOUND" });
+    return reply.code(200).send({ ok: true });
+  });
+
+  app.delete("/v1/me/push-subscriptions/:subscriptionId", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+    if (!requirePushEnabled(reply)) return;
+
+    const { subscriptionId } = pushSubscriptionIdParamsSchema.parse(req.params);
+    await deps.pool.query(`DELETE FROM push_subscriptions WHERE id = $1 AND user_id = $2`, [subscriptionId, user.userId]);
+    return reply.code(204).send();
+  });
+
+  function sendWebPushNoPayload(args: { endpoint: string; jwt: string; publicKeyB64Url: string }): Promise<{ status: number }> {
+    const url = new URL(args.endpoint);
+    if (url.protocol !== "https:") throw new Error("Only https endpoints are supported");
+
+    return new Promise((resolve, reject) => {
+      const req = https.request(
+        {
+          method: "POST",
+          protocol: url.protocol,
+          hostname: url.hostname,
+          port: url.port ? Number(url.port) : undefined,
+          path: `${url.pathname}${url.search}`,
+          headers: {
+            TTL: "60",
+            Authorization: `vapid t=${args.jwt}, k=${args.publicKeyB64Url}`,
+            "Content-Length": "0"
+          }
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve({ status: res.statusCode ?? 0 }));
+        }
+      );
+      req.on("error", reject);
+      req.end();
+    });
+  }
+
+  app.post("/v1/me/push-subscriptions/send-test-notification", async (req, reply) => {
+    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+    if (!user) return;
+    if (!requirePushEnabled(reply)) return;
+
+    const body = z.object({ subscriptionId: z.string().uuid().optional() }).parse(req.body ?? {});
+
+    const { rows } = await deps.pool.query<{ id: string; endpoint: string }>(
+      `
+        SELECT id, endpoint
+        FROM push_subscriptions
+        WHERE user_id = $1 AND enabled = true
+        ${body.subscriptionId ? "AND id = $2" : ""}
+        ORDER BY updated_at DESC, id DESC
+        LIMIT 50
+      `,
+      body.subscriptionId ? [user.userId, body.subscriptionId] : [user.userId]
+    );
+
+    const jwtByOrigin = new Map<string, string>();
+    const publicKeyB64Url = deps.config.pushVapidPublicKey as string;
+
+    let attempted = 0;
+    let sent = 0;
+    let goneDeleted = 0;
+    let failed = 0;
+
+    for (const row of rows) {
+      attempted += 1;
+      const origin = new URL(row.endpoint).origin;
+      let jwt = jwtByOrigin.get(origin) ?? null;
+      if (!jwt) {
+        jwt = buildVapidJwt({ endpoint: row.endpoint });
+        jwtByOrigin.set(origin, jwt);
+      }
+
+      try {
+        const { status } = await sendWebPushNoPayload({ endpoint: row.endpoint, jwt, publicKeyB64Url });
+        if (status >= 200 && status < 300) {
+          sent += 1;
+          continue;
+        }
+        if (status === 404 || status === 410) {
+          goneDeleted += 1;
+          await deps.pool.query(`DELETE FROM push_subscriptions WHERE id = $1 AND user_id = $2`, [row.id, user.userId]);
+          continue;
+        }
+        failed += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+
+    return reply.code(200).send({ ok: true, attempted, sent, failed, goneDeleted });
   });
 
   const watchProgressBodySchema = z.object({

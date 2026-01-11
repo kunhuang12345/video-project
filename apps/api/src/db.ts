@@ -373,6 +373,21 @@ export async function migrate(pool: pg.Pool): Promise<void> {
     );
   `);
 
+  // Iter-10 (F147): push subscriptions (safe-by-default; requires VAPID config to use).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id uuid PRIMARY KEY,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint text NOT NULL,
+      p256dh text NOT NULL,
+      auth text NOT NULL,
+      enabled boolean NOT NULL DEFAULT true,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE (user_id, endpoint)
+    );
+  `);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS video_uploads_video_id_idx ON video_uploads(video_id);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_created_at_idx ON videos(created_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS videos_status_idx ON videos(status);`);
@@ -415,6 +430,8 @@ export async function migrate(pool: pg.Pool): Promise<void> {
   await pool.query(
     `CREATE INDEX IF NOT EXISTS watch_history_events_user_video_watched_idx ON watch_history_events(user_id, video_id, watched_at DESC, id DESC);`
   );
+  await pool.query(`CREATE INDEX IF NOT EXISTS push_subscriptions_user_id_idx ON push_subscriptions(user_id, created_at DESC, id DESC);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS push_subscriptions_user_enabled_idx ON push_subscriptions(user_id, enabled, updated_at DESC, id DESC);`);
 }
 
 export async function postgresOk(pool: pg.Pool): Promise<boolean> {

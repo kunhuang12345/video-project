@@ -37,7 +37,12 @@ const envSchema = z.object({
   AUTH_BOOTSTRAP: z.string().optional(),
   AUTH_BOOTSTRAP_EMAIL: z.string().optional(),
   AUTH_BOOTSTRAP_PASSWORD: z.string().optional(),
-  AUTH_BOOTSTRAP_IS_ADMIN: z.string().optional()
+  AUTH_BOOTSTRAP_IS_ADMIN: z.string().optional(),
+
+  // Iter-10 (F147): Web Push (VAPID) config (safe-by-default; endpoints return 404 when unset).
+  PUSH_VAPID_PUBLIC_KEY: z.string().min(1).optional(),
+  PUSH_VAPID_PRIVATE_KEY: z.string().min(1).optional(),
+  PUSH_SUBJECT: z.string().min(1).optional()
 });
 
 export type Config = {
@@ -65,6 +70,10 @@ export type Config = {
   authBootstrapEmail: string | null;
   authBootstrapPassword: string | null;
   authBootstrapIsAdmin: boolean;
+
+  pushVapidPublicKey: string | null;
+  pushVapidPrivateKey: string | null;
+  pushSubject: string | null;
 };
 
 function parsePort(raw: string | undefined, fallback: number): number {
@@ -151,7 +160,10 @@ export function getConfig(): Config {
     AUTH_BOOTSTRAP: process.env.AUTH_BOOTSTRAP,
     AUTH_BOOTSTRAP_EMAIL: process.env.AUTH_BOOTSTRAP_EMAIL,
     AUTH_BOOTSTRAP_PASSWORD: process.env.AUTH_BOOTSTRAP_PASSWORD,
-    AUTH_BOOTSTRAP_IS_ADMIN: process.env.AUTH_BOOTSTRAP_IS_ADMIN
+    AUTH_BOOTSTRAP_IS_ADMIN: process.env.AUTH_BOOTSTRAP_IS_ADMIN,
+    PUSH_VAPID_PUBLIC_KEY: process.env.PUSH_VAPID_PUBLIC_KEY,
+    PUSH_VAPID_PRIVATE_KEY: process.env.PUSH_VAPID_PRIVATE_KEY,
+    PUSH_SUBJECT: process.env.PUSH_SUBJECT
   });
 
   const s3AccessKey = firstNonEmpty(env.S3_ACCESS_KEY_ID, env.S3_ACCESS_KEY, env.MINIO_API_USER, env.MINIO_APP_USER);
@@ -186,6 +198,13 @@ export function getConfig(): Config {
   const authSessionTtlSeconds = parseIntStrict("AUTH_SESSION_TTL_SECONDS", env.AUTH_SESSION_TTL_SECONDS, 60 * 60 * 24 * 7);
   const allowAdminKey = parseBool(env.ALLOW_ADMIN_KEY, true);
 
+  const pushVapidPublicKey = firstNonEmpty(env.PUSH_VAPID_PUBLIC_KEY);
+  const pushVapidPrivateKey = firstNonEmpty(env.PUSH_VAPID_PRIVATE_KEY);
+  const pushSubject = firstNonEmpty(env.PUSH_SUBJECT);
+  if ((pushVapidPublicKey && !pushVapidPrivateKey) || (!pushVapidPublicKey && pushVapidPrivateKey)) {
+    throw new Error("PUSH_VAPID_PUBLIC_KEY and PUSH_VAPID_PRIVATE_KEY must be set together");
+  }
+
   return {
     port: parsePort(env.PORT, 8080),
     databaseUrl: env.DATABASE_URL,
@@ -210,6 +229,10 @@ export function getConfig(): Config {
     authBootstrap,
     authBootstrapEmail,
     authBootstrapPassword,
-    authBootstrapIsAdmin
+    authBootstrapIsAdmin,
+
+    pushVapidPublicKey,
+    pushVapidPrivateKey,
+    pushSubject
   };
 }
