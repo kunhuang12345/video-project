@@ -226,6 +226,24 @@ function ChevronIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+function NextChapterIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path d="M4 6v12l10-6-10-6Z" fill="currentColor" />
+      <path d="M18 6v12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function PrevChapterIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path d="M20 6v12L10 12l10-6Z" fill="currentColor" />
+      <path d="M6 6v12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export default function VideoPlayer(props: VideoPlayerProps) {
   const {
     src,
@@ -717,6 +735,30 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     readFromVideo();
   }, [readFromVideo]);
 
+  const jumpChapter = useCallback(
+    (direction: -1 | 1): boolean => {
+      const video = internalVideoRef.current;
+      if (!video) return false;
+
+      const chapterSeconds = normalizedChaptersRef.current;
+      if (chapterSeconds.length < 2) return false;
+
+      let idx = 0;
+      for (let i = 0; i < chapterSeconds.length; i += 1) {
+        if (video.currentTime + 0.0001 >= chapterSeconds[i]) idx = i;
+        else break;
+      }
+
+      const nextIdx = Math.max(0, Math.min(chapterSeconds.length - 1, idx + direction));
+      if (nextIdx === idx) return false;
+
+      seekTo(chapterSeconds[nextIdx]);
+      toast({ variant: "info", title: direction > 0 ? "Next chapter" : "Previous chapter" });
+      return true;
+    },
+    [seekTo, toast],
+  );
+
   const onSeekPointer = useCallback(
     (clientX: number, commit: boolean) => {
       const el = internalVideoRef.current;
@@ -922,24 +964,8 @@ export default function VideoPlayer(props: VideoPlayerProps) {
 
       const keyLower = e.key.toLowerCase();
       if (e.shiftKey && (keyLower === "n" || keyLower === "p")) {
-        const chapterSeconds = normalizedChaptersRef.current;
-        if (chapterSeconds.length < 2) return;
-
-        let idx = 0;
-        for (let i = 0; i < chapterSeconds.length; i += 1) {
-          if (video.currentTime + 0.0001 >= chapterSeconds[i]) idx = i;
-          else break;
-        }
-
-        const nextIdx = keyLower === "n" ? Math.min(chapterSeconds.length - 1, idx + 1) : Math.max(0, idx - 1);
-        if (nextIdx === idx) return;
-
-        e.preventDefault();
-        seekTo(chapterSeconds[nextIdx]);
-        toast({
-          variant: "info",
-          title: keyLower === "n" ? "Next chapter" : "Previous chapter",
-        });
+        const didJump = jumpChapter(keyLower === "n" ? 1 : -1);
+        if (didJump) e.preventDefault();
         return;
       }
 
@@ -986,6 +1012,7 @@ export default function VideoPlayer(props: VideoPlayerProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    jumpChapter,
     openShortcuts,
     seekTo,
     shortcutsOpen,
@@ -1342,6 +1369,45 @@ export default function VideoPlayer(props: VideoPlayerProps) {
                   >
                     {paused ? <PlayIcon className="size-5" /> : <PauseIcon className="size-5" />}
                   </button>
+
+                  {normalizedChapters.length >= 2 ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => jumpChapter(-1)}
+                        disabled={activeChapterIndex == null || activeChapterIndex <= 0}
+                        className={cx(
+                          ui.button.base,
+                          ui.button.ghost,
+                          "pointer-events-auto text-white hover:bg-white/10",
+                          "size-10 p-0",
+                        )}
+                        aria-label="Previous chapter"
+                        title="Previous chapter (Shift+p)"
+                      >
+                        <PrevChapterIcon className="size-5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => jumpChapter(1)}
+                        disabled={
+                          activeChapterIndex == null ||
+                          activeChapterIndex >= normalizedChapters.length - 1
+                        }
+                        className={cx(
+                          ui.button.base,
+                          ui.button.ghost,
+                          "pointer-events-auto text-white hover:bg-white/10",
+                          "size-10 p-0",
+                        )}
+                        aria-label="Next chapter"
+                        title="Next chapter (Shift+n)"
+                      >
+                        <NextChapterIcon className="size-5" />
+                      </button>
+                    </>
+                  ) : null}
 
                   <div className="text-xs tabular-nums text-white/90">
                     {formatSeconds(currentTime)} / {duration ? formatSeconds(duration) : "—"}
