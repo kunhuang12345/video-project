@@ -38,6 +38,7 @@ function badCursor(reply: { code: (c: number) => any; send: (p: any) => any }): 
 
 const groupIdParamsSchema = z.object({ groupId: z.string().uuid() });
 const groupVideoParamsSchema = z.object({ groupId: z.string().uuid(), videoId: z.string().uuid() });
+const userIdParamsSchema = z.object({ userId: z.string().uuid() });
 const groupVisibilitySchema = z.enum(["private", "unlisted", "public"]);
 const groupDescriptionSchema = z.string().trim().max(2000);
 
@@ -749,6 +750,129 @@ export function registerPhase7Routes(app: FastifyInstance, deps: RouteDeps, auth
     );
 
     return { items, groups: items, nextCursor };
+  });
+
+  // Iter-10 (F142): list a user's public playlists (public groups) with q + cursor binding.
+  app.get("/v1/users/:userId/groups", async (req, reply) => {
+    const { userId } = userIdParamsSchema.parse(req.params);
+
+    const query = publicGroupsListQuerySchema.parse(req.query ?? {});
+    const q = normalizeQ(query.q);
+    const limit = parseLimit(query.limit, 50);
+
+    const { rowCount: userExists } = await deps.pool.query(`SELECT 1 FROM users WHERE id = $1 LIMIT 1`, [userId]);
+    if (!userExists) return reply.code(404).send({ error: "NOT_FOUND" });
+
+    let cursorCreatedAt: string | null = null;
+    let cursorId: string | null = null;
+    if (query.cursor) {
+      const decoded = (() => {
+        try {
+          return decodeCursor(query.cursor);
+        } catch {
+          return null;
+        }
+      })();
+      if (!decoded || decoded.t !== "groups_user_public" || decoded.userId !== userId || decoded.q !== (q ?? undefined)) {
+        badCursor(reply);
+        return;
+      }
+      cursorCreatedAt = decoded.createdAt;
+      cursorId = decoded.id;
+    }
+
+    const params: Array<string | number> = [userId];
+    let where = `
+      WHERE g.owner_user_id = $1
+        AND g.visibility = 'public'
+        AND g.hidden_at IS NULL
+        AND EXISTS (
+          SELECT 1
+          FROM group_videos gvx
+          JOIN videos vx ON vx.id = gvx.video_id
+          WHERE gvx.group_id = g.id AND vx.status = 'published' AND vx.hidden_at IS NULL
+        )
+    `;
+    if (q) {
+      params.push(`%${q}%`);
+      where += ` AND g.name ILIKE $${params.length}`;
+    }
+    if (cursorCreatedAt && cursorId) {
+      params.push(cursorCreatedAt, cursorId);
+      where += ` AND (g.created_at, g.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+    }
+    params.push(limit + 1);
+
+    const { rows } = await deps.pool.query<{
+      id: string;
+      name: string;
+      created_at: Date;
+      published_count: number;
+      cover_bucket: string | null;
+      cover_object_key: string | null;
+      cover_content_type: string | null;
+    }>(
+      `
+        SELECT
+          g.id,
+          g.name,
+          g.created_at,
+          pub.published_count::int AS published_count,
+          COALESCE(vt_selected.bucket, vt_fallback.bucket) AS cover_bucket,
+          COALESCE(vt_selected.object_key, vt_fallback.object_key) AS cover_object_key,
+          COALESCE(vt_selected.content_type, vt_fallback.content_type) AS cover_content_type
+        FROM groups g
+        JOIN LATERAL (
+          SELECT COUNT(*) AS published_count
+          FROM group_videos gv
+          JOIN videos v ON v.id = gv.video_id
+          WHERE gv.group_id = g.id AND v.status = 'published' AND v.hidden_at IS NULL
+        ) pub ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT v.id AS cover_video_id
+          FROM group_videos gv
+          JOIN videos v ON v.id = gv.video_id
+          WHERE gv.group_id = g.id AND g.cover_video_id IS NOT NULL AND v.id = g.cover_video_id AND v.status = 'published' AND v.hidden_at IS NULL
+          LIMIT 1
+        ) selected_cover ON TRUE
+        LEFT JOIN video_thumbnails vt_selected ON vt_selected.video_id = selected_cover.cover_video_id
+        LEFT JOIN LATERAL (
+          SELECT v.id AS cover_video_id
+          FROM group_videos gv
+          JOIN videos v ON v.id = gv.video_id
+          WHERE gv.group_id = g.id AND v.status = 'published' AND v.hidden_at IS NULL
+          ORDER BY gv.created_at ASC, v.id ASC
+          LIMIT 1
+        ) fallback_cover ON TRUE
+        LEFT JOIN video_thumbnails vt_fallback ON vt_fallback.video_id = fallback_cover.cover_video_id
+        ${where}
+        ORDER BY g.created_at DESC, g.id DESC
+        LIMIT $${params.length}
+      `,
+      params
+    );
+
+    const page = rows.slice(0, limit);
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    const nextCursor = last
+      ? encodeCursor({ v: 1, t: "groups_user_public", createdAt: last.created_at.toISOString(), id: last.id, userId, q: q ?? undefined })
+      : null;
+
+    const items = await Promise.all(
+      page.map(async (r) => ({
+        groupId: r.id,
+        name: r.name,
+        videoCount: r.published_count,
+        coverThumbnailUrl: await signThumbnailUrl(
+          deps,
+          r.cover_bucket && r.cover_object_key
+            ? { bucket: r.cover_bucket, object_key: r.cover_object_key, content_type: r.cover_content_type }
+            : null
+        )
+      }))
+    );
+
+    return reply.code(200).send({ items, groups: items, nextCursor });
   });
 
   const publicGroupVideosQuerySchema = z
