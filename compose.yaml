@@ -85,6 +85,10 @@ services:
       SEED_DEMO_TITLE: ${SEED_DEMO_TITLE}
       SEED_DEMO_VIDEO_OBJECT_KEY: ${SEED_DEMO_VIDEO_OBJECT_KEY}
       SEED_DEMO_THUMB_OBJECT_KEY: ${SEED_DEMO_THUMB_OBJECT_KEY}
+      # Iter-10 (F147): Web Push (VAPID). Blank by default; API gates features when unset.
+      PUSH_VAPID_PUBLIC_KEY: ${PUSH_VAPID_PUBLIC_KEY:-}
+      PUSH_VAPID_PRIVATE_KEY: ${PUSH_VAPID_PRIVATE_KEY:-}
+      PUSH_SUBJECT: ${PUSH_SUBJECT:-}
     depends_on:
       postgres:
         condition: service_healthy

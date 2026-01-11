@@ -161,9 +161,9 @@ export function getConfig(): Config {
     AUTH_BOOTSTRAP_EMAIL: process.env.AUTH_BOOTSTRAP_EMAIL,
     AUTH_BOOTSTRAP_PASSWORD: process.env.AUTH_BOOTSTRAP_PASSWORD,
     AUTH_BOOTSTRAP_IS_ADMIN: process.env.AUTH_BOOTSTRAP_IS_ADMIN,
-    PUSH_VAPID_PUBLIC_KEY: process.env.PUSH_VAPID_PUBLIC_KEY,
-    PUSH_VAPID_PRIVATE_KEY: process.env.PUSH_VAPID_PRIVATE_KEY,
-    PUSH_SUBJECT: process.env.PUSH_SUBJECT
+    PUSH_VAPID_PUBLIC_KEY: process.env.PUSH_VAPID_PUBLIC_KEY?.trim() || undefined,
+    PUSH_VAPID_PRIVATE_KEY: process.env.PUSH_VAPID_PRIVATE_KEY?.trim() || undefined,
+    PUSH_SUBJECT: process.env.PUSH_SUBJECT?.trim() || undefined
   });
 
   const s3AccessKey = firstNonEmpty(env.S3_ACCESS_KEY_ID, env.S3_ACCESS_KEY, env.MINIO_API_USER, env.MINIO_APP_USER);
