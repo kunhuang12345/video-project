@@ -2304,11 +2304,26 @@ export function buildServer(deps: AppDeps) {
     return reply.code(204).send();
   });
 
-  function sendWebPushNoPayload(args: { endpoint: string; jwt: string; publicKeyB64Url: string }): Promise<{ status: number }> {
+  function sendWebPushNoPayload(args: {
+    endpoint: string;
+    jwt: string;
+    publicKeyB64Url: string;
+    timeoutMs: number;
+  }): Promise<{ status: number }> {
     const url = new URL(args.endpoint);
     if (url.protocol !== "https:") throw new Error("Only https endpoints are supported");
 
     return new Promise((resolve, reject) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (err: unknown, res?: { status: number }): void => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        if (err) reject(err);
+        else resolve(res ?? { status: 0 });
+      };
+
       const req = https.request(
         {
           method: "POST",
@@ -2324,10 +2339,16 @@ export function buildServer(deps: AppDeps) {
         },
         (res) => {
           res.resume();
-          res.on("end", () => resolve({ status: res.statusCode ?? 0 }));
+          res.on("error", (err) => finish(err));
+          res.on("end", () => finish(null, { status: res.statusCode ?? 0 }));
         }
       );
-      req.on("error", reject);
+
+      timer = setTimeout(() => {
+        req.destroy(new Error("push_send_timeout"));
+      }, Math.max(1, Math.floor(args.timeoutMs)));
+
+      req.on("error", (err) => finish(err));
       req.end();
     });
   }
@@ -2359,31 +2380,43 @@ export function buildServer(deps: AppDeps) {
     let goneDeleted = 0;
     let failed = 0;
 
-    for (const row of rows) {
-      attempted += 1;
-      const origin = new URL(row.endpoint).origin;
-      let jwt = jwtByOrigin.get(origin) ?? null;
-      if (!jwt) {
-        jwt = buildVapidJwt({ endpoint: row.endpoint });
-        jwtByOrigin.set(origin, jwt);
-      }
+    const timeoutMs = 4_000;
+    const maxConcurrency = 8;
 
-      try {
-        const { status } = await sendWebPushNoPayload({ endpoint: row.endpoint, jwt, publicKeyB64Url });
-        if (status >= 200 && status < 300) {
-          sent += 1;
-          continue;
+    let i = 0;
+    const concurrency = Math.min(maxConcurrency, rows.length);
+    await Promise.all(
+      Array.from({ length: concurrency }, async () => {
+        for (;;) {
+          const row = rows[i++];
+          if (!row) break;
+
+          attempted += 1;
+          const origin = new URL(row.endpoint).origin;
+          let jwt = jwtByOrigin.get(origin) ?? null;
+          if (!jwt) {
+            jwt = buildVapidJwt({ endpoint: row.endpoint });
+            jwtByOrigin.set(origin, jwt);
+          }
+
+          try {
+            const { status } = await sendWebPushNoPayload({ endpoint: row.endpoint, jwt, publicKeyB64Url, timeoutMs });
+            if (status >= 200 && status < 300) {
+              sent += 1;
+              continue;
+            }
+            if (status === 404 || status === 410) {
+              goneDeleted += 1;
+              await deps.pool.query(`DELETE FROM push_subscriptions WHERE id = $1 AND user_id = $2`, [row.id, user.userId]);
+              continue;
+            }
+            failed += 1;
+          } catch {
+            failed += 1;
+          }
         }
-        if (status === 404 || status === 410) {
-          goneDeleted += 1;
-          await deps.pool.query(`DELETE FROM push_subscriptions WHERE id = $1 AND user_id = $2`, [row.id, user.userId]);
-          continue;
-        }
-        failed += 1;
-      } catch {
-        failed += 1;
-      }
-    }
+      })
+    );
 
     return reply.code(200).send({ ok: true, attempted, sent, failed, goneDeleted });
   });
