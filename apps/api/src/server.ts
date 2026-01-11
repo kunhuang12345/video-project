@@ -4878,9 +4878,9 @@ export function buildServer(deps: AppDeps) {
 		    return reply.code(200).send({ items });
 		  });
 
-		  app.get("/v1/videos/:videoId/captions", async (req, reply) => {
-		    const { videoId } = videoIdParamsSchema.parse(req.params);
-		    const viewer = await authenticate(req.headers as Record<string, unknown>);
+			  app.get("/v1/videos/:videoId/captions", async (req, reply) => {
+			    const { videoId } = videoIdParamsSchema.parse(req.params);
+			    const viewer = await authenticate(req.headers as Record<string, unknown>);
 
 		    const { rows: videoRows } = await deps.pool.query<{ status: string; created_by_user_id: string | null; hidden_at: Date | null }>(
 		      `SELECT status, created_by_user_id, hidden_at FROM videos WHERE id = $1 LIMIT 1`,
@@ -4915,12 +4915,68 @@ export function buildServer(deps: AppDeps) {
 		      })
 		    );
 
-		    return reply.code(200).send({ items });
-		  });
+			    return reply.code(200).send({ items });
+			  });
 
-		  // Iter-2 (F021): storyboard endpoint (gracefully empty when not ready).
-		  app.get("/v1/videos/:videoId/storyboard", async (req, reply) => {
-		    const { videoId } = videoIdParamsSchema.parse(req.params);
+			  // Iter-10 (F144): set thumbnail from storyboard frame (owner-only).
+			  const thumbnailFromStoryboardBodySchema = z
+			    .object({
+			      tSeconds: z.coerce.number().int().nonnegative()
+			    })
+			    .passthrough();
+
+			  app.post("/v1/me/videos/:videoId/thumbnail/from-storyboard", async (req, reply) => {
+			    const user = await requireUser(req.headers as Record<string, unknown>, reply);
+			    if (!user) return;
+
+			    const { videoId } = videoIdParamsSchema.parse(req.params);
+			    const body = thumbnailFromStoryboardBodySchema.parse(req.body ?? {});
+
+			    const { rows: videoRows } = await deps.pool.query<{ created_by_user_id: string | null }>(
+			      `SELECT created_by_user_id FROM videos WHERE id = $1 LIMIT 1`,
+			      [videoId]
+			    );
+			    const video = videoRows[0];
+			    if (!video) return reply.code(404).send({ error: "NOT_FOUND" });
+			    if (video.created_by_user_id !== user.userId) return reply.code(403).send({ error: "FORBIDDEN" });
+
+			    const { rows: sbRows } = await deps.pool.query<{ bucket: string; object_key: string; content_type: string }>(
+			      `
+			        SELECT bucket, object_key, content_type
+			        FROM video_storyboard_items
+			        WHERE video_id = $1 AND t_seconds = $2
+			        LIMIT 1
+			      `,
+			      [videoId, body.tSeconds]
+			    );
+			    const sb = sbRows[0];
+			    if (!sb) return reply.code(404).send({ error: "NOT_FOUND" });
+
+			    await deps.pool.query(
+			      `
+			        INSERT INTO video_thumbnails (video_id, bucket, object_key, content_type, created_at, updated_at)
+			        VALUES ($1, $2, $3, $4, now(), now())
+			        ON CONFLICT (video_id) DO UPDATE
+			        SET bucket = EXCLUDED.bucket,
+			            object_key = EXCLUDED.object_key,
+			            content_type = EXCLUDED.content_type,
+			            updated_at = now()
+			      `,
+			      [videoId, sb.bucket, sb.object_key, sb.content_type || "image/jpeg"]
+			    );
+
+			    const thumbnailUrl = await buildThumbnailUrl({
+			      bucket: sb.bucket,
+			      objectKey: sb.object_key,
+			      contentType: sb.content_type
+			    });
+
+			    return reply.code(200).send({ ok: true, thumbnailUrl });
+			  });
+
+			  // Iter-2 (F021): storyboard endpoint (gracefully empty when not ready).
+			  app.get("/v1/videos/:videoId/storyboard", async (req, reply) => {
+			    const { videoId } = videoIdParamsSchema.parse(req.params);
 		    const viewer = await authenticate(req.headers as Record<string, unknown>);
 
 		    const { rows: vRows } = await deps.pool.query<{ hidden_at: Date | null }>(
