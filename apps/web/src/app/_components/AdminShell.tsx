@@ -148,6 +148,11 @@ export default function AdminShell({
               { href: "/admin?mode=groups", label: "Groups", active: pathname === "/admin" && mode === "groups" },
               { href: "/admin/featured", label: "Featured", active: pathname.startsWith("/admin/featured") },
               { href: "/admin/tag-bundles", label: "Tag bundles", active: pathname.startsWith("/admin/tag-bundles") },
+              {
+                href: "/admin/publish-requests",
+                label: "Publish requests",
+                active: pathname.startsWith("/admin/publish-requests"),
+              },
               { href: "/admin/audit-log", label: "Audit log", active: pathname.startsWith("/admin/audit-log") },
             ].map((item) => (
               <Link

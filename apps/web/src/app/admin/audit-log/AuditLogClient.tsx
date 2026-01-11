@@ -19,6 +19,23 @@ type AuditLogItem = {
   createdAt: string;
 };
 
+const ACTION_FACETS = [
+  "publish_request.approve",
+  "publish_request.reject",
+  "video.publish",
+  "video.unpublish",
+  "video.delete",
+  "video.hide",
+  "video.unhide",
+  "invite_code.create",
+  "invite_code.revoke",
+  "tag_bundle.create",
+  "tag_bundle.update",
+  "tag_bundle.delete",
+] as const;
+
+const TARGET_TYPE_FACETS = ["video", "invite_code", "tag_bundle"] as const;
+
 function extractAuditItems(data: unknown): AuditLogItem[] {
   if (!data || typeof data !== "object") return [];
   const raw = data as Record<string, unknown>;
@@ -80,11 +97,17 @@ export default function AuditLogClient() {
   const searchParams = useSearchParams();
 
   const q = (searchParams.get("q") ?? "").trim();
+  const action = (searchParams.get("action") ?? "").trim();
+  const targetType = (searchParams.get("targetType") ?? "").trim();
 
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
   const [selected, setSelected] = useState<AuditLogItem | null>(null);
+
+  useEffect(() => {
+    setSelected(null);
+  }, [action, q, targetType]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -111,12 +134,14 @@ export default function AuditLogClient() {
   const baseQuery = useMemo(() => {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
+    if (action) params.set("action", action.slice(0, 200));
+    if (targetType) params.set("targetType", targetType.slice(0, 200));
     return params.toString();
-  }, [q]);
+  }, [action, q, targetType]);
 
   const list = useHybridList<AuditLogItem>({
     enabled: Boolean(authHeader),
-    key: `audit-log:${q}`,
+    key: `audit-log:${q}:${action}:${targetType}`,
     endpoint: "/v1/admin/audit-log",
     baseQuery,
     pageSize: 50,
@@ -129,9 +154,11 @@ export default function AuditLogClient() {
   });
 
   const setUrlState = useCallback(
-    (nextQ: string) => {
+    (args: { q: string; action: string; targetType: string }) => {
       const sp = new URLSearchParams();
-      if (nextQ.trim()) sp.set("q", nextQ.trim());
+      if (args.q.trim()) sp.set("q", args.q.trim());
+      if (args.action.trim()) sp.set("action", args.action.trim());
+      if (args.targetType.trim()) sp.set("targetType", args.targetType.trim());
       const qs = sp.toString();
       router.replace(qs ? `/admin/audit-log?${qs}` : "/admin/audit-log");
     },
@@ -176,25 +203,65 @@ export default function AuditLogClient() {
       <form
         onSubmit={(e: FormEvent<HTMLFormElement>) => {
           e.preventDefault();
-          const el = e.currentTarget.querySelector("input");
-          const value = el && "value" in el ? String(el.value ?? "") : "";
-          setUrlState(value);
+          const fd = new FormData(e.currentTarget);
+          const nextQ = String(fd.get("q") ?? "");
+          const nextAction = String(fd.get("action") ?? "");
+          const nextTargetType = String(fd.get("targetType") ?? "");
+          setUrlState({ q: nextQ, action: nextAction, targetType: nextTargetType });
         }}
-        className="flex flex-col gap-2 sm:flex-row"
+        className="grid gap-2 rounded-2xl border border-border bg-surface p-4 sm:grid-cols-12 sm:items-end"
       >
-        <input
-          defaultValue={q}
-          placeholder="Search (action, target, actor)…"
-          className={cx(ui.control.base, "sm:flex-1")}
-          aria-label="Search audit log"
-        />
+        <label className="grid gap-1 sm:col-span-3">
+          <span className="text-xs font-medium text-muted-foreground">Action</span>
+          <input
+            name="action"
+            defaultValue={action}
+            list="audit-action-facets"
+            placeholder="e.g. publish_request.approve"
+            className={ui.control.base}
+          />
+          <datalist id="audit-action-facets">
+            {ACTION_FACETS.map((it) => (
+              <option key={it} value={it} />
+            ))}
+          </datalist>
+        </label>
+
+        <label className="grid gap-1 sm:col-span-3">
+          <span className="text-xs font-medium text-muted-foreground">Target type</span>
+          <input
+            name="targetType"
+            defaultValue={targetType}
+            list="audit-target-type-facets"
+            placeholder="e.g. video"
+            className={ui.control.base}
+          />
+          <datalist id="audit-target-type-facets">
+            {TARGET_TYPE_FACETS.map((it) => (
+              <option key={it} value={it} />
+            ))}
+          </datalist>
+        </label>
+
+        <label className="grid gap-1 sm:col-span-4">
+          <span className="text-xs font-medium text-muted-foreground">Search</span>
+          <input
+            name="q"
+            defaultValue={q}
+            placeholder="Search action, target type, or target id…"
+            className={ui.control.base}
+            aria-label="Search audit log"
+          />
+        </label>
+
         <button type="submit" className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}>
-          Search
+          Apply
         </button>
-        {q ? (
+
+        {q || action || targetType ? (
           <button
             type="button"
-            onClick={() => setUrlState("")}
+            onClick={() => setUrlState({ q: "", action: "", targetType: "" })}
             className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
             Clear
