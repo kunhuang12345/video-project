@@ -4113,45 +4113,63 @@ export function buildServer(deps: AppDeps) {
 		    return reply.code(200).send({ items: itemsWithLikedByMe, videos: itemsWithLikedByMe, nextCursor });
 		  });
 
-		  const adminAuditLogQuerySchema = z
-		    .object({
-		      limit: z.coerce.number().int().positive().optional(),
-		      cursor: z.string().min(1).optional(),
-		      q: z.string().trim().min(1).max(200).optional()
-		    })
-		    .passthrough();
+			  const adminAuditLogQuerySchema = z
+			    .object({
+			      limit: z.coerce.number().int().positive().optional(),
+			      cursor: z.string().min(1).optional(),
+			      action: z.string().trim().min(1).max(200).optional(),
+			      targetType: z.string().trim().min(1).max(200).optional(),
+			      q: z.string().trim().min(1).max(200).optional()
+			    })
+			    .passthrough();
 
 		  app.get("/v1/admin/audit-log", async (req, reply) => {
 		    if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
-		    const query = adminAuditLogQuerySchema.parse(req.query ?? {});
-		    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
-		    const q = query.q?.trim() ?? null;
+			    const query = adminAuditLogQuerySchema.parse(req.query ?? {});
+			    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+			    const q = query.q?.trim() ?? null;
+			    const action = query.action?.trim() ?? null;
+			    const targetType = query.targetType?.trim() ?? null;
 
 		    let cursorCreatedAt: string | null = null;
 		    let cursorId: string | null = null;
 		    if (query.cursor) {
-		      const decoded = (() => {
-		        try {
-		          return decodeCursor(query.cursor);
-		        } catch {
-		          return null;
-		        }
-		      })();
-		      if (!decoded || decoded.t !== "audit_log_admin" || decoded.q !== (q ?? undefined)) {
-		        badCursor(reply);
-		        return;
-		      }
-		      cursorCreatedAt = decoded.createdAt;
-		      cursorId = decoded.id;
-		    }
+			      const decoded = (() => {
+			        try {
+			          return decodeCursor(query.cursor);
+			        } catch {
+			          return null;
+			        }
+			      })();
+			      if (
+			        !decoded ||
+			        decoded.t !== "audit_log_admin" ||
+			        decoded.q !== (q ?? undefined) ||
+			        (decoded.action ?? undefined) !== (action ?? undefined) ||
+			        (decoded.targetType ?? undefined) !== (targetType ?? undefined)
+			      ) {
+			        badCursor(reply);
+			        return;
+			      }
+			      cursorCreatedAt = decoded.createdAt;
+			      cursorId = decoded.id;
+			    }
 
-		    const params: Array<string | number> = [];
-		    let where = `WHERE 1=1`;
-		    if (q) {
-		      params.push(`%${q}%`);
-		      where += ` AND (a.action ILIKE $${params.length} OR a.target_type ILIKE $${params.length} OR a.target_id ILIKE $${params.length})`;
-		    }
+			    const params: Array<string | number> = [];
+			    let where = `WHERE 1=1`;
+			    if (action) {
+			      params.push(action);
+			      where += ` AND a.action = $${params.length}::text`;
+			    }
+			    if (targetType) {
+			      params.push(targetType);
+			      where += ` AND a.target_type = $${params.length}::text`;
+			    }
+			    if (q) {
+			      params.push(`%${q}%`);
+			      where += ` AND (a.action ILIKE $${params.length} OR a.target_type ILIKE $${params.length} OR a.target_id ILIKE $${params.length})`;
+			    }
 		    if (cursorCreatedAt && cursorId) {
 		      params.push(cursorCreatedAt, cursorId);
 		      where += ` AND (a.created_at, a.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
@@ -4177,11 +4195,19 @@ export function buildServer(deps: AppDeps) {
 		      params
 		    );
 
-		    const page = rows.slice(0, limit);
-		    const last = rows.length > limit ? page[page.length - 1] : null;
-		    const nextCursor = last
-		      ? encodeCursor({ v: 1, t: "audit_log_admin", createdAt: last.created_at.toISOString(), id: last.id, q: q ?? undefined })
-		      : null;
+			    const page = rows.slice(0, limit);
+			    const last = rows.length > limit ? page[page.length - 1] : null;
+			    const nextCursor = last
+			      ? encodeCursor({
+			          v: 1,
+			          t: "audit_log_admin",
+			          createdAt: last.created_at.toISOString(),
+			          id: last.id,
+			          q: q ?? undefined,
+			          action: action ?? undefined,
+			          targetType: targetType ?? undefined
+			        })
+			      : null;
 
 		    const items = page.map((r) => ({
 		      id: r.id,
@@ -4286,51 +4312,60 @@ export function buildServer(deps: AppDeps) {
           });
         });
 
-			  const adminVideosQuerySchema = z
-			    .object({
-			      limit: z.coerce.number().int().positive().optional(),
-		      cursor: z.string().min(1).optional(),
-	      status: z.enum(["all", "uploading", "ready", "published"]).optional(),
-        moderation: z.enum(["all", "hidden"]).optional(),
-	      q: z.string().trim().min(1).max(200).optional(),
-	      sort: z.enum(["new", "views"]).optional()
-	    })
-	    .passthrough();
+				  const adminVideosQuerySchema = z
+				    .object({
+				      limit: z.coerce.number().int().positive().optional(),
+			      cursor: z.string().min(1).optional(),
+		      status: z.enum(["all", "uploading", "ready", "published"]).optional(),
+		      publishRequestStatus: z
+		        .enum(["any", "publish_requested", "unpublish_requested", "rejected"])
+		        .optional(),
+	        moderation: z.enum(["all", "hidden"]).optional(),
+		      q: z.string().trim().min(1).max(200).optional(),
+		      sort: z.enum(["new", "views"]).optional()
+		    })
+		    .passthrough();
 
   app.get("/v1/admin/videos", async (req, reply) => {
     if (!(await requireAdmin(req.headers as Record<string, unknown>, reply))) return;
 
-	    const query = adminVideosQuerySchema.parse(req.query ?? {});
-	    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
-	    const status = query.status ?? "all";
-      const moderation = query.moderation ?? "all";
-	    const q = query.q?.trim();
-	    const sort = query.sort ?? "new";
+		    const query = adminVideosQuerySchema.parse(req.query ?? {});
+		    const limit = Math.min(query.limit ?? 50, MAX_LIMIT);
+		    const status = query.status ?? "all";
+		    const publishRequestStatus = query.publishRequestStatus ?? null;
+	      const moderation = query.moderation ?? "all";
+		    const q = query.q?.trim();
+		    const sort = query.sort ?? "new";
 
 	    let cursorCreatedAt: string | null = null;
 	    let cursorId: string | null = null;
 	    let cursorViewCount: number | null = null;
 	    if (query.cursor) {
-	      const decoded = (() => {
-	        try {
-	          return decodeCursor(query.cursor);
-	        } catch {
-	          return null;
-	        }
-	      })();
-	      const cursorSort =
-	        decoded && typeof decoded === "object" && "sort" in decoded ? (decoded as { sort?: unknown }).sort : undefined;
-	      if (
-	        !decoded ||
-	        decoded.t !== "videos_admin" ||
-	        decoded.status !== status ||
-          (decoded.moderation ?? "all") !== moderation ||
-	        decoded.q !== (q ?? undefined) ||
-	        (cursorSort ?? "new") !== sort
-	      ) {
-	        badCursor(reply);
-	        return;
-	      }
+		      const decoded = (() => {
+		        try {
+		          return decodeCursor(query.cursor);
+		        } catch {
+		          return null;
+		        }
+		      })();
+		      const cursorPublishRequestStatus =
+		        decoded && typeof decoded === "object" && "publishRequestStatus" in decoded
+		          ? (decoded as { publishRequestStatus?: unknown }).publishRequestStatus
+		          : undefined;
+		      const cursorSort =
+		        decoded && typeof decoded === "object" && "sort" in decoded ? (decoded as { sort?: unknown }).sort : undefined;
+		      if (
+		        !decoded ||
+		        decoded.t !== "videos_admin" ||
+		        decoded.status !== status ||
+		        (cursorPublishRequestStatus ?? undefined) !== (publishRequestStatus ?? undefined) ||
+	          (decoded.moderation ?? "all") !== moderation ||
+		        decoded.q !== (q ?? undefined) ||
+		        (cursorSort ?? "new") !== sort
+		      ) {
+		        badCursor(reply);
+		        return;
+		      }
 	      cursorCreatedAt = decoded.createdAt;
 	      cursorId = decoded.id;
 	      if (sort === "views") {
@@ -4347,16 +4382,24 @@ export function buildServer(deps: AppDeps) {
 	    }
 
     const params: Array<string | number> = [];
-    let where = "";
-    if (status !== "all") {
-      params.push(status);
-      where = `WHERE v.status = $${params.length}`;
-    }
-    if (q) {
-      params.push(`%${q}%`);
-      where += where
-        ? ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`
-        : `WHERE (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
+	    let where = "";
+	    if (status !== "all") {
+	      params.push(status);
+	      where = `WHERE v.status = $${params.length}`;
+	    }
+	    if (publishRequestStatus) {
+	      if (publishRequestStatus === "any") {
+	        where += where ? ` AND v.publish_request_status <> 'none'` : `WHERE v.publish_request_status <> 'none'`;
+	      } else {
+	        params.push(publishRequestStatus);
+	        where += where ? ` AND v.publish_request_status = $${params.length}::text` : `WHERE v.publish_request_status = $${params.length}::text`;
+	      }
+	    }
+	    if (q) {
+	      params.push(`%${q}%`);
+	      where += where
+	        ? ` AND (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`
+	        : `WHERE (v.title ILIKE $${params.length} OR v.description ILIKE $${params.length})`;
     }
     if (moderation === "hidden") {
       where += where ? ` AND v.hidden_at IS NOT NULL` : `WHERE v.hidden_at IS NOT NULL`;
@@ -4426,19 +4469,20 @@ export function buildServer(deps: AppDeps) {
 
 	    const page = rows.slice(0, limit);
 	    const last = rows.length > limit ? page[page.length - 1] : null;
-	    const nextCursor = last
-	      ? encodeCursor({
-	          v: 1,
-	          t: "videos_admin",
-	          createdAt: last.created_at.toISOString(),
-	          id: last.id,
-	          sort,
-	          viewCount: sort === "views" ? last.view_count : undefined,
-	          status,
-            moderation: moderation === "all" ? undefined : moderation,
-	          q: q ?? undefined
-	        })
-	      : null;
+		    const nextCursor = last
+		      ? encodeCursor({
+		          v: 1,
+		          t: "videos_admin",
+		          createdAt: last.created_at.toISOString(),
+		          id: last.id,
+		          sort,
+		          viewCount: sort === "views" ? last.view_count : undefined,
+		          status,
+		          publishRequestStatus: publishRequestStatus ?? undefined,
+	            moderation: moderation === "all" ? undefined : moderation,
+		          q: q ?? undefined
+		        })
+		      : null;
 
 		    const baseItems = await Promise.all(page.map((r) => buildVideoListItem(r)));
 	      const items = baseItems.map((it, idx) => ({
