@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 
 const STORAGE_KEY = "vedio-theme";
+const CHANGE_EVENT = "vedio:theme-changed";
 
 type ThemePreference = "system" | "light" | "dark";
 
@@ -41,6 +42,28 @@ export default function ThemeToggle() {
     applyTheme(theme);
   }, [theme]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const refresh = () => {
+      const next = readStoredTheme();
+      setTheme(next);
+      applyTheme(next);
+    };
+
+    const onChanged = () => refresh();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY) refresh();
+    };
+
+    window.addEventListener(CHANGE_EVENT, onChanged);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(CHANGE_EVENT, onChanged);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
   const cycleTheme = () => {
     const next: ThemePreference =
       theme === "system" ? "light" : theme === "light" ? "dark" : "system";
@@ -48,6 +71,7 @@ export default function ThemeToggle() {
     applyTheme(next);
     try {
       localStorage.setItem(STORAGE_KEY, next);
+      window.dispatchEvent(new Event(CHANGE_EVENT));
     } catch {
       // ignore storage errors
     }

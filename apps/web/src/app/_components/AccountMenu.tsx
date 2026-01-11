@@ -233,6 +233,14 @@ export default function AccountMenu({
               Profile
             </Link>
             <Link
+              href="/settings"
+              className={itemClass}
+              onClick={closeMenu}
+              role="menuitem"
+            >
+              Settings
+            </Link>
+            <Link
               href="/studio"
               className={itemClass}
               onClick={closeMenu}

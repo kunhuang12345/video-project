@@ -86,6 +86,7 @@ const CAPTION_LANG_STORAGE_KEY = "vedio.watch.cc.lang.v1";
 const CAPTION_STYLE_FONT_SCALE_STORAGE_KEY = "vedio.watch.cc.style.fontScale.v1";
 const CAPTION_STYLE_TEXT_OPACITY_STORAGE_KEY = "vedio.watch.cc.style.textOpacity.v1";
 const CAPTION_STYLE_BG_OPACITY_STORAGE_KEY = "vedio.watch.cc.style.bgOpacity.v1";
+const AUTOPLAY_NEXT_ENABLED_STORAGE_KEY = "vedio.watch.autoplayNextEnabled.v1";
 const WATCH_ACTIONS_STORAGE_KEY = "vedio.watch.actions.v1";
 const WATCH_RAIL_STORAGE_KEY = "vedio.watch.rail.v1";
 
@@ -1071,6 +1072,7 @@ export default function WatchClient({
   const [contextError, setContextError] = useState<string | null>(null);
 
   const [autoplayNextEnabled, setAutoplayNextEnabled] = useState(true);
+  const autoplayNextHydratedRef = useRef(false);
   const [upNextVisible, setUpNextVisible] = useState(false);
   const [upNextCountdownSeconds, setUpNextCountdownSeconds] = useState<number | null>(
     null,
@@ -2025,6 +2027,27 @@ export default function WatchClient({
       playbackRateHydratedRef.current = true;
     }
   }, []);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(AUTOPLAY_NEXT_ENABLED_STORAGE_KEY);
+      if (raw === "0") setAutoplayNextEnabled(false);
+      if (raw === "1") setAutoplayNextEnabled(true);
+    } catch {
+      // ignore storage failures
+    } finally {
+      autoplayNextHydratedRef.current = true;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!autoplayNextHydratedRef.current) return;
+    try {
+      localStorage.setItem(AUTOPLAY_NEXT_ENABLED_STORAGE_KEY, autoplayNextEnabled ? "1" : "0");
+    } catch {
+      // ignore storage failures
+    }
+  }, [autoplayNextEnabled]);
 
   useEffect(() => {
     const el = videoRef.current;
