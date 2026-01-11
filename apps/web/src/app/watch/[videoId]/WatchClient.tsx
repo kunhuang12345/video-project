@@ -1387,6 +1387,21 @@ export default function WatchClient({
     return chapters[activeChapterIndex]?.seconds ?? null;
   }, [activeChapterIndex, chapters]);
 
+  const jumpChapter = useCallback(
+    (direction: -1 | 1) => {
+      if (chapters.length < 2) return;
+      const idx = activeChapterIndex ?? 0;
+      const nextIdx = Math.max(0, Math.min(chapters.length - 1, idx + direction));
+      if (nextIdx === idx) return;
+
+      const nextSeconds = chapters[nextIdx]?.seconds ?? null;
+      if (nextSeconds === null || !Number.isFinite(nextSeconds) || nextSeconds < 0) return;
+      onJumpToChapter(nextSeconds);
+      toast({ variant: "info", title: direction > 0 ? "Next chapter" : "Previous chapter" });
+    },
+    [activeChapterIndex, chapters, onJumpToChapter, toast],
+  );
+
   // Rail collapse/sticky state is controlled by `railPrefs` (persisted per device).
 
   useEffect(() => {
@@ -4475,13 +4490,41 @@ export default function WatchClient({
                     · {chapters.length}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setChaptersOpen((v) => !v)}
-                  className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
-                >
-                  {chaptersOpen ? "Hide" : "Show"}
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  {chapters.length >= 2 ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => jumpChapter(-1)}
+                        disabled={activeChapterIndex == null || activeChapterIndex <= 0}
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                        aria-label="Previous chapter"
+                        title="Previous chapter (Shift+P)"
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => jumpChapter(1)}
+                        disabled={
+                          activeChapterIndex == null || activeChapterIndex >= chapters.length - 1
+                        }
+                        className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                        aria-label="Next chapter"
+                        title="Next chapter (Shift+N)"
+                      >
+                        Next
+                      </button>
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setChaptersOpen((v) => !v)}
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                  >
+                    {chaptersOpen ? "Hide" : "Show"}
+                  </button>
+                </div>
               </div>
 
               {chaptersOpen ? (
@@ -5509,6 +5552,14 @@ export default function WatchClient({
               <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
                 <div>Seek ±10s</div>
                 <div className="font-mono text-xs text-muted-foreground">J / L</div>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
+                <div>Next chapter</div>
+                <div className="font-mono text-xs text-muted-foreground">Shift+N</div>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
+                <div>Previous chapter</div>
+                <div className="font-mono text-xs text-muted-foreground">Shift+P</div>
               </div>
               <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
                 <div>Toggle captions</div>
