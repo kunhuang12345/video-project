@@ -18,8 +18,19 @@ type ThumbJob = {
   object_key: string;
 };
 
+type StoryboardJob = {
+  video_id: string;
+  bucket: string;
+  object_key: string;
+};
+
 const THUMB_WIDTH = 640;
 const THUMB_HEIGHT = 360;
+
+const STORYBOARD_WIDTH = parseEnvInt("STORYBOARD_WIDTH", 160);
+const STORYBOARD_HEIGHT = parseEnvInt("STORYBOARD_HEIGHT", 90);
+const STORYBOARD_INTERVAL_SECONDS = parseEnvInt("STORYBOARD_INTERVAL_SECONDS", 10);
+const STORYBOARD_MAX_FRAMES = parseEnvInt("STORYBOARD_MAX_FRAMES", 30);
 
 const pollIntervalMs = parseEnvInt("THUMB_WORKER_POLL_INTERVAL_MS", 2500);
 const idleSleepMs = parseEnvInt("THUMB_WORKER_IDLE_SLEEP_MS", 3000);
@@ -58,8 +69,14 @@ async function streamToFile(body: unknown, filePath: string): Promise<void> {
   await pipeline(readable, createWriteStream(filePath));
 }
 
-async function runFfmpeg(inputPath: string, outputPath: string, seekSeconds: number, format: "webp" | "jpeg") {
-  const vf = `scale=${THUMB_WIDTH}:${THUMB_HEIGHT}:force_original_aspect_ratio=increase,crop=${THUMB_WIDTH}:${THUMB_HEIGHT}`;
+async function runFfmpeg(
+  inputPath: string,
+  outputPath: string,
+  seekSeconds: number,
+  format: "webp" | "jpeg",
+  dims: { width: number; height: number }
+) {
+  const vf = `scale=${dims.width}:${dims.height}:force_original_aspect_ratio=increase,crop=${dims.width}:${dims.height}`;
   const args = [
     "-y",
     "-hide_banner",
@@ -99,6 +116,34 @@ async function runFfmpeg(inputPath: string, outputPath: string, seekSeconds: num
   await stat(outputPath);
 }
 
+async function probeDurationSeconds(inputPath: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    const args = ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", inputPath];
+    const child = spawn("ffprobe", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", (err) => {
+      console.warn("[thumb-worker] ffprobe error:", err);
+      resolve(null);
+    });
+    child.on("close", (code) => {
+      if (code !== 0) {
+        console.warn(`[thumb-worker] ffprobe failed (${code}): ${stderr.trim()}`);
+        return resolve(null);
+      }
+      const parsed = Number(stdout.trim());
+      if (!Number.isFinite(parsed) || parsed <= 0) return resolve(null);
+      return resolve(parsed);
+    });
+  });
+}
+
 async function generateThumbnail(inputPath: string, workDir: string): Promise<{
   outputPath: string;
   contentType: string;
@@ -115,7 +160,7 @@ async function generateThumbnail(inputPath: string, workDir: string): Promise<{
   for (const attempt of attempts) {
     const outputPath = path.join(workDir, `thumb-${attempt.format}-${attempt.seekSeconds}.${attempt.ext}`);
     try {
-      await runFfmpeg(inputPath, outputPath, attempt.seekSeconds, attempt.format);
+      await runFfmpeg(inputPath, outputPath, attempt.seekSeconds, attempt.format, { width: THUMB_WIDTH, height: THUMB_HEIGHT });
       return { outputPath, contentType: attempt.contentType, ext: attempt.ext, seekSeconds: attempt.seekSeconds };
     } catch (err) {
       console.warn(`[thumb-worker] ffmpeg failed (${attempt.format}, t=${attempt.seekSeconds}s):`, err);
@@ -123,6 +168,43 @@ async function generateThumbnail(inputPath: string, workDir: string): Promise<{
   }
 
   throw new Error("FFMPEG_ALL_ATTEMPTS_FAILED");
+}
+
+async function generateStoryboardFrames(
+  inputPath: string,
+  workDir: string
+): Promise<{
+  intervalSeconds: number;
+  width: number;
+  height: number;
+  frames: Array<{ tSeconds: number; outputPath: string; contentType: string; ext: string }>;
+}> {
+  const durationSeconds = await probeDurationSeconds(inputPath);
+  const maxFrames = STORYBOARD_MAX_FRAMES;
+  const intervalSeconds = STORYBOARD_INTERVAL_SECONDS;
+
+  const lastTSeconds = durationSeconds ? Math.max(0, Math.floor(durationSeconds) - 1) : intervalSeconds * (maxFrames - 1);
+
+  const times: number[] = [];
+  for (let t = 0; t <= lastTSeconds && times.length < maxFrames; t += intervalSeconds) {
+    times.push(t);
+  }
+  if (times.length === 0) times.push(0);
+
+  const frames: Array<{ tSeconds: number; outputPath: string; contentType: string; ext: string }> = [];
+  for (const tSeconds of times) {
+    const outputPath = path.join(workDir, `storyboard-t${tSeconds}.jpg`);
+    try {
+      await runFfmpeg(inputPath, outputPath, tSeconds, "jpeg", { width: STORYBOARD_WIDTH, height: STORYBOARD_HEIGHT });
+      frames.push({ tSeconds, outputPath, contentType: "image/jpeg", ext: "jpg" });
+    } catch (err) {
+      console.warn(`[thumb-worker] ffmpeg storyboard failed (t=${tSeconds}s):`, err);
+    }
+  }
+
+  if (frames.length === 0) throw new Error("STORYBOARD_NO_FRAMES_GENERATED");
+
+  return { intervalSeconds, width: STORYBOARD_WIDTH, height: STORYBOARD_HEIGHT, frames };
 }
 
 async function run(): Promise<void> {
@@ -143,7 +225,9 @@ async function run(): Promise<void> {
 
   while (!shouldStop) {
     try {
-      const didWork = await processOnce(db.pool, s3, config.s3BucketThumbnails);
+      const didStoryboard = await processStoryboardOnce(db.pool, s3, config.s3BucketThumbnails);
+      const didThumb = didStoryboard ? false : await processOnce(db.pool, s3, config.s3BucketThumbnails);
+      const didWork = didStoryboard || didThumb;
       await sleep(didWork ? pollIntervalMs : idleSleepMs);
     } catch (err) {
       console.error("[thumb-worker] loop error:", err);
@@ -152,6 +236,120 @@ async function run(): Promise<void> {
   }
 
   await db.close();
+}
+
+async function processStoryboardOnce(
+  pool: import("pg").Pool,
+  s3: ReturnType<typeof createS3Clients>,
+  storyboardsBucket: string
+): Promise<boolean> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query<StoryboardJob>(
+      `
+        SELECT v.id AS video_id,
+               vf.bucket,
+               vf.object_key
+        FROM videos v
+        JOIN video_files vf ON vf.video_id = v.id
+        LEFT JOIN video_storyboards vs ON vs.video_id = v.id
+        WHERE v.deleted_at IS NULL
+          AND v.status IN ('ready', 'published')
+          AND vs.video_id IS NULL
+        ORDER BY COALESCE(v.published_at, v.created_at) DESC, v.id DESC
+        FOR UPDATE OF v SKIP LOCKED
+        LIMIT 1
+      `
+    );
+
+    const job = rows[0] ?? null;
+    await client.query("COMMIT");
+    if (!job) return false;
+
+    const workDir = path.join(tmpdir(), `thumb-worker-${randomUUID()}`);
+    await ensureDir(workDir);
+
+    try {
+      const inputPath = path.join(workDir, "input");
+      const getRes = await s3.internal.send(new GetObjectCommand({ Bucket: job.bucket, Key: job.object_key }));
+      await streamToFile(getRes.Body, inputPath);
+
+      const generated = await generateStoryboardFrames(inputPath, workDir);
+      const batchKey = timestampKey();
+      const uploaded: Array<{ tSeconds: number; bucket: string; objectKey: string; contentType: string }> = [];
+
+      for (const frame of generated.frames) {
+        const objectKey = `generated/storyboards/${job.video_id}/${batchKey}-t${frame.tSeconds}-${generated.width}x${generated.height}.${frame.ext}`;
+        await s3.internal.send(
+          new PutObjectCommand({
+            Bucket: storyboardsBucket,
+            Key: objectKey,
+            Body: createReadStream(frame.outputPath),
+            ContentType: frame.contentType
+          })
+        );
+        uploaded.push({ tSeconds: frame.tSeconds, bucket: storyboardsBucket, objectKey, contentType: frame.contentType });
+      }
+
+      const write = await pool.connect();
+      try {
+        await write.query("BEGIN");
+        await write.query(
+          `
+            INSERT INTO video_storyboards (video_id, interval_seconds, width, height, updated_at)
+            VALUES ($1, $2, $3, $4, now())
+            ON CONFLICT (video_id) DO UPDATE
+            SET interval_seconds = EXCLUDED.interval_seconds,
+                width = EXCLUDED.width,
+                height = EXCLUDED.height,
+                updated_at = now()
+          `,
+          [job.video_id, generated.intervalSeconds, generated.width, generated.height]
+        );
+
+        await write.query(`DELETE FROM video_storyboard_items WHERE video_id = $1`, [job.video_id]);
+
+        for (const row of uploaded) {
+          await write.query(
+            `
+              INSERT INTO video_storyboard_items (video_id, t_seconds, bucket, object_key, content_type)
+              VALUES ($1, $2, $3, $4, $5)
+            `,
+            [job.video_id, row.tSeconds, row.bucket, row.objectKey, row.contentType]
+          );
+        }
+
+        await write.query("COMMIT");
+      } catch (err) {
+        try {
+          await write.query("ROLLBACK");
+        } catch {
+          // ignore rollback failures
+        }
+        throw err;
+      } finally {
+        write.release();
+      }
+
+      console.log(`[thumb-worker] generated storyboard for ${job.video_id} (${uploaded.length} frames)`);
+      return true;
+    } catch (err) {
+      console.error(`[thumb-worker] storyboard failed for ${job.video_id}:`, err);
+      return false;
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // ignore rollback failures
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 async function processOnce(

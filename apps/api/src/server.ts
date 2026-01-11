@@ -5278,7 +5278,7 @@ export function buildServer(deps: AppDeps) {
 			      [videoId, body.tSeconds]
 			    );
 			    const sb = sbRows[0];
-			    if (!sb) return reply.code(404).send({ error: "NOT_FOUND" });
+			    if (!sb) return reply.code(400).send({ error: "BAD_REQUEST", message: "STORYBOARD_FRAME_NOT_FOUND" });
 
 			    await deps.pool.query(
 			      `
