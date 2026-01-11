@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import GroupCard from "@/app/_components/GroupCard";
 import UserAvatar from "@/app/_components/UserAvatar";
 import VideoCard from "@/app/_components/VideoCard";
 import VideoSortToggle from "@/app/_components/VideoSortToggle";
@@ -13,6 +14,7 @@ import { EmptyState, ErrorState } from "@/app/_components/ui/states";
 import { cx, ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
 import { apiPath } from "@/lib/apiBasePath";
+import { extractGroupItems, type GroupListItem } from "@/lib/groupModels";
 import { useHybridList } from "@/lib/hybridList";
 import { parseVideoSort, shortId, sortToParam, type VideoSort } from "@/lib/p5Discoverability";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
@@ -86,7 +88,9 @@ export default function ChannelClient({ userId }: { userId: string }) {
   const searchParams = useSearchParams();
   const { toast } = useToast();
 
-  const q = (searchParams.get("q") ?? "").trim();
+  const tab = (searchParams.get("tab") ?? "").toLowerCase() === "playlists" ? "playlists" : "uploads";
+  const uploadsQ = (searchParams.get("q") ?? "").trim();
+  const playlistsQ = (searchParams.get("pq") ?? "").trim();
   const parsedSort: VideoSort = useMemo(
     () => parseVideoSort(searchParams.get("sort")),
     [searchParams],
@@ -96,20 +100,24 @@ export default function ChannelClient({ userId }: { userId: string }) {
   const channelPath = useMemo(
     () =>
       `/channel/${encodeURIComponent(userId)}${buildQueryString({
-        q: q ? q : null,
+        tab: tab === "playlists" ? "playlists" : null,
+        q: uploadsQ ? uploadsQ : null,
         sort: sortToParam(sort),
+        pq: playlistsQ ? playlistsQ : null,
       })}`,
-    [q, sort, userId],
+    [playlistsQ, sort, tab, uploadsQ, userId],
   );
 
   useEffect(() => {
     if (parsedSort !== "likes") return;
     router.replace(
       `/channel/${encodeURIComponent(userId)}${buildQueryString({
-        q: q ? q : null,
+        tab: tab === "playlists" ? "playlists" : null,
+        q: uploadsQ ? uploadsQ : null,
+        pq: playlistsQ ? playlistsQ : null,
       })}`,
     );
-  }, [parsedSort, q, router, userId]);
+  }, [parsedSort, playlistsQ, router, tab, uploadsQ, userId]);
 
   const [token, setToken] = useState<string | null>(null);
   const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
@@ -362,15 +370,15 @@ export default function ChannelClient({ userId }: { userId: string }) {
 
   const baseQuery = useMemo(() => {
     const params = new URLSearchParams();
-    if (q) params.set("q", q);
+    if (uploadsQ) params.set("q", uploadsQ);
     const sortParam = sortToParam(sort);
     if (sortParam) params.set("sort", sortParam);
     return params.toString();
-  }, [q, sort]);
+  }, [sort, uploadsQ]);
 
   const list = useHybridList<VideoListItem>({
-    enabled: true,
-    key: `channel:${userId}:${q}:${sort}`,
+    enabled: tab === "uploads",
+    key: `channel:${userId}:uploads:${uploadsQ}:${sort}`,
     endpoint: `/v1/users/${encodeURIComponent(userId)}/videos`,
     baseQuery,
     pageSize: 24,
@@ -379,34 +387,79 @@ export default function ChannelClient({ userId }: { userId: string }) {
     extractItems: extractVideoItems,
   });
 
+  const playlistsBaseQuery = useMemo(() => {
+    const params = new URLSearchParams();
+    if (playlistsQ) params.set("q", playlistsQ);
+    return params.toString();
+  }, [playlistsQ]);
+
+  const playlistsList = useHybridList<GroupListItem>({
+    enabled: tab === "playlists",
+    key: `channel:${userId}:playlists:${playlistsQ}`,
+    endpoint: `/v1/users/${encodeURIComponent(userId)}/groups`,
+    baseQuery: playlistsBaseQuery,
+    pageSize: 24,
+    maxLimit: 200,
+    notFoundMessage: "Channel not found.",
+    extractItems: extractGroupItems,
+  });
+
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const onApplyQ = useCallback(
-    (nextQ: string, nextSort: VideoSort = sort) => {
-      const trimmed = nextQ.trim();
+  const onSetTab = useCallback(
+    (next: "uploads" | "playlists") => {
       router.replace(
         `/channel/${encodeURIComponent(userId)}${buildQueryString({
-          q: trimmed ? trimmed : null,
-          sort: sortToParam(nextSort),
+          tab: next === "playlists" ? "playlists" : null,
+          q: uploadsQ ? uploadsQ : null,
+          sort: sortToParam(sort),
+          pq: playlistsQ ? playlistsQ : null,
         })}`,
       );
     },
-    [router, sort, userId],
+    [playlistsQ, router, sort, uploadsQ, userId],
   );
 
   const onSubmit = useCallback(
     (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      onApplyQ(inputRef.current?.value ?? "");
+      const raw = inputRef.current?.value ?? "";
+      const trimmed = raw.trim();
+      if (tab === "playlists") {
+        router.replace(
+          `/channel/${encodeURIComponent(userId)}${buildQueryString({
+            tab: "playlists",
+            q: uploadsQ ? uploadsQ : null,
+            sort: sortToParam(sort),
+            pq: trimmed ? trimmed : null,
+          })}`,
+        );
+        return;
+      }
+
+      router.replace(
+        `/channel/${encodeURIComponent(userId)}${buildQueryString({
+          q: trimmed ? trimmed : null,
+          sort: sortToParam(sort),
+          pq: playlistsQ ? playlistsQ : null,
+        })}`,
+      );
     },
-    [onApplyQ],
+    [playlistsQ, router, sort, tab, uploadsQ, userId],
   );
 
   const onChangeSort = useCallback(
     (next: VideoSort) => {
-      onApplyQ(q, next);
+      router.replace(
+        `/channel/${encodeURIComponent(userId)}${buildQueryString({
+          q: uploadsQ ? uploadsQ : null,
+          sort: sortToParam(next),
+          tab: tab === "playlists" ? "playlists" : null,
+          pq: playlistsQ ? playlistsQ : null,
+        })}`,
+      );
     },
-    [onApplyQ, q],
+    [playlistsQ, router, tab, uploadsQ, userId],
   );
 
   return (
@@ -600,12 +653,37 @@ export default function ChannelClient({ userId }: { userId: string }) {
         </section>
       ) : null}
 
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onSetTab("uploads")}
+          className={cx(
+            ui.button.base,
+            tab === "uploads" ? ui.button.primary : ui.button.secondary,
+            ui.button.sm,
+          )}
+        >
+          Uploads
+        </button>
+        <button
+          type="button"
+          onClick={() => onSetTab("playlists")}
+          className={cx(
+            ui.button.base,
+            tab === "playlists" ? ui.button.primary : ui.button.secondary,
+            ui.button.sm,
+          )}
+        >
+          Playlists
+        </button>
+      </div>
+
       <form onSubmit={onSubmit} className="flex flex-wrap items-center gap-2">
         <input
-          key={q}
+          key={tab === "playlists" ? playlistsQ : uploadsQ}
           ref={inputRef}
-          defaultValue={q}
-          placeholder="Search this channel…"
+          defaultValue={tab === "playlists" ? playlistsQ : uploadsQ}
+          placeholder={tab === "playlists" ? "Search playlists…" : "Search this channel…"}
           className={[
             "w-full max-w-md rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -617,10 +695,27 @@ export default function ChannelClient({ userId }: { userId: string }) {
         >
           Search
         </button>
-        {q ? (
+        {(tab === "playlists" ? playlistsQ : uploadsQ) ? (
           <button
             type="button"
-            onClick={() => onApplyQ("", sort)}
+            onClick={() => {
+              if (tab === "playlists") {
+                router.replace(
+                  `/channel/${encodeURIComponent(userId)}${buildQueryString({
+                    tab: "playlists",
+                    q: uploadsQ ? uploadsQ : null,
+                    sort: sortToParam(sort),
+                  })}`,
+                );
+                return;
+              }
+              router.replace(
+                `/channel/${encodeURIComponent(userId)}${buildQueryString({
+                  sort: sortToParam(sort),
+                  pq: playlistsQ ? playlistsQ : null,
+                })}`,
+              );
+            }}
             className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
           >
             Clear
@@ -628,7 +723,60 @@ export default function ChannelClient({ userId }: { userId: string }) {
         ) : null}
       </form>
 
-      {list.loading ? (
+      {tab === "playlists" ? (
+        playlistsList.loading ? (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className={cx("h-56", ui.skeleton)} />
+            ))}
+          </div>
+        ) : playlistsList.error ? (
+          <ErrorState title="Couldn’t load playlists" message={playlistsList.error} />
+        ) : playlistsList.items.length === 0 ? (
+          <EmptyState
+            title={playlistsQ ? "No results" : "No public playlists yet"}
+            description={
+              playlistsQ
+                ? `No public playlists matched “${playlistsQ}”.`
+                : "This creator doesn’t have any public playlists yet."
+            }
+            actions={
+              <Link
+                href="/playlists"
+                className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}
+              >
+                Browse playlists
+              </Link>
+            }
+          />
+        ) : (
+          <div className="space-y-6">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+              {playlistsList.items.map((g) => (
+                <GroupCard
+                  key={g.groupId}
+                  group={g}
+                  href={`/playlists/${encodeURIComponent(g.groupId)}`}
+                  highlightQuery={playlistsQ || undefined}
+                />
+              ))}
+            </div>
+
+            {playlistsList.hasMore ? (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={playlistsList.loadMore}
+                  disabled={playlistsList.loadingMore}
+                  className={cx(ui.button.base, ui.button.secondary, ui.button.md)}
+                >
+                  {playlistsList.loadingMore ? "Loading…" : "Load more"}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        )
+      ) : list.loading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {Array.from({ length: 8 }).map((_, i) => (
             <div key={i} className={cx("h-56", ui.skeleton)} />
@@ -638,10 +786,10 @@ export default function ChannelClient({ userId }: { userId: string }) {
         <ErrorState title="Couldn’t load channel" message={list.error} />
       ) : list.items.length === 0 ? (
         <EmptyState
-          title={q ? "No results" : "No published videos yet"}
+          title={uploadsQ ? "No results" : "No published videos yet"}
           description={
-            q
-              ? `No published videos matched “${q}”.`
+            uploadsQ
+              ? `No published videos matched “${uploadsQ}”.`
               : "This creator hasn’t published any videos yet."
           }
         />
@@ -654,7 +802,7 @@ export default function ChannelClient({ userId }: { userId: string }) {
                 video={v}
                 href={`/watch/${encodeURIComponent(v.videoId)}`}
                 showStatus={false}
-                highlightQuery={q || undefined}
+                highlightQuery={uploadsQ || undefined}
               />
             ))}
           </div>

@@ -40,6 +40,24 @@ function CollectionIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+function CompassIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="M12 22a10 10 0 1 0-10-10 10 10 0 0 0 10 10Z"
+        stroke="currentColor"
+        strokeWidth="2"
+      />
+      <path
+        d="M14.5 9.5 10 11l-1.5 4.5L13 13l1.5-3.5Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function UsersIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
@@ -264,11 +282,25 @@ export default function SidebarNav({
         active: (p) => p === "/search" || p.startsWith("/search/"),
       },
       {
+        key: "explore",
+        label: "Explore",
+        href: "/explore",
+        icon: <CompassIcon className="size-5" />,
+        active: (p) => p === "/explore" || p.startsWith("/explore/"),
+      },
+      {
         key: "browse-groups",
         label: "Browse groups",
         href: "/?view=groups",
         icon: <CollectionIcon className="size-5" />,
         active: (p, s) => p === "/" && (s.get("view") ?? "videos") === "groups",
+      },
+      {
+        key: "playlists",
+        label: "Playlists",
+        href: "/playlists",
+        icon: <CollectionIcon className="size-5" />,
+        active: (p) => p === "/playlists" || p.startsWith("/playlists/"),
       },
       {
         key: "tags",
