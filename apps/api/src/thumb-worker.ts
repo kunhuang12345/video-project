@@ -225,9 +225,9 @@ async function run(): Promise<void> {
 
   while (!shouldStop) {
     try {
-      const didStoryboard = await processStoryboardOnce(db.pool, s3, config.s3BucketThumbnails);
-      const didThumb = didStoryboard ? false : await processOnce(db.pool, s3, config.s3BucketThumbnails);
-      const didWork = didStoryboard || didThumb;
+      const didThumb = await processOnce(db.pool, s3, config.s3BucketThumbnails);
+      const didStoryboard = didThumb ? false : await processStoryboardOnce(db.pool, s3, config.s3BucketThumbnails);
+      const didWork = didThumb || didStoryboard;
       await sleep(didWork ? pollIntervalMs : idleSleepMs);
     } catch (err) {
       console.error("[thumb-worker] loop error:", err);
