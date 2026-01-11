@@ -2,13 +2,15 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import VideoCard from "@/app/_components/VideoCard";
 import VideoCover from "@/app/_components/VideoCover";
 import { ui } from "@/app/_components/ui/uiClasses";
 import { useToast } from "@/app/_components/ui/toast";
+import { apiPath } from "@/lib/apiBasePath";
 import { useHybridList } from "@/lib/hybridList";
+import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 
 function decodeName(data: unknown): string | null {
@@ -32,6 +34,57 @@ export default function PlaylistClient({ groupId }: { groupId: string }) {
   const { toast } = useToast();
   const [name, setName] = useState<string | null>(null);
   const [description, setDescription] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [ownerManageAvailable, setOwnerManageAvailable] = useState(false);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setToken(getStoredAuthToken());
+    });
+  }, []);
+
+  const authHeader = useMemo(() => (token ? bearerToken(token) : null), [token]);
+
+  useEffect(() => {
+    let canceled = false;
+
+    async function checkOwner(): Promise<void> {
+      if (!authHeader) {
+        if (!canceled) setOwnerManageAvailable(false);
+        return;
+      }
+
+      try {
+        const res = await fetch(apiPath(`/v1/me/groups/${encodeURIComponent(groupId)}`), {
+          headers: { accept: "application/json", Authorization: authHeader },
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthToken();
+          if (!canceled) {
+            setToken(null);
+            setOwnerManageAvailable(false);
+          }
+          return;
+        }
+
+        if (res.ok) {
+          if (!canceled) setOwnerManageAvailable(true);
+          return;
+        }
+
+        if (!canceled) setOwnerManageAvailable(false);
+      } catch {
+        if (!canceled) setOwnerManageAvailable(false);
+      }
+    }
+
+    void checkOwner();
+
+    return () => {
+      canceled = true;
+    };
+  }, [authHeader, groupId]);
 
   const list = useHybridList<VideoListItem>({
     enabled: true,
@@ -130,6 +183,14 @@ export default function PlaylistClient({ groupId }: { groupId: string }) {
           >
             Copy link
           </button>
+          {ownerManageAvailable ? (
+            <Link
+              href={`/groups/${encodeURIComponent(groupId)}`}
+              className={[ui.button.base, ui.button.secondary, ui.button.sm].join(" ")}
+            >
+              Manage playlist
+            </Link>
+          ) : null}
           <Link
             href="/?view=groups"
             className={[ui.button.base, ui.button.secondary, ui.button.sm].join(" ")}
