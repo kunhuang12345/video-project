@@ -241,14 +241,28 @@ export default function StudioCaptionsManager({
                   <span className="font-mono text-foreground">{it.lang}</span>
                   {it.label ? <span className="ml-2">({it.label})</span> : null}
                 </div>
-                <a
-                  href={it.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="shrink-0 underline underline-offset-4 hover:text-foreground"
-                >
-                  Open
-                </a>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    className={cx(ui.button.base, ui.button.secondary, ui.button.xs)}
+                    disabled={effectiveDisabled}
+                    onClick={() => {
+                      setLang(it.lang);
+                      setLabel(it.label ?? "");
+                      queueMicrotask(() => fileInputRef.current?.click());
+                    }}
+                  >
+                    Replace
+                  </button>
+                  <a
+                    href={it.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="shrink-0 underline underline-offset-4 hover:text-foreground"
+                  >
+                    Open
+                  </a>
+                </div>
               </div>
             ))}
           </div>
@@ -299,4 +313,3 @@ export default function StudioCaptionsManager({
     </details>
   );
 }
-

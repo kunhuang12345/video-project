@@ -16,6 +16,7 @@ import { extractVideoItems, type VideoListItem } from "@/lib/videoModels";
 import { bearerToken, clearStoredAuthToken, getStoredAuthToken } from "@/lib/uploadAuth";
 import StudioDetailsEditor from "./StudioDetailsEditor";
 import StudioTagsEditor from "./StudioTagsEditor";
+import StudioStoryboardThumbnailPicker from "./StudioStoryboardThumbnailPicker";
 import StudioCaptionsManager from "./StudioCaptionsManager";
 import StudioChaptersEditor from "./StudioChaptersEditor";
 
@@ -205,6 +206,9 @@ export default function StudioClient() {
   const [detailsOverrideById, setDetailsOverrideById] = useState<
     Record<string, { title: string; description: string }>
   >({});
+  const [thumbnailOverrideById, setThumbnailOverrideById] = useState<Record<string, string | null>>(
+    {},
+  );
   const [bulkTagsMode, setBulkTagsMode] = useState<"append" | "remove" | "replace">("append");
   const [bulkTagsDraft, setBulkTagsDraft] = useState("");
 
@@ -358,6 +362,7 @@ export default function StudioClient() {
     setError(null);
     setTagsOverrideById({});
     setDetailsOverrideById({});
+    setThumbnailOverrideById({});
   }, [publishRequestStatus, q, reloadNonce, sort, status]);
 
   const setUrlState = useCallback(
@@ -1054,6 +1059,7 @@ export default function StudioClient() {
               const details = detailsOverrideById[v.videoId];
               const title = details?.title ?? v.title;
               const description = details?.description ?? v.description;
+              const thumbnailUrl = thumbnailOverrideById[v.videoId] ?? v.thumbnailUrl;
 
               const viewsRaw = typeof v.viewCount === "number" ? v.viewCount : Number(v.viewCount);
               const viewsCount =
@@ -1073,7 +1079,7 @@ export default function StudioClient() {
                   className="overflow-hidden rounded-2xl border border-border bg-surface"
                 >
                   <div className="relative">
-                    <VideoCover thumbnailUrl={v.thumbnailUrl} status={v.status} showStatus />
+                    <VideoCover thumbnailUrl={thumbnailUrl} status={v.status} showStatus />
                     <label className="absolute left-2 top-2">
                       <span className="sr-only">Select</span>
                       <input
@@ -1212,6 +1218,18 @@ export default function StudioClient() {
                         onUnauthorized={onUnauthorized}
                         onSaved={(next) =>
                           setTagsOverrideById((prev) => ({ ...prev, [v.videoId]: next }))
+                        }
+                      />
+                    ) : null}
+
+                    {authHeader ? (
+                      <StudioStoryboardThumbnailPicker
+                        videoId={v.videoId}
+                        authHeader={authHeader}
+                        disabled={busy}
+                        onUnauthorized={onUnauthorized}
+                        onThumbnailUrl={(url) =>
+                          setThumbnailOverrideById((prev) => ({ ...prev, [v.videoId]: url }))
                         }
                       />
                     ) : null}

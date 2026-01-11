@@ -70,6 +70,18 @@ export default function SettingsClient() {
             </div>
           </div>
         </Link>
+
+        <Link href="/settings/export" className={cardClass}>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="text-sm font-semibold">Export data</div>
+              <div className="mt-1 text-sm text-muted-foreground">History, likes, watch later</div>
+            </div>
+            <div className={cx(ui.button.base, ui.button.secondary, ui.button.sm)}>
+              Open
+            </div>
+          </div>
+        </Link>
       </div>
     </div>
   );
